@@ -26,7 +26,7 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, oldID) {
 		return types.Err(types.E_INVARG)
 	}
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -155,7 +155,7 @@ func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check wizard permissions
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -170,6 +170,6 @@ func objectsMiscDescriptors() []Descriptor {
 	return []Descriptor{
 		function("renumber", Ambient, builtinRenumber, 1, 1, 1),
 		function("new_waif", Ambient, builtinNewWaif, 0, 0),
-		function("object_bytes", Ambient, builtinObjectBytes, 1, 1, -1),
+		function("object_bytes", Ambient, builtinObjectBytes, 1, 1, -1).repeatable(),
 	}
 }

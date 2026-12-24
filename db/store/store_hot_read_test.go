@@ -524,6 +524,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
 		"lastValid": fresh, "lastFlags": fresh, // Cached pointers belong to the original snapshot.
+		"lastAncestors": fresh, // Only the parent read dependencies carry over.
 		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
 		"readPlayers":   carried,  // Renewal is declined when players() changed after either clock.
 		"walk":          fresh,    // Every field of txnWalkScratch is accounted for below.
@@ -597,6 +598,28 @@ func TestRenewalStartsWithFreshPropertyDescendantScratch(t *testing.T) {
 		t.Fatal("renewal carried disposable walk scratch")
 	}
 	checkWalk(next)
+}
+
+func TestRenewalRebuildsAncestorList(t *testing.T) {
+	s := testChainStore(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	before, ec := tx.AncestorsList(2, true, types.NewObj(2))
+	if ec != types.E_NONE || tx.lastAncestors == nil {
+		t.Fatal("missing original ancestor list")
+	}
+	next := tx.renewAtCurrentClock(nil)
+	if next == nil {
+		t.Fatal("unchanged renewal declined")
+	}
+	defer next.Release()
+	if _, ok := next.parentsReads.get(2); !ok || next.lastAncestors != nil {
+		t.Fatal("renewal must carry parent reads and discard the old result")
+	}
+	after, ec := next.AncestorsList(2, true, types.NewObj(2))
+	if ec != types.E_NONE || !before.Identical(after) || next.lastAncestors == nil {
+		t.Fatal("renewed lookup did not rebuild the ancestor list")
+	}
 }
 
 func TestRenewalRebuildsScalarObservations(t *testing.T) {

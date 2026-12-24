@@ -20,7 +20,7 @@ import (
 // This is used for server hooks like do_login_command, user_connected, etc.
 // Returns a Result with a call stack for traceback formatting
 func (s *Runtime) CallVerb(objID types.ObjID, verbName string, args []types.Value, player types.ObjID) (result types.Result) {
-	return s.callVerbWithArgstr(types.NewObj(objID), verbName, args, player, "", vmOwnershipNone, 0, nil)
+	return s.callStandaloneVerb(objID, verbName, args, player, "", true)
 }
 
 func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []types.Value, parent *builtins.Execution) types.Result {
@@ -90,7 +90,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	}
 	savedVerb := parentCtx.Verb
 	savedProgrammer := parentCtx.Programmer
-	savedIsWizard := parentCtx.IsWizard
 	savedThreadMode := parentCtx.ThreadMode
 
 	parentTask := parent.Task
@@ -113,7 +112,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 		parentCtx.ThisValue = savedThisValue
 		parentCtx.Verb = savedVerb
 		parentCtx.Programmer = savedProgrammer
-		parentCtx.IsWizard = savedIsWizard
 		parentCtx.ThreadMode = savedThreadMode
 		if parentTask != nil {
 			parentTask.TrimCallStack(stackDepth)
@@ -124,7 +122,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	parentCtx.ThisValue = frameThisValue
 	parentCtx.Verb = verbName
 	parentCtx.Programmer = verb.Owner
-	parentCtx.IsWizard = s.isWizard(verb.Owner)
 	parentCtx.ThreadMode = true
 
 	if parentTask != nil {
@@ -173,7 +170,6 @@ func (s *Runtime) CallVerbInContext(objID types.ObjID, verbName string, args []t
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
 	frame.SavedProgrammer = savedProgrammer
-	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	vm.SetLocalByName(frame, prog, "this", thisVal)
 	vm.SetLocalByName(frame, prog, "player", types.NewObj(player))
@@ -211,17 +207,48 @@ const (
 )
 
 func (s *Runtime) CallVerbWithArgstr(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string) (result types.Result) {
-	roots := s.pinAdmissionRoots(objID, args)
-	defer roots.release()
-	scope, err := s.enterInput(player, false)
-	if err != nil {
-		return types.Err(types.E_INTRPT)
-	}
-	defer scope.Finish()
-	return s.callVerbWithArgstr(types.NewObj(objID), verbName, args, player, argstr, vmOwnershipNone, 0, scope)
+	return s.callStandaloneVerb(objID, verbName, args, player, argstr, false)
 }
 
-func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args []types.Value, player types.ObjID, argstr string, ownership vmOwnership, ownerTaskID int64, scope *admission.Scope) (result types.Result) {
+// callStandaloneVerb runs a hook that owns its execution. Each attempt is
+// admitted by itself, because an attempt's lease ends with its scope.
+func (s *Runtime) callStandaloneVerb(objID types.ObjID, verbName string, args []types.Value, player types.ObjID, argstr string, system bool) types.Result {
+	roots := s.pinAdmissionRoots(objID, args)
+	defer roots.release()
+	attempt := func(attempt int) (types.Result, bool) {
+		scope, err := s.enterInput(player, system)
+		if err != nil {
+			return types.Err(types.E_INTRPT), false
+		}
+		defer scope.Finish()
+		return s.callVerbAttempt(types.NewObj(objID), verbName, args, player, argstr, vmOwnershipNone, 0, scope, attempt)
+	}
+	return retryLostHook(attempt)
+}
+
+// callVerbWithArgstr runs a hook under its caller's ownership.
+func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args []types.Value, player types.ObjID, argstr string, ownership vmOwnership, ownerTaskID int64, scope *admission.Scope) types.Result {
+	return retryLostHook(func(attempt int) (types.Result, bool) {
+		return s.callVerbAttempt(receiver, verbName, args, player, argstr, ownership, ownerTaskID, scope, attempt)
+	})
+}
+
+// retryLostHook re-runs a hook whose commit lost to another task's, as the
+// runtime re-runs a task's slice: the attempt published nothing, and its error
+// is one no serial execution gives. Attempts after the first hold the commit
+// gate, so they cannot lose, except in a hook nested in another execution.
+func retryLostHook(attempt func(attempt int) (result types.Result, lost bool)) types.Result {
+	for n := 0; ; n++ {
+		result, lost := attempt(n)
+		if !lost {
+			return result
+		}
+	}
+}
+
+// callVerbAttempt is one attempt of a hook. lost reports that its commit lost
+// and that it can run again.
+func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []types.Value, player types.ObjID, argstr string, ownership vmOwnership, ownerTaskID int64, scope *admission.Scope, attempt int) (result types.Result, lost bool) {
 	// A standalone VM, which can outlive the caller's slice when it suspends,
 	// holds the receiver and arguments.
 	s.store.MarkFinalizersEscaped(receiver)
@@ -232,17 +259,8 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	if receiver.Type() == types.TYPE_WAIF {
 		objID = receiver.Class()
 	}
-	ownsScope := ownership == vmOwnershipNone
-	if ownsScope && scope == nil {
-		roots := s.pinAdmissionRoots(objID, args)
-		defer roots.release()
-		var err error
-		scope, err = s.enterInput(player, true)
-		if err != nil {
-			return types.Err(types.E_INTRPT)
-		}
-		defer scope.Finish()
-	}
+	// A hook nested in another execution keeps its owner's gate arrangement.
+	ownsGate := ownership != vmOwnershipExecution
 	if s.beginFinalizationProducer() {
 		defer s.finishFinalizationProducer()
 	}
@@ -264,7 +282,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				slog.Int64("player", int64(player)),
 				slog.String("panic", fmt.Sprint(r)),
 				slog.String("go_stack", string(debug.Stack())))
-			result = types.Err(types.E_NONE)
+			result, lost = types.Err(types.E_NONE), false
 			if t != nil && ownedCtx != nil {
 				s.discardCreatedForks(t)
 				builtins.DiscardPendingEffects(s.session.NewExecution(ownedCtx, &t.State))
@@ -314,7 +332,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	case vmOwnershipNone:
 		ownerTaskID, standaloneLease = s.startTaskExecution(t, true)
 		if !standaloneLease {
-			return types.Err(types.E_INTRPT)
+			return types.Err(types.E_INTRPT), false
 		}
 		scope.Start()
 		ownership = vmOwnershipExecution
@@ -341,7 +359,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			Val:   types.None,
 		}
 		// Don't log E_VERBNF for optional hooks
-		return result
+		return result, false
 	}
 
 	// Compile verb to bytecode, keyed by the store's content key.
@@ -355,7 +373,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			Flow:  types.FlowException,
 			Error: types.E_VERBNF,
 			Val:   types.None,
-		}
+		}, false
 	}
 
 	// Update programmer to verb owner now that we found the verb
@@ -375,16 +393,31 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 
 	ctx := task.NewContext()
 	ctx.Player = player
-	ctx.Programmer = verb.Owner           // Programmer is verb owner, not player
-	ctx.IsWizard = s.isWizard(verb.Owner) // Set wizard flag based on verb owner
+	ctx.Programmer = verb.Owner // Programmer is verb owner, not player
 	ctx.ThisObj = objID
 	ctx.ThisValue = frameThisValue
 	ctx.Verb = verbName
 	ctx.ServerInitiated = true // Mark as server-initiated
 	ctx.Store = s.store
+	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
+	defer gate.drop()
+	if attempt > 0 && ownsGate {
+		// Taken before the snapshot, so nothing this attempt reads can be stale.
+		gateWait, err := gate.acquire(s.ctx, s.store, gateCauseRetryBudget, "", gateTicksAtLaunch)
+		if err != nil {
+			return types.Err(types.E_INTRPT), false
+		}
+		if scope != nil {
+			scope.Waited(gateWait)
+		}
+	}
 	startTxn := s.store.BeginRuntimeSnapshot(false)
 	ctx.StoreTxn = startTxn
+	if gate.held() {
+		gate.bind(startTxn)
+	}
 	defer func() {
+		ctx.StoreTxn.ReturnCreatedIDs()
 		ctx.StoreTxn = s.store.DirectTxn()
 		startTxn.ReturnSliceSnapshot()
 	}()
@@ -394,18 +427,15 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// Forks the hook creates stage their rows in its transaction
 	// (CreateForkedTask), so a hook that does not commit discards them.
 	t.Context = ctx
-	// A standalone hook (do_login_command and the like) crosses the same
+	// A standalone or sweep-owned hook crosses the same
 	// irreversible-effect boundary as a task attempt: a coarse builtin's live
 	// mutation is published at once while the hook's other writes wait for its
 	// commit, so the hook holds the commit gate exclusively from there to its
 	// commit, which is what marks the snapshots that see its first half
-	// (runTask's BeforeIrreversibleEffect). A hook is not re-run, so a failed
-	// renewal is left for its final commit to report. Hooks nested in another
-	// execution or a sweep keep the owner's arrangement.
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
-	defer gate.drop()
-	boundaryCanceled := false
-	if ownsScope {
+	// (runTask's BeforeIrreversibleEffect). If the renewal loses, the effect has
+	// not happened and the hook runs again.
+	boundaryCanceled, boundaryLost := false, false
+	if ownsGate {
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
 			if gate.held() {
 				return false
@@ -415,11 +445,15 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 				boundaryCanceled = true
 				return true
 			}
-			scope.Waited(gateWait)
+			if scope != nil {
+				scope.Waited(gateWait)
+			}
 			ctx.StoreTxn.NoteCommitGateWait(gateWait)
 			ctx.StoreTxn.NoteBoundary(builtin)
-			_, _ = s.renewUnderGate(ctx, &t.State, &gate)
-			return false
+			if _, code := s.renewUnderGate(ctx, &t.State, &gate); code != types.E_NONE && ctx.StoreTxn.ValidationFailed() {
+				boundaryLost = true
+			}
+			return boundaryLost
 		}
 	}
 	if ownership == vmOwnershipSweep {
@@ -501,16 +535,20 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		s.discardCreatedForks(t)
 		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
 		vm.ReleaseVM(bcVM)
-		return types.Err(types.E_INTRPT)
+		return types.Err(types.E_INTRPT), false
 	}
-	if hasOwnRow {
+	if hasOwnRow && !boundaryLost {
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
 	}
-	committed := true
-	if ctx.StoreTxn.HasWrites() {
+	committed := !boundaryLost
+	lost = boundaryLost
+	if committed && ctx.StoreTxn.HasWrites() {
 		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
 			result = types.Err(errCode)
 			committed = false
+			// A renewed transaction has published part of the hook.
+			lost = ctx.StoreTxn == startTxn && ctx.StoreTxn.ValidationFailed() &&
+				!ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect && attempt < maxConflictRetryAttempts
 		} else if hasOwnRow && result.Flow != types.FlowSuspend {
 			t.rowFinished.Store(true)
 		}
@@ -523,6 +561,14 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 		s.discardCreatedForks(t)
 		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
 	}
+	if lost {
+		s.store.NoteCommitRetry()
+		if sweepTask != nil {
+			t.SetState(task.TaskKilled)
+		}
+		vm.ReleaseVM(bcVM)
+		return result, true
+	}
 	if ownership == vmOwnershipSweep {
 		t.Result = result
 		s.deferPendingWaifs(ctx, bcVM.TakePendingWaifs(), nil)
@@ -532,7 +578,7 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 			if t.GetState() == task.TaskQueued {
 				s.scheduler.RequeueYield(t, time.Now())
 			}
-			return result
+			return result, false
 		}
 		if result.Flow == types.FlowException {
 			if !result.Unreported {
@@ -564,5 +610,5 @@ func (s *Runtime) callVerbWithArgstr(receiver types.Value, verbName string, args
 	// Clean up call stack
 	t.PopFrame()
 
-	return result
+	return result, false
 }

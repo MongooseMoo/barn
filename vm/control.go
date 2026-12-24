@@ -62,14 +62,23 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 }
 
 // InheritForkEnvironment gives a fork child's frame the forking activation's
-// args and caller, which its environment carries under the built-in names
-// when the body does not name them.
+// args, caller and player variable, which its environment carries under the
+// built-in names when the body does not name them.
 func InheritForkEnvironment(frame *StackFrame, variables map[string]types.Value) {
 	if args, ok := variables["args"]; ok && args.Type() == types.TYPE_LIST {
 		frame.Args = splicedArgs(args)
 	}
 	if caller, ok := variables["caller"]; ok && caller.Type() != types.TYPE_OBJ {
 		frame.CallerValue = &caller
+	}
+	// A body that never names player still passes the forking activation's
+	// player variable to the verbs it calls (Toast's fork copies rt_env;
+	// call_verb2 reads it for a wizard). Only a value other than the
+	// activation's player needs keeping.
+	if player, ok := variables["player"]; ok && player.Type() == types.TYPE_OBJ &&
+		player.Obj() != frame.Player && frame.Program.BuiltinSlots.Player == 0 {
+		inherited := player.Obj()
+		frame.PlayerVariable = &inherited
 	}
 }
 
@@ -330,20 +339,17 @@ func (vm *VM) executeEndExcept() error {
 
 // executeTryFinally handles OP_TRY_FINALLY: push a finally handler
 func (vm *VM) executeTryFinally(wide bool) error {
-	frame := vm.CurrentFrame()
+	vm.CurrentFrame().pushFinally(vm.readControlFlowOperand(wide), vm.SP)
+	return nil
+}
 
-	// Read finally IP (absolute)
-	finallyIP := vm.readControlFlowOperand(wide)
-
-	handler := bytecode.Handler{
+func (frame *StackFrame) pushFinally(finallyIP, stackDepth int) {
+	frame.ExceptStack = append(frame.ExceptStack, bytecode.Handler{
 		Type:       bytecode.HandlerFinally,
 		HandlerIP:  finallyIP,
 		VarIndex:   -1,
-		StackDepth: vm.SP,
-	}
-	frame.ExceptStack = append(frame.ExceptStack, handler)
-
-	return nil
+		StackDepth: stackDepth,
+	})
 }
 
 // pendingReason owns the reason for one currently executing cleanup.
@@ -376,31 +382,27 @@ func (vm *VM) forgetUncaughtErrors() {
 	}
 }
 
-// executeEndFinally handles OP_END_FINALLY <finally_ip>.
-// This opcode appears twice in try/finally bytecode:
-// 1. After the try body (normal path): pop its matching handler from ExceptStack
-// 2. After cleanup: resume the reason owned by this cleanup, if any.
-func (vm *VM) executeEndFinally(wide bool) error {
-	frame := vm.CurrentFrame()
-
-	// Read the matching finally IP (absolute). Both END_FINALLY instructions
-	// carry the same identity as their OP_TRY_FINALLY so an inner block cannot
-	// consume an enclosing block's still-live handler.
-	finallyIP := vm.readControlFlowOperand(wide)
-
-	// If this block's finally handler is on top of the stack, pop it (normal path).
-	if len(frame.ExceptStack) > 0 {
-		top := frame.ExceptStack[len(frame.ExceptStack)-1]
+// endFinallyNormal handles both normal END_FINALLY instructions. After the
+// try body, pop only this block's handler. After cleanup, leave any pending
+// unwind untouched for executeEndFinally.
+func (frame *StackFrame) endFinallyNormal(finallyIP int) bool {
+	if n := len(frame.ExceptStack); n > 0 {
+		top := &frame.ExceptStack[n-1]
 		if top.Type == bytecode.HandlerFinally && top.HandlerIP == finallyIP {
-			frame.ExceptStack = frame.ExceptStack[:len(frame.ExceptStack)-1]
-			return nil
+			frame.ExceptStack = frame.ExceptStack[:n-1]
+			return true
 		}
 	}
+	return len(frame.PendingReasons) == 0
+}
 
-	count := len(frame.PendingReasons)
-	if count == 0 {
+func (vm *VM) executeEndFinally(wide bool) error {
+	frame := vm.CurrentFrame()
+	finallyIP := vm.readControlFlowOperand(wide)
+	if frame.endFinallyNormal(finallyIP) {
 		return nil
 	}
+	count := len(frame.PendingReasons)
 	pending := frame.PendingReasons[count-1]
 	if pending.FinallyIP != finallyIP {
 		return nil

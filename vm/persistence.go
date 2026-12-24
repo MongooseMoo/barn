@@ -37,7 +37,7 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 		saved := task.VMFrameSnapshot{
 			Program:             cloneProgram(frame.Program),
 			IP:                  frame.IP,
-			Locals:              append([]types.Value(nil), frame.Locals...),
+			Locals:              frame.copyLocals(),
 			CommandEnvironment:  frame.storedCommands(),
 			Stack:               append([]types.Value(nil), vm.Stack[frame.BasePointer:stackEnd]...),
 			This:                frame.This,
@@ -47,6 +47,7 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 			StoredVerb:          storedVerbName(frame),
 			Caller:              frame.Caller,
 			CallerValue:         vm.nonObjectCaller(i),
+			PlayerVariable:      frame.PlayerVariable,
 			VerbLoc:             frame.VerbLoc,
 			Args:                append([]types.Value(nil), frame.Args...),
 			ExceptStack:         cloneHandlers(frame.ExceptStack),
@@ -63,7 +64,6 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 			SavedThisValue:      frame.SavedThisValue,
 			SavedVerb:           frame.SavedVerb,
 			SavedProgrammer:     frame.SavedProgrammer,
-			SavedIsWizard:       frame.SavedIsWizard,
 			MoveContinuation:    cloneMoveContinuation(frame.MoveContinuation),
 			RecycleContinuation: snapshotRecycleContinuation(frame.RecycleContinuation),
 		}
@@ -146,6 +146,7 @@ func RestoreVMSnapshot(
 			StoredVerb:          saved.StoredVerb,
 			Caller:              saved.Caller,
 			CallerValue:         saved.CallerValue,
+			PlayerVariable:      saved.PlayerVariable,
 			VerbLoc:             saved.VerbLoc,
 			Args:                append([]types.Value(nil), saved.Args...),
 			ExceptStack:         cloneHandlers(saved.ExceptStack),
@@ -161,7 +162,6 @@ func RestoreVMSnapshot(
 			SavedThisValue:      saved.SavedThisValue,
 			SavedVerb:           saved.SavedVerb,
 			SavedProgrammer:     saved.SavedProgrammer,
-			SavedIsWizard:       saved.SavedIsWizard,
 			SavedThreadMode:     true,
 			MoveContinuation:    cloneMoveContinuation(saved.MoveContinuation),
 			RecycleContinuation: recycleContinuation,
@@ -263,7 +263,6 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 			frame.SavedThisValue = parent.ThisValue
 			frame.SavedVerb = parent.Verb
 			frame.SavedProgrammer = parent.Native.Programmer
-			frame.SavedIsWizard, _ = store.DirectTxn().HasObjectFlag(parent.Native.Programmer, dbstore.FlagWizard)
 		}
 		for handlerIndex := range frame.ExceptStack {
 			frame.ExceptStack[handlerIndex].StackDepth += stackBase
@@ -607,7 +606,8 @@ func matchLegacyFrameProgram(root *bytecode.Program, frame *task.VMFrameSnapshot
 }
 
 // placeLocals moves a v2 frame's named locals, read in saved order, and its
-// compiler temporaries into the rebuilt program's slots.
+// compiler temporaries into the rebuilt program's slots, and sets the frame's
+// inherited player variable when one was saved.
 func placeLocals(program *bytecode.Program, frame *task.VMFrameSnapshot) ([]types.Value, error) {
 	locals := make([]types.Value, program.NumLocals)
 	for slot := range locals {
@@ -615,6 +615,14 @@ func placeLocals(program *bytecode.Program, frame *task.VMFrameSnapshot) ([]type
 	}
 	for index, name := range frame.Program.VarNames {
 		slot := slices.Index(program.VarNames, name)
+		if slot < 0 && name == "player" && program.BuiltinSlots.Player == 0 && index < len(frame.Locals) &&
+			frame.Locals[index].Type() == types.TYPE_OBJ {
+			// The inherited player variable writeVMFrame saves after the
+			// named locals (StackFrame.PlayerVariable).
+			inherited := frame.Locals[index].Obj()
+			frame.PlayerVariable = &inherited
+			continue
+		}
 		if slot < 0 || index >= len(frame.Locals) {
 			return nil, fmt.Errorf("saved local %q is not a variable of the program", name)
 		}
@@ -768,9 +776,9 @@ func snapshotPendingReasons(pending []pendingReason) []task.PendingReasonSnapsho
 			encoded.Present, encoded.Reason, encoded.Code = true, exceptionReason(reason.Error), errorCode(reason.Error)
 			switch value := reason.Error.(type) {
 			case VMException:
-				encoded.Value = value.Value
+				encoded.Value, encoded.TraceDetails = value.Value, value.TraceDetails
 			case *VMException:
-				encoded.Value = value.Value
+				encoded.Value, encoded.TraceDetails = value.Value, value.TraceDetails
 			}
 		}
 	}
@@ -782,7 +790,7 @@ func restorePendingReasons(pending []task.PendingReasonSnapshot) []pendingReason
 	for index, reason := range pending {
 		result[index] = pendingReason{Kind: reason.Kind, FinallyIP: reason.FinallyIP, Value: reason.Value, TargetIP: reason.TargetIP, HandlerDepth: reason.HandlerDepth, Stack: append([]types.Value(nil), reason.Stack...)}
 		if reason.Error.Present {
-			result[index].Error = VMException{Code: reason.Error.Code, Value: reason.Error.Value, Reason: reason.Error.Reason}
+			result[index].Error = VMException{Code: reason.Error.Code, Value: reason.Error.Value, Reason: reason.Error.Reason, TraceDetails: reason.Error.TraceDetails}
 		}
 	}
 	return result

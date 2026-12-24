@@ -21,6 +21,10 @@ const (
 	barnVMFrameMarkerV3 = "__barn_vm_frame_v3"
 )
 
+// A Barn VM uses the function ID field for delivery state. Older files
+// use 0 for waiting and 1 for ready with ordinary exception delivery.
+const readyWithLiteralError = 2
+
 func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	if snapshot.StartTime.IsZero() {
 		snapshot.StartTime = time.Now()
@@ -39,6 +43,12 @@ func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	ready := 0
 	if snapshot.State == task.TaskQueued {
 		ready = 1
+	}
+	if snapshot.WakeErrorAsValue {
+		if machine.Frames[0].Native != nil || snapshot.State != task.TaskQueued || snapshot.WakeValue.Type() != types.TYPE_ERR {
+			return fmt.Errorf("invalid literal error delivery for task %d", snapshot.ID)
+		}
+		ready = readyWithLiteralError
 	}
 	if err := w.writeVMHeader(machine, ready); err != nil {
 		return err
@@ -103,7 +113,14 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 	}
 
 	bound := orderedBoundLocalIndices(frame)
-	if err := w.writeIntLine("", int64(len(bound)), " variables"); err != nil {
+	// A player variable the program has no slot for follows the named
+	// locals; placeLocals takes it back out at restore.
+	inheritedPlayer := frame.PlayerVariable != nil && frame.Program.BuiltinSlots.Player == 0
+	count := len(bound)
+	if inheritedPlayer {
+		count++
+	}
+	if err := w.writeIntLine("", int64(count), " variables"); err != nil {
 		return err
 	}
 	for _, i := range bound {
@@ -112,6 +129,14 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 			return err
 		}
 		if err := w.writeValue(frame.Locals[i]); err != nil {
+			return err
+		}
+	}
+	if inheritedPlayer {
+		if err := w.writeString("player"); err != nil {
+			return err
+		}
+		if err := w.writeValue(types.NewObj(*frame.PlayerVariable)); err != nil {
 			return err
 		}
 	}
@@ -357,7 +382,7 @@ func vmFrameMetadata(frame task.VMFrameSnapshot) types.Value {
 			types.NewBool(frame.DiscardReturn),
 			types.NewBool(frame.IsVerbCall),
 			types.NewBool(frame.IsEvalFrame),
-			types.NewBool(frame.SavedIsWizard),
+			types.NewBool(false), // retired saved-wizard slot: wizard authority is read live
 			types.NewBool(frame.ThreadMode),
 		}),
 		types.NewObj(frame.Caller),
@@ -497,10 +522,14 @@ func handlersValue(handlers []bytecode.Handler) types.Value {
 }
 
 func pendingErrorValue(pending task.VMErrorSnapshot) types.Value {
-	return types.NewList([]types.Value{
+	fields := []types.Value{
 		types.NewBool(pending.Present),
 		types.NewInt(int64(pending.Code)),
 		pending.Value,
 		types.NewInt(int64(pending.Reason)),
-	})
+	}
+	if pending.TraceDetails.Type() == types.TYPE_LIST {
+		fields = append(fields, pending.TraceDetails)
+	}
+	return types.NewList(fields)
 }

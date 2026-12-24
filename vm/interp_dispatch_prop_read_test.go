@@ -117,10 +117,11 @@ func propertyReadTestStore(t testing.TB) *dbstore.Store {
 
 func TestStaticPropertySiteSeesPrivateValueChanges(t *testing.T) {
 	store := propertyReadTestStore(t)
+	setTestWizardFlag(store, testWizardProgrammer, true)
 	txn := store.BeginSnapshot(0)
 	defer txn.Release()
 	ctx := task.NewContext()
-	ctx.IsWizard = true
+	ctx.Programmer = testWizardProgrammer
 	ctx.StoreTxn = txn
 	registry := BuildVMRegistry()
 	program, diagnostics := registry.Compiler().CompileMOO([]string{`n = 0; for i in [1..5]; n = #1.foo; endfor; return n;`})
@@ -144,6 +145,7 @@ func TestStaticPropertySiteSeesPrivateValueChanges(t *testing.T) {
 
 func BenchmarkStaticPropertySite(b *testing.B) {
 	store := propertyReadTestStore(b)
+	setTestWizardFlag(store, testWizardProgrammer, true)
 	for _, workload := range []struct {
 		name, expression string
 		want             int64
@@ -158,8 +160,8 @@ func BenchmarkStaticPropertySite(b *testing.B) {
 			for b.Loop() {
 				txn := store.BeginSnapshot(0)
 				context := task.NewContext()
+				context.Programmer = testWizardProgrammer
 				context.StoreTxn = txn
-				context.IsWizard = true
 				context.TicksRemaining = 1 << 40
 				machine := NewVM(store, session)
 				machine.Context = context
@@ -230,8 +232,9 @@ func TestPropertyReadNameClassification(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.expr, func(t *testing.T) {
 			ctx := task.NewContext()
-			ctx.IsWizard = true
-			result := runBytecodeProgram(t, "return "+tc.expr+";", propertyReadTestStore(t), ctx)
+			store := propertyReadTestStore(t)
+			makeTestWizard(ctx, store)
+			result := runBytecodeProgram(t, "return "+tc.expr+";", store, ctx)
 			if result.Flow != types.FlowReturn || result.Val.String() != tc.want {
 				t.Fatalf("%s = flow %v, error %s, val %v; want %s", tc.expr, result.Flow, result.Error, result.Val, tc.want)
 			}
@@ -248,8 +251,8 @@ func TestPropertyReadNameClassification(t *testing.T) {
 			prog := *compiled
 			prog.BuiltinPropertyConstants = nil
 			ctx := task.NewContext()
-			ctx.IsWizard = true
 			ctx.Store = store
+			makeTestWizard(ctx, store)
 			machine := NewVM(store, newTestSession(registry))
 			machine.Context = ctx
 			machine.Task = task.NewState(1, 0, 30000, 1)
@@ -295,7 +298,7 @@ func TestPropertyReadErrors(t *testing.T) {
 func TestSnapshotBuiltinNameReadRecordsScalarAndChecksAbsence(t *testing.T) {
 	store := propertyReadTestStore(t)
 	ctx := task.NewContext()
-	ctx.IsWizard = true
+	makeTestWizard(ctx, store)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer ctx.StoreTxn.Release()
 	result := runBytecodeProgram(t, "return #1.name;", store, ctx)
@@ -329,8 +332,8 @@ func TestPropertyReadRecordsObjectExistence(t *testing.T) {
 				t.Fatalf("CompileMOO: %v", diagnostics[0])
 			}
 			ctx := task.NewContext()
-			ctx.IsWizard = true
 			ctx.Store = store
+			makeTestWizard(ctx, store)
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
 

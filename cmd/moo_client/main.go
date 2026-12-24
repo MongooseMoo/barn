@@ -179,7 +179,11 @@ func runClient(o clientOptions) error {
 		if _, err := writer.WriteString(cmd + "\r\n"); err != nil {
 			return err
 		}
-		return writer.Flush()
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		events.record(clientEvent{Event: "sent", CommandIndex: i + 1}, time.Now())
+		return nil
 	}
 	firstCommand := 0
 	var loginErr error
@@ -194,9 +198,11 @@ func runClient(o clientOptions) error {
 			firstCommand = len(commands)
 		}
 	}
+	var sendErr error
 	for i := firstCommand; i < len(commands); i++ {
-		if err := send(i, commands[i]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error sending command: %v\n", err)
+		if sendErr = send(i, commands[i]); sendErr != nil {
+			fmt.Fprintf(os.Stderr, "Error sending command: %v\n", sendErr)
+			_ = conn.Close()
 			break
 		}
 		if i < len(commands)-1 {
@@ -212,6 +218,9 @@ func runClient(o clientOptions) error {
 	fmt.Fprintf(os.Stderr, "Done.\n")
 	if loginErr != nil {
 		fmt.Fprintf(os.Stderr, "Login probe failed: %v\n", loginErr)
+		return cli.Exit(1)
+	}
+	if sendErr != nil {
 		return cli.Exit(1)
 	}
 	return nil

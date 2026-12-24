@@ -51,6 +51,24 @@ func TestIPv6ListenerCLI(t *testing.T) {
 	})
 }
 
+func TestPackagedProfileRegistry(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(filepath.Join(root, "profiles", "barn"), os.DirFS("../../profiles/barn")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	cfg := DefaultConfig()
+	cfg.ListProfiles = true
+	cfg.ProfileRegistry = defaultRegistry(filepath.Join(root, "barn"))
+	var out bytes.Buffer
+	if err := Run(t.Context(), cfg, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "barn-linux-testdb-outbound-off") {
+		t.Fatalf("unexpected profiles: %q", out.String())
+	}
+}
+
 func TestRunListsProfilesToConfiguredOutput(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cfg := DefaultConfig()

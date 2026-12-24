@@ -1,0 +1,41 @@
+go version go1.27.4 linux/amd64
+reproduce: go test -race ./internal/planted -count=1 -cpu=2 -shuffle=155555738
+WARNING: DATA RACE
+Write at 0x00c0000180c8 by goroutine 9:
+  github.com/MongooseMoo/barn/internal/planted.(*Counter).Add()
+      /work/barn/barn/internal/planted/planted.go:5 +0x44
+  github.com/MongooseMoo/barn/internal/planted.TestPlantedRace.func1()
+      /work/barn/barn/internal/planted/planted_test.go:8 +0xe
+
+Previous read at 0x00c0000180c8 by goroutine 8:
+  github.com/MongooseMoo/barn/internal/planted.(*Counter).Get()
+      /work/barn/barn/internal/planted/planted.go:6 +0xe9
+  github.com/MongooseMoo/barn/internal/planted.TestPlantedRace()
+      /work/barn/barn/internal/planted/planted_test.go:9 +0xdf
+  testing.tRunner()
+      /work/go/src/testing/testing.go:2195 +0x21c
+  testing.(*T).Run.gowrap1()
+      /work/go/src/testing/testing.go:2260 +0x38
+
+Goroutine 9 (running) created at:
+  sync.(*WaitGroup).Go()
+      /work/go/src/sync/waitgroup.go:238 +0x72
+  testing.tRunner()
+      /work/go/src/testing/testing.go:2195 +0x21c
+  testing.(*T).Run.gowrap1()
+      /work/go/src/testing/testing.go:2260 +0x38
+
+Goroutine 8 (running) created at:
+  testing.(*T).Run()
+      /work/go/src/testing/testing.go:2260 +0xb12
+  testing.runTests.func1()
+      /work/go/src/testing/testing.go:2744 +0x84
+  testing.tRunner()
+      /work/go/src/testing/testing.go:2195 +0x21c
+  testing.runTests()
+      /work/go/src/testing/testing.go:2742 +0x9e9
+  testing.(*M).Run()
+      /work/go/src/testing/testing.go:2602 +0xf44
+  main.main()
+      _testmain.go:48 +0x164
+

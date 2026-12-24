@@ -129,6 +129,30 @@ func TestOfflineCheckpointKeepsTasksWaifsAndIsStable(t *testing.T) {
 	}
 }
 
+func TestOfflineCheckpointRejectsFailedSetup(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "partial.db")
+	if err := dbformat.WriteCheckpoint(source, evalStore(t), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(dir, "partial.moo")
+	if err := os.WriteFile(program, []byte(`add_property(#0, "audit_phase", 1, {#3, "rw"});
+suspend(0);
+#0.audit_phase = 1 / 0;
+#0.audit_phase = 2;
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := WriteOfflineCheckpoint(&out, source+".new", config.DefaultOptions(), false, false, program)
+	if err == nil || !strings.Contains(err.Error(), "--run task ") || !strings.Contains(err.Error(), "E_DIV") {
+		t.Errorf("expected failed task and E_DIV, got %v, output %q", err, out.String())
+	}
+	if _, err := os.Stat(source + ".new.new"); !os.IsNotExist(err) {
+		t.Errorf("unexpected partial checkpoint: %v", err)
+	}
+}
+
 // With a program to run, every task due within a second runs (a suspend(0)
 // resumes) and the checkpoint holds what is still waiting.
 func TestOfflineCheckpointRunsProgramUntilNoTaskIsDue(t *testing.T) {
@@ -191,5 +215,79 @@ func TestOfflineCheckpointOmitSuspendedKeepsQueuedTasks(t *testing.T) {
 	}
 	if kept, errCode := reloadedStore.DirectTxn().PropertyValue(0, "kept"); errCode != types.E_NONE || kept.Type() != types.TYPE_WAIF {
 		t.Fatalf("#0.kept = %v (%v), want a WAIF", kept, errCode)
+	}
+}
+
+// A class property deleted and defined again under a freshly built name is a
+// new definition, so a WAIF's old value for it is gone. The first read after a
+// restart must agree with the first read before it (Toast waif.cc write_waif
+// reconciles each WAIF with its class before saving it).
+func TestCheckpointAgreesWithFirstReadOfReplacedWaifProperty(t *testing.T) {
+	const setup = `c = create(#-1);
+add_property(c, ":score", 1, {#3, "rw"});
+add_verb(c, {#3, "xd", "new"}, {"this", "none", "this"});
+set_verb_code(c, "new", {"return new_waif();"});
+w = c:new();
+w.score = 42;
+add_property(#0, "audit_holder", w, {#3, "rw"});
+`
+	const replace = `delete_property(c, ":score");
+add_property(c, tostr(":", "score"), 7, {#3, "rw"});
+`
+	for _, tc := range []struct {
+		name, program string
+		want          int64
+	}{
+		{"unchanged", setup, 42},
+		{"replaced", setup + replace, 7},
+		{"replaced then read", setup + replace + "w.score;\n", 7},
+		{"replaced then written", setup + replace + "w.score = 9;\n", 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const read = "return #0.audit_holder.score;"
+			session, err := NewEvalSession(evalStore(t), config.DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := session.runtime.Eval(3, strings.Split(tc.program+read, "\n"))
+			if err := session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !completed(live) || !live.Result.Val.Equal(types.NewInt(tc.want)) {
+				t.Fatalf("live read = %+v, want %d", live, tc.want)
+			}
+
+			dir := t.TempDir()
+			source := filepath.Join(dir, "source.db")
+			if err := dbformat.WriteCheckpoint(source, evalStore(t), nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			program := filepath.Join(dir, "waif.moo")
+			if err := os.WriteFile(program, []byte(tc.program), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteOfflineCheckpoint(io.Discard, source+".new", config.DefaultOptions(), false, false, program); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := dbformat.LoadDatabaseReadOnly(source + ".new.new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := loaded.NewStoreFromDatabase()
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err = NewEvalSession(store, config.DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted := session.runtime.Eval(3, []string{read})
+			if err := session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !completed(restarted) || !restarted.Result.Val.Equal(types.NewInt(tc.want)) {
+				t.Fatalf("read after restart = %+v, want %d", restarted, tc.want)
+			}
+		})
 	}
 }

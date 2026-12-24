@@ -13,6 +13,8 @@ import (
 func TestSQLiteRetainsAndRebindsSingleStatements(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	ctx.Store = dbstore.NewStore()
+	ctx.StoreTxn = ctx.Store.DirectTxn()
+	setProgrammerWizard(ctx.Context, true)
 	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
 	t.Cleanup(func() { builtinSqliteClose(ctx, []types.Value{id}) })
 	handle, code := getSQLiteHandle(ctx, id)
@@ -78,6 +80,8 @@ func BenchmarkSQLiteTextConversion(b *testing.B) {
 func TestSQLitePreparedBatches(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	ctx.Store = dbstore.NewStore()
+	ctx.StoreTxn = ctx.Store.DirectTxn()
+	setProgrammerWizard(ctx.Context, true)
 	handle := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
 	t.Cleanup(func() { builtinSqliteClose(ctx, []types.Value{handle}) })
 	query := func(sql string, headers bool) types.Value {
@@ -113,6 +117,8 @@ func TestSQLitePreparedBatches(t *testing.T) {
 func BenchmarkSQLitePreparation(b *testing.B) {
 	ctx := sqliteWizardCtx()
 	ctx.Store = dbstore.NewStore()
+	ctx.StoreTxn = ctx.Store.DirectTxn()
+	setProgrammerWizard(ctx.Context, true)
 	opened := builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})
 	if opened.IsError() || opened.Val.Type() != types.TYPE_INT {
 		b.Fatalf("sqlite_open: %+v", opened)

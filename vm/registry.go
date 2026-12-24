@@ -140,7 +140,6 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 		SavedThisValue:  ctx.ThisValue,
 		SavedVerb:       ctx.Verb,
 		SavedProgrammer: ctx.Programmer,
-		SavedIsWizard:   ctx.IsWizard,
 		SavedThreadMode: ctx.ThreadMode,
 	})
 

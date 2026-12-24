@@ -43,13 +43,14 @@ func BenchmarkPropertyWrite(b *testing.B) {
 					b.Fatalf("DefineProperty(%s): %v", name, errCode)
 				}
 			}
+			setTestWizardFlag(store, testWizardProgrammer, true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				ctx := task.NewContext()
+				ctx.Programmer = testWizardProgrammer
 				ctx.Store = store
 				ctx.TicksRemaining = 1 << 60
-				ctx.IsWizard = true
 				ctx.StoreTxn = store.BeginSnapshot(0)
 				m := NewVM(store, newTestSession(registry))
 				m.Context = ctx

@@ -81,8 +81,8 @@ func runYinOrder(t *testing.T, iterations int, taskID int64, kind task.TaskKind)
 	owner := types.ObjID(7800 + taskID%100)
 	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(taskID, owner, compileTestProgram(t, s.registry, yinOrderProgram(iterations)), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Kind = kind
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	firstSlice := runYinTaskToCompletion(t, s, queued)
 	return queued.Result.Val.String(), firstSlice
@@ -112,8 +112,8 @@ yin();
 suspend(1);
 `)
 			command := NewTaskFull(3209, 0, prog, 1000, 10)
-			command.Context.IsWizard = true
 			command.FromCommand = true
+			makeTestWizard(command.Context, store)
 			handoff := command.TrackInputHandoff()
 			command.SetState(task.TaskQueued)
 			s.taskManager.registerForeground(command)
@@ -213,7 +213,7 @@ endfor
 r = call_nested();
 return {r, #0.after_yin};
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -243,7 +243,7 @@ yin();
 #0.write_value = 43;
 return 1;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -281,7 +281,7 @@ bump_read_value_live_once();
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 	runYinTaskToCompletion(t, s, queued)
 
@@ -324,7 +324,11 @@ func TestYinCommitRequeuesBackgroundTask(t *testing.T) {
 
 // runYinCommitAroundQueuedTask runs a task that commits at two yin()s with one
 // worker, queuing another task during its second slice, and returns what the
-// other task's write looked like to the third slice.
+// other task's write looked like to the third slice. The other task is queued
+// after the loop, a few ticks before the yin: a slice that has used its
+// admission quantum lends its permit to waiting work at the next 1024-tick
+// checkpoint, so queued before the loop, the other task ran during the second
+// slice whenever that took 10 ms.
 func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 	t.Helper()
 	store := newYinCommitStore(t)
@@ -332,6 +336,7 @@ func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 	var other *Task
 	var queueOther builtins.BuiltinFunc = func(ctx *builtins.Execution, args []types.Value) types.Result {
 		s.QueueTask(other)
+		s.DispatchReady() // puts other in line for the permit this slice holds
 		return types.Ok(types.NewInt(0))
 	}
 	s = newYinCommitRuntime(t, store, testBuiltinSlot("queue_other", 0, 0, []int64{}, &queueOther))
@@ -343,16 +348,16 @@ func runYinCommitAroundQueuedTask(t *testing.T, fromCommand bool) int64 {
 for i in [1..10000]
 endfor
 yin();
-queue_other();
 for i in [1..10000]
 endfor
+queue_other();
 yin();
 return #0.write_value;
 `), ticks, seconds)
-	command.Context.IsWizard = true
 	command.FromCommand = fromCommand
+	makeTestWizard(command.Context, store)
 	other = NewTaskFull(3208, otherOwner, compileTestProgram(t, s.registry, `#0.write_value = 1;`), ticks, seconds)
-	other.Context.IsWizard = true
+	makeTestWizard(other.Context, store)
 	defer removeTasksForOwner(s, owner)
 	defer removeTasksForOwner(s, otherOwner)
 

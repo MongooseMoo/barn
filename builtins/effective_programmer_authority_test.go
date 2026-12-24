@@ -31,7 +31,6 @@ func loweredPermsExecution(t testing.TB) *Execution {
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	ctx.Player = 0
 	ctx.Programmer = 2
-	ctx.IsWizard = false
 	return ctx
 }
 
@@ -96,7 +95,6 @@ func TestLoweredTaskPermissionsUseProgrammerForConnectionAuthority(t *testing.T)
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7, remote: "127.0.0.1:7777"}})
 	ctx.Player = 7
 	ctx.Programmer = 8
-	ctx.IsWizard = false
 	ctx.Session.setConnectionOption(7, nil, "binary", types.NewInt(0))
 
 	tests := []struct {

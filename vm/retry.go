@@ -87,7 +87,7 @@ func copyRetryVM(source *VM) VM {
 	for i, original := range source.Frames {
 		frame := &frames[i]
 		*frame = *original
-		frame.Locals = slices.Clone(original.Locals)
+		frame.Locals = original.copyLocals()
 		frame.Args = slices.Clone(original.Args)
 		frame.argsOnStack = false
 		frame.activation = task.ActivationLink{}
@@ -105,6 +105,9 @@ func copyRetryVM(source *VM) VM {
 			frame.RecycleContinuation = &continuation
 		}
 		frame.localsOnStack = false
+		// Its walk would share storage with the source frame. Empty, it finds
+		// its place from the cursor in Locals.
+		frame.mapIterator = types.MapIterator{}
 		copy.pushFrame(frame)
 	}
 	copy.PendingWaifs = slices.Clone(source.PendingWaifs)

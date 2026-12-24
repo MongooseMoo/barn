@@ -49,6 +49,7 @@ type Value struct {
 	n            uint64
 	tag          int32
 	finalization uint8
+	singleByte   bool // An inline string slice known to have one byte per character.
 }
 
 // Internal tags, deliberately negative so they never collide with — and are
@@ -283,6 +284,31 @@ func (v Value) Identical(other Value) bool {
 	case TYPE_STR:
 		return v.Str() == other.Str()
 	case TYPE_LIST:
+		if v.ref == other.ref {
+			return true
+		}
+		if v.n != 0 || other.n != 0 {
+			if v.Len() != other.Len() {
+				return false
+			}
+			// Property writes compare the previous value with the result of
+			// Set. A difference at either last edit is conclusive. Matching
+			// there alone says nothing about independently edited lists.
+			for _, candidate := range [...]Value{other, v} {
+				if candidate.n != 0 {
+					i := candidate.indexedList().edited
+					if i != 0 && !v.Get(i).Identical(other.Get(i)) {
+						return false
+					}
+				}
+			}
+			for i := 1; i <= v.Len(); i++ {
+				if !v.Get(i).Identical(other.Get(i)) {
+					return false
+				}
+			}
+			return true
+		}
 		a, b := v.sliceList().elements, other.sliceList().elements
 		if len(a) != len(b) {
 			return false

@@ -488,6 +488,10 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 	if len(obj.propOrder) == 0 {
 		return types.NewEmptyList(), types.E_NONE
 	}
+	return tx.enumeration(obj, &tx.store.propertyList, propertyNameList), types.E_NONE
+}
+
+func propertyNameList(obj *Object) types.Value {
 	values := make([]types.Value, 0, len(obj.propOrder))
 	// definedPropertyNames, without the iterator's per-name call.
 	for _, name := range obj.propOrder {
@@ -495,7 +499,7 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 			values = append(values, types.NewStr(name))
 		}
 	}
-	return types.NewList(values), types.E_NONE
+	return types.NewList(values)
 }
 
 func (obj *Object) definedPropertyNames(yield func(string) bool) {
@@ -834,6 +838,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 	}
 	prop := before
 	if owner != nil {
+		tx.store.owners.note(*owner)
 		prop.owner = *owner
 	}
 	if perms != nil {
@@ -878,6 +883,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	if prop.perms.Has(PropChown) {
 		prop.owner = obj.owner
 	}
+	tx.store.owners.note(prop.owner)
 
 	canonical := propertyNameKey(name)
 	key := propertyWriteKey{objID: objID, name: canonical}

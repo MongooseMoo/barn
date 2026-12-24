@@ -66,7 +66,7 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 		return types.E_NONE
 	}
 	tx.invalidateResolveCaches()
-	// obj.verbList is rebuilt in place below, so obj must be a txn-private
+	// obj.verbList is replaced below, so obj must be a txn-private
 	// copy. mutableObject is called BEFORE the store.mu.RLock, so its own RLock does
 	// not nest.
 	obj := tx.mutableObject(objID)
@@ -89,26 +89,27 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 		return types.E_INVIND
 	}
 
-	obj.verbList = make([]*Verb, 0, len(live.verbList))
-	for _, verb := range live.verbList {
-		obj.verbList = append(obj.verbList, cloneVerbForReadTxn(verb))
-	}
+	// The view shares live's list, which is immutable once published, until a
+	// write takes its own copy (ownFacets).
+	obj.verbList = live.verbList
+	obj.verbIdx = live.verbIdx
+	tx.owned[objID] &^= facetVerbs
 	if tx.staged != nil {
 		for key, write := range tx.staged.verbWrites {
 			if key.objID != objID {
 				continue
 			}
-			verb := obj.verbByID(key.id)
-			if verb == nil {
+			index := obj.verbPosition(key.id)
+			if index < 0 {
 				continue
 			}
+			tx.ownFacets(objID, obj, facetVerbs)
+			verb := ownVerbAt(obj, index)
 			verb.setCodeCopy(write.code)
 			verb.install = write.install
 		}
 	}
-	obj.verbIdx = live.verbIdx // same aliases in the same order as live
 	obj.verbVersion = live.verbVersion
-	tx.owned[objID] |= facetVerbs // a fresh list of fresh nodes
 	tx.verbScans.set(objID, live.verbVersion)
 	for key := range tx.verbReads.all {
 		if key.objID != objID {
@@ -559,7 +560,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	}
 	ts := tx.store.clock.Load() + 1
 	tx.adoptPlayerSetChange(ts)
-	tx.publishStagedLocked(&writes, ts, true)
+	tx.publishStagedLocked(&writes, ts, true, nil)
 	tx.store.mu.Unlock()
 
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the

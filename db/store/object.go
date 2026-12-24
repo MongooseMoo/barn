@@ -33,7 +33,7 @@ type Object struct {
 	children orderedEdges
 	location types.ObjID // NOT *Object
 	lastMove types.Value
-	contents orderedEdges
+	contents objectContents
 
 	// Properties and verbs
 	properties    propTable
@@ -43,7 +43,8 @@ type Object struct {
 	// verbIdx accelerates dispatch-time alias lookup over verbList. It is an
 	// immutable value shared by every image and clone whose verbList carries
 	// the same aliases in the same order; each site that changes verbList or a
-	// verb's names on an image calls rebuildVerbIndex. nil means "scan".
+	// verb's names on an image calls rebuildVerbIndex (extendVerbIndex for an
+	// append). nil means "scan".
 	verbIdx *verbIndex
 
 	// chparentChildren records the numbered children attached via chparent().
@@ -256,7 +257,7 @@ func NewObject(id types.ObjID, owner types.ObjID) *Object {
 		owner:            owner,
 		parents:          []types.ObjID{},
 		children:         orderedEdges{flat: []types.ObjID{}},
-		contents:         orderedEdges{flat: []types.ObjID{}},
+		contents:         objectContents{orderedEdges: orderedEdges{flat: []types.ObjID{}}},
 		location:         types.ObjNothing,
 		lastMove:         types.NewEmptyMap(),
 		properties:       newPropTable(),

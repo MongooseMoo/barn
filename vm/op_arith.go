@@ -3,7 +3,6 @@ package vm
 import (
 	"math"
 
-	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -78,16 +77,19 @@ func (vm *VM) executeAdd() error {
 	// Handle list concatenation (list + list) and append (list + any)
 	if a.Type() == types.TYPE_LIST {
 		var result types.Value
+		var quota types.ErrorCode
 		if b.Type() == types.TYPE_LIST {
 			// list + list → concatenation (new list)
 			result = a.Concat(b)
+			quota = vm.Builtins.CheckListLimitForTask(vm.Context, result)
 		} else {
 			// list + any → append (new list)
 			result = a.Append(b)
+			quota = vm.Builtins.CheckEditLimitForTask(vm.Context, a, result, types.None, b)
 		}
 		// Toast's OP_ADD (execute.cc, 6505a7f) rejects a result whose
 		// value_bytes exceeds max_list_value_bytes; equal is allowed.
-		if limit := vm.Builtins.ListValueLimitForTask(vm.Context); limit > 0 && !builtins.ValueBytesWithinForTask(vm.Context, result, limit) {
+		if quota != types.E_NONE {
 			return vm.quotaError("list too large")
 		}
 		vm.Push(result)
@@ -368,20 +370,7 @@ func (vm *VM) executePow() error {
 			return nil
 		}
 
-		// Non-negative exponent: integer exponentiation.
-		result := int64(1)
-		base := a.Int()
-		exp := b.Int()
-		for exp > 0 {
-			if exp&1 == 1 {
-				result *= base
-			}
-			exp >>= 1
-			if exp > 0 {
-				base *= base
-			}
-		}
-		vm.Push(types.NewInt(result))
+		vm.Push(types.NewInt(intPowNonnegative(a.Int(), b.Int())))
 		return nil
 	}
 
@@ -399,6 +388,20 @@ func (vm *VM) executePow() error {
 
 	vm.Push(types.NewFloat(result))
 	return nil
+}
+
+func intPowNonnegative(base, exp int64) int64 {
+	result := int64(1)
+	for exp > 0 {
+		if exp&1 == 1 {
+			result *= base
+		}
+		exp >>= 1
+		if exp > 0 {
+			base *= base
+		}
+	}
+	return result
 }
 
 // intPowNegative is Toast's do_power for an integer base other than 0 and a

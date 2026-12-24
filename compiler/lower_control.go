@@ -257,8 +257,8 @@ func (c *lowerer) compileRangeLoop(n *ir.RangeLoopStmt) error {
 }
 
 // compileCollectionLoop compiles: for x in (expr) ... endfor
-// Values and optional map keys are separate snapshots. List/string indexes
-// come from the cursor; no per-element pair lists are needed.
+// The collection snapshot and cursor are ordinary locals. Legacy bytecode
+// uses separate columns for map values and keys.
 func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 	hasIndex := n.Index != ""
 
@@ -284,7 +284,7 @@ func (c *lowerer) compileCollectionLoop(n *ir.CollectionLoopStmt) error {
 		c.emit(bytecode.OP_ITER_PREP)
 		c.emitByte(bytecode.IterPrepLazy)
 	}
-	// Map keys stay rooted even when the loop does not bind them.
+	// The keys slot also holds the character count for lazy string loops.
 	c.emitStoreLocal(keysVar)
 	c.emitStoreLocal(listVar)
 	if !c.eagerStringLoops {

@@ -25,7 +25,7 @@ func TestUncaughtHookForkRunsOnDispatchPath(t *testing.T) {
 	for want := int64(1); want <= 2; want++ {
 		ticks, seconds := backgroundTaskLimits(rt.store)
 		failing := NewTaskFull(rt.newTaskID(), 0, program, ticks, seconds)
-		failing.Context.IsWizard = true
+		makeTestWizard(failing.Context, store)
 		rt.QueueTask(failing)
 		deadline := time.Now().Add(5 * time.Second)
 		for readRootV(t, store) != want {

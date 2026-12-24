@@ -510,6 +510,21 @@ class ResultTests(unittest.TestCase):
             "=> *Aborted*",
         ])
 
+    def test_toast_wizard_banner_after_a_recycled_wizard_is_not_part_of_a_record(self):
+        # Run 50583178031: F03148 recycled #3, the emergency-mode wizard, and
+        # Toast printed this before its next prompt (server.cc emergency_mode).
+        stdout = ('=> {"F03148", "value", 0}\n'
+                  "** Object #3 is not a wizard...\n"
+                  "** No objects in database; created #0.\n"
+                  "** No wizards in database; wizzed #0.\n"
+                  "** Now running emergency commands as #0 ...\n"
+                  "\n"
+                  '=> {"F03149", "raised", E_PERM, "Permission denied", 0}\n')
+        got = results(stdout)
+        self.assertEqual(got, ['=> {"F03148", "value", 0}',
+                               '=> {"F03149", "raised", E_PERM, "Permission denied", 0}'])
+        self.assertEqual(outcome("F03148", got[0]), "value 0")
+
     def test_barn_record_spans_a_printed_newline(self):
         got = results(BARN_STDOUT)
         self.assertEqual(len(got), 4)
@@ -525,7 +540,7 @@ class ResultTests(unittest.TestCase):
     def test_probe_passes_each_line_to_eval(self):
         self.assertEqual(
             probe("F00007", 'return "a\nb";'),
-            'try r = eval("return \\"a", "b\\";"); return {"F00007", r[1] ? "value" | "compile", '
+            'try r = eval("set_thread_mode(0);", "return \\"a", "b\\";"); return {"F00007", r[1] ? "value" | "compile", '
             'r[1] ? r[2] | 0}; except e (ANY) return {"F00007", "raised", e[1], e[2], e[3]}; endtry')
 
     def test_probe_keeps_code_comparison_for_host_diagnostics(self):
@@ -735,6 +750,18 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(data["rows"][1]["kind"], "aborted on both")
         self.assertEqual(data["summary"]["unknown_pairs"], 0)
         self.assertEqual(data["summary"]["outcome"], "success")
+
+    def test_endless_suspending_program_does_not_spoil_the_run(self):
+        # Run 51540172093: `while (x) yin(); endwhile`. Toast's emergency mode
+        # stops at the first suspension, and Barn resumes it until it is killed.
+        completed, suspended = value("F00001"), "=> *Suspended*"
+        for barn in (HANG, BARN_ABORT):
+            with self.subTest(barn=barn):
+                code, data, _ = self.run_campaign([completed, suspended], [completed, barn])
+                self.assertEqual((code, data["rows"][1]["kind"]), (0, "aborted on both"))
+        # Barn's result has nothing on Toast to be compared with.
+        code, data, _ = self.run_campaign([completed, suspended], [completed, value("F00002")])
+        self.assertEqual((code, data["rows"][1]["kind"]), (2, "unknown"))
 
     def test_toast_crash_with_barn_tick_abort_is_aborted_on_both(self):
         # Run 48941805156: 707 probes Toast panicked on and Barn aborted on

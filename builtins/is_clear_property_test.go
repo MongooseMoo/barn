@@ -108,7 +108,7 @@ func TestPropertyBuiltinsTrackNonownerAuthority(t *testing.T) {
 				ctx := newTestExecution()
 				ctx.Store, ctx.StoreTxn = store, store.BeginSnapshot(0)
 				defer ctx.StoreTxn.Release()
-				ctx.Programmer, ctx.IsWizard = 1, false
+				ctx.Programmer = 1
 				args := []types.Value{types.NewObj(1), types.NewStr("PrIvAtE")}
 				if result := admitTestBuiltin(tc.name, ctx, args); result.IsError() {
 					t.Fatalf("authorized nonowner failed: %+v", result)
@@ -139,9 +139,9 @@ func TestPropertyBuiltinsTrackNonownerAuthority(t *testing.T) {
 				retry := newTestExecution()
 				retry.Store, retry.StoreTxn = store, store.BeginSnapshot(0)
 				defer retry.StoreTxn.Release()
-				retry.Programmer, retry.IsWizard = 1, true
+				retry.Programmer = 1
 				if result := admitTestBuiltin(tc.name, retry, args); result.Error != types.E_PERM {
-					t.Fatalf("retry with stale wizard context = %+v; want E_PERM", result)
+					t.Fatalf("retry after wizard revocation = %+v; want E_PERM", result)
 				}
 			})
 		}

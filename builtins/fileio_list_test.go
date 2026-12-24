@@ -11,7 +11,7 @@ import (
 func TestFileListOfMissingSandboxDirectoryRaisesENOENT(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	result := builtinFileList(ctx, []types.Value{types.NewStr("."), types.NewFloat(1.5)})
 	code, message, value := fileErrorParts(t, result)

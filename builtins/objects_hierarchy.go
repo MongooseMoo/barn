@@ -91,7 +91,7 @@ func builtinChildren(ctx *Execution, args []types.Value) types.Result {
 // be a wizard. Each proposed parent must be owned, fertile, or wizard-authorized.
 // An empty parent set still requires control of the object being changed.
 func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.ObjID) types.ErrorCode {
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		owner, errCode := objectOwnerForRead(ctx, objID)
 		if errCode != types.E_NONE {
 			return errCode
@@ -373,7 +373,11 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
 	if objVal.Type() == types.TYPE_WAIF {
 		// Toast bf_isa (objects.cc) tests a waif by its class.
-		objVal = types.NewObj(objVal.Class())
+		class, ec := readTxn(ctx).WaifClass(objVal)
+		if ec != types.E_NONE {
+			return types.Err(ec)
+		}
+		objVal = types.NewObj(class)
 	} else if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
@@ -429,7 +433,7 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 	if len(args) < 1 || len(args) > 2 {
 		return types.Err(types.E_ARGS)
 	}
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if args[0].Type() != types.TYPE_STR {
@@ -646,7 +650,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 3 && validForRead(ctx, args[2].ID()) {
 		owner = args[2].ID()
 	}
-	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if parent != types.ObjNothing {
@@ -743,7 +747,7 @@ func builtinWaifStats(ctx *Execution, args []types.Value) types.Result {
 // themselves; asking about another object number needs a wizard.
 func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 	owner := args[0].ID()
-	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewInt(int64(readTxn(ctx).WaifCountByOwner(owner))))
@@ -751,18 +755,18 @@ func builtinWaifOwnerCount(ctx *Execution, args []types.Value) types.Result {
 
 func objectsHierarchyDescriptors() []Descriptor {
 	return []Descriptor{
-		function("parent", Snapshot, builtinParent, 1, 1, -1),
-		function("parents", Snapshot, builtinParents, 1, 1, -1),
-		function("children", Snapshot, builtinChildren, 1, 1, -1),
-		function("ancestors", Snapshot, builtinAncestors, 1, 2, -1, -1),
-		function("descendants", Snapshot, builtinDescendants, 1, 2, -1, -1),
-		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag),
+		function("parent", Snapshot, builtinParent, 1, 1, -1).repeatable(),
+		function("parents", Snapshot, builtinParents, 1, 1, -1).repeatable(),
+		function("children", Snapshot, builtinChildren, 1, 1, -1).repeatable(),
+		function("ancestors", Snapshot, builtinAncestors, 1, 2, -1, -1).repeatable(),
+		function("descendants", Snapshot, builtinDescendants, 1, 2, -1, -1).repeatable(),
+		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag).repeatable(),
 		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1),
 		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4),
 		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
-		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag),
+		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag).repeatable(),
 		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),
-		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1),
+		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1).repeatable(),
 		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0),
 		function("recreate", Ambient, builtinRecreate, 2, 3, 1, 1, 1),
 		function("waif_stats", Ambient, builtinWaifStats, 0, 0),

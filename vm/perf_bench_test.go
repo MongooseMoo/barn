@@ -57,6 +57,7 @@ var vmBenchWorkloads = []struct {
 	{"task_id_1M", "x = 0; for i in [1..1000000]; x = task_id(); endfor; return x;"},
 	{"sin_1M", "x = 0.0; for i in [1..1000000]; x = sin(0.5); endfor; return x;"},
 	{"loop_1M", "x = 0; for i in [1..1000000]; x = i; endfor; return x;"},
+	{"try_finally_1M", "for i in [1..1000000] try finally endtry endfor return i;"},
 }
 
 // vmMathBenchWorkloads call each math builtin 200k times on a float argument

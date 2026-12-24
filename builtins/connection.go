@@ -26,23 +26,30 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 		player = args[0].Obj()
-		if !ctx.IsWizard {
+		if !ctx.IsWizard() {
 			owner, errCode := objectOwnerForRead(ctx, player)
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				return types.Err(types.E_PERM)
 			}
 		}
-	} else if !ctx.IsWizard || ctx.Task == nil {
+	} else if !ctx.IsWizard() || ctx.Task == nil {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveConnection(ctx, player)
-	if len(args) == 0 {
-		inputConn, ok := conn.(lastInputTaskConnection)
-		if !ok || inputConn.LastInputTaskID() != ctx.Task.ID {
-			return types.Err(types.E_PERM)
+	var connectionID, lastInputTaskID int64
+	offline := false
+	if conn == nil {
+		_, _, lastInputTaskID, offline = offlineInput(ctx, player)
+	} else {
+		connectionID = conn.ConnectionID()
+		if inputConn, ok := conn.(lastInputTaskConnection); ok {
+			lastInputTaskID = inputConn.LastInputTaskID()
 		}
 	}
-	if conn == nil {
+	if len(args) == 0 && lastInputTaskID != ctx.Task.ID {
+		return types.Err(types.E_PERM)
+	}
+	if conn == nil && !offline {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -64,14 +71,18 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 			FlushPendingEffects(ctx)
 		}
 	}
-	if nonblocking {
+	if nonblocking || offline {
 		if line, ok := ctx.Session.takeHeldCommand(player); ok {
 			return types.Ok(types.NewStr(line))
 		}
 		if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
-			if line, found := queue.ReadPendingInput(player, conn.ConnectionID()); found {
+			if line, found := queue.ReadPendingInput(player, connectionID); found {
 				return types.Ok(types.NewStr(line))
 			}
+		}
+		if offline {
+			// No line can arrive (tasks.cc is_out_of_input).
+			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewInt(0))
 	}
@@ -98,7 +109,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0]
-	if !ctx.IsWizard && target.ID() != ctx.Programmer {
+	if !ctx.IsWizard() && target.ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	player := target.ID()
@@ -132,7 +143,7 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	line := args[1]
-	if !ctx.IsWizard && target.ID() != ctx.Programmer {
+	if !ctx.IsWizard() && target.ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -173,7 +184,7 @@ func builtinBufferedOutputLength(ctx *Execution, args []types.Value) types.Resul
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -207,7 +218,7 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -253,7 +264,7 @@ func builtinOutputDelimiters(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	target := args[0].Obj()
-	if !ctx.IsWizard && target != ctx.Programmer {
+	if !ctx.IsWizard() && target != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -272,7 +283,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	// The listener keeps the object and hands it to every connection's hooks.
 	// Marked before any check: a refused call loses nothing by it.
 	escapeFinalizers(ctx, args...)
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -289,7 +300,13 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	port := args[1].Int()
-	if port < 0 || port > 65535 {
+	// Toast reports a failed service lookup for a negative port as E_QUOTA.
+	if port < 0 {
+		return types.Err(types.E_QUOTA)
+	}
+	// Deliberate difference from Toast on Linux: never wrap a service
+	// number to 16 bits and listen on a port the caller did not request.
+	if port > 65535 {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -394,7 +411,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinUnlisten(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -418,7 +435,7 @@ func builtinUnlisten(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 3 {
@@ -556,7 +573,7 @@ func connectionDescriptors() []Descriptor {
 		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Transactional),
 		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Transactional),
 		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
-		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1),
+		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1).repeatable(),
 		function("output_delimiters", Ambient, builtinOutputDelimiters, 1, 1, 1),
 	}
 }

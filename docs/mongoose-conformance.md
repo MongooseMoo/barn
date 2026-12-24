@@ -61,20 +61,17 @@ Toast executable used for private live-world benchmarks is not this oracle.
 
 For a candidate test of behaviour that exists only in the Mongoose ToastStunt
 fork, use the fork build at the commit the live game runs,
-`/root/src/toaststunt-mongoose-0ff6fd7/build-release/moo` (built with
+`/root/src/toaststunt-mongoose-1a5957f/build-release/moo` (built with
 `cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DUSE_JEMALLOC=OFF`
 from an unmodified tree, so `PROMOTE_NUMBERS` is on). Use
-`--server-command='/root/src/toaststunt-mongoose-0ff6fd7/build-release/moo {db} {db}.new {port}'`
-and pass `profiles/toast/mongoose-0ff6fd7-wsl-testdb.json` as both
+`--server-command='/root/src/toaststunt-mongoose-1a5957f/build-release/moo {db} {db}.new {port}'`
+and pass `profiles/toast/mongoose-1a5957f-wsl-testdb.json` as both
 `--oracle-profile-manifest` and `--target-profile-manifest`; the stock Test.db
 manifest declares `PROMOTE_NUMBERS` false and the profile gate refuses to pair
 them.
 
-Behaviour added to the fork after 0ff6fd7 needs a build at a later commit. The
-line coverage builtins `coverage_start()` and `coverage_stop()` are checked on
-`/root/src/toaststunt-mongoose-99a114d/build-release/moo`, built the same way at
-`mongoosemoo/mongoose` 99a114d, with
-`profiles/toast/mongoose-99a114d-wsl-testdb.json` in both manifest positions.
+When the live game moves to a later fork commit, move these profiles with it,
+so that CI checks Barn against the Toast it would go back to.
 
 For admission-capacity comparisons, copy `profiles/barn/outbound-on.conf` to a
 disposable file and append `ADMISSION_LIMIT = 1` or `ADMISSION_LIMIT = 16`. Point

@@ -65,8 +65,8 @@ not been run.
    `back.db.new.waifids` is Barn's sidecar; Toast does not read it.
 
 3. **Start Toast on the copy** with the Mongoose build the live game runs,
-   `0ff6fd77659bd0ad001176dffdd007f854afa96b`
-   (`profiles/toast/mongoose-0ff6fd7-wsl-testdb.json`,
+   `1a5957fc8fe57162d10b4e8e8324b586b8510b6c`
+   (`profiles/toast/mongoose-1a5957f-wsl-testdb.json`,
    `docs/mongoose-conformance.md`):
 
    ```

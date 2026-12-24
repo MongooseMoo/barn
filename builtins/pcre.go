@@ -1,6 +1,8 @@
 package builtins
 
 import (
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -9,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/types"
-	"github.com/dlclark/regexp2"
+	"github.com/go-regexp/pcre2"
 )
 
 func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
@@ -34,10 +36,10 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	deadline := time.Now().Add(pcreMatchTimeout)
-	re, err := cachedPCREPattern(pattern.Str(), caseMatters)
+	re, err := cachedPCREPatternWithOptions(pattern.Str(), caseMatters, pcreTextOptions(subject.Str()))
 	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
 	if err != nil {
-		return types.Err(types.E_INVARG)
+		return pcreInvalid(err.Error())
 	}
 	// An empty subject always yields no matches (Toast returns {}), even for
 	// patterns that match the empty string like ".*" or "^$". Toast's match loop
@@ -91,27 +93,15 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	}
 	useRE2 := ascii && re.re2 != nil && (!re.re2Dollar || !newline)
 
-	// Character positions are byte offsets when every character is one byte.
 	var offsets []int
-	mapped := text
-	charLen := len(text)
-	if !ascii {
-		if time.Until(deadline) <= 0 {
-			return types.Err(types.E_INVARG)
-		}
-		var ok bool
-		if mapped, ok = pcreSubjectRunes(text); !ok || time.Until(deadline) <= 0 {
-			return types.Err(types.E_INVARG)
-		}
-		if !subject.StrIsSingleByte() {
-			offsets = pcreByteOffsets(text)
-		}
+	if !ascii && !subject.StrIsSingleByte() {
+		offsets = types.CharOffsets(text)
 	}
 
 	var out []types.Value
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
 	remaining := listLimit - types.ListBytes(nil)
-	var runes []rune
+	search := pcreSearch{deadline: deadline}
 	var loc []int
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
@@ -123,7 +113,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var maxLoops uint32
 	// Toast resumes each pass at the end of the previous match
 	// (`offset = ovector[1]`, pcre_moo.cc:306) while `offset < subject_length`
-	// (pcre_moo.cc:203). Unlike regexp2's FindNextMatch it never steps past an
+	// (pcre_moo.cc:203). Toast never steps past an
 	// empty match, so an empty match before the end of the subject matches
 	// again at the same place until the pass limit raises E_MAXREC, and no pass
 	// starts at the end of the subject.
@@ -133,7 +123,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		}
 		if useRE2 && start > 0 && re.re2Contextual {
 			// ^, \A, \b and \B look at the text before the search start,
-			// which a sliced subject loses; regexp2 sees the whole subject.
+			// which a sliced subject loses. PCRE2 sees the whole subject.
 			useRE2 = false
 		}
 		if useRE2 {
@@ -163,22 +153,14 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 				}
 			}
 		} else {
-			if runes == nil {
-				runes = []rune(mapped)
-				charLen = len(runes)
-				if time.Until(deadline) <= 0 {
-					return types.Err(types.E_INVARG)
-				}
-			}
-			m, err := re.re.FindRunesMatchStartingAt(runes, start)
-			if err != nil {
-				// A match-limit/timeout failure is Toast's E_INVARG raise.
-				return types.Err(types.E_INVARG)
-			}
-			if m == nil {
+			var rc int
+			loc, rc = search.find(re, text, start)
+			if rc == pcre2.PCRE2_ERROR_NOMATCH {
 				break
 			}
-			loc = pcreMatchLocations(re, m, loc)
+			if rc < 0 {
+				return pcreInvalid(fmt.Sprintf("pcre2_match returned error: %s (%d)", pcre2.GetErrorMessage(rc), rc))
+			}
 		}
 		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
@@ -219,7 +201,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 		}
 		out = append(out, matchMap)
 		end := loc[1]
-		if end >= charLen {
+		if end >= len(text) {
 			break
 		}
 		if prefiltered && !pcreHasLiteral(text[end:], re.prefilterLiterals) {
@@ -269,33 +251,52 @@ func pcreIsASCII(s string) bool {
 	return true
 }
 
-// pcreMatchLocations writes m's group 0 and capture groups, in PCRE
-// numbering, as character start/end pairs into loc, -1 for a group that did
-// not participate. It reuses loc's storage.
-func pcreMatchLocations(re *pcrePattern, m *regexp2.Match, loc []int) []int {
-	loc = loc[:0]
-	loc = appendPcreGroup(loc, &m.Group)
-	unnamed := 0
-	for i, name := range re.groups {
-		var g *regexp2.Group
-		if re.sequentialGroups {
-			g = m.GroupByNumber(i + 1)
-		} else if name == "" {
-			unnamed++
-			g = m.GroupByNumber(unnamed)
-		} else {
-			g = m.GroupByName(name)
-		}
-		loc = appendPcreGroup(loc, g)
-	}
-	return loc
+func pcreInvalid(message string) types.Result {
+	return types.Raise(types.NewErr(types.E_INVARG), message, types.NewInt(0))
 }
 
-func appendPcreGroup(loc []int, g *regexp2.Group) []int {
-	if g == nil || len(g.Captures) == 0 {
-		return append(loc, -1, -1)
+// Keep Barn's character semantics for UTF-8 text. Byte strings (including
+// legacy invalid UTF-8) need the 8-bit engine without UTF validation.
+func pcreTextOptions(text string) uint32 {
+	if !pcreIsASCII(text) && utf8.ValidString(text) {
+		return pcre2.PCRE2_UTF
 	}
-	return append(loc, g.Index, g.Index+g.Length)
+	return 0
+}
+
+// A global search reuses its subject and capture storage. Both engines
+// report byte ranges, with -1 for nonparticipating groups.
+type pcreSearch struct {
+	deadline time.Time // zero for no deadline
+	text     string
+	subject  []byte
+	data     *pcre2.MatchData
+	loc      []int
+	// goSubject is subject as Go's regexp must see it, once a search needs it.
+	goSubject []byte
+}
+
+func (s *pcreSearch) find(re *pcrePattern, text string, start int) ([]int, int) {
+	if s.data == nil {
+		s.data = pcre2.NewMatchData(re.code)
+		s.text, s.subject = text, []byte(text)
+		s.loc = make([]int, len(s.data.Ovector()))
+	}
+	limits := pcreMatchContext
+	if re.startsIndependent {
+		limits = pcreQuickContext
+	}
+	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, limits)
+	if rc == pcre2.PCRE2_ERROR_MATCHLIMIT && re.startsIndependent {
+		rc = s.findByStart(re, start)
+	}
+	if rc < 0 {
+		return nil, rc
+	}
+	for i, v := range s.data.Ovector() {
+		s.loc[i] = int(v)
+	}
+	return s.loc, rc
 }
 
 // Toast's bf_pcre_match counts every pass of its match loop against
@@ -326,75 +327,23 @@ func pcreTooManyIterations(loops uint32) types.Result {
 	}
 }
 
-// pcreByteOffsets maps regexp2's rune indices, which are MOO character
-// positions, to byte offsets for cutting the matched text. It returns nil for
-// pure-ASCII subjects, where the two coincide.
-func pcreByteOffsets(text string) []int {
-	if utf8.RuneCountInString(text) == len(text) {
-		return nil
-	}
-	offsets := make([]int, 0, len(text)+1)
-	for i := range text {
-		offsets = append(offsets, i)
-	}
-	return append(offsets, len(text))
-}
-
-// regexp2 decodes its input to runes, turning every invalid UTF-8 byte into
-// U+FFFD. pcreSubjectRunes instead maps each invalid byte b to base+b, where
-// base starts a 256-rune private-use block the subject does not use, so an
-// invalid byte matches only itself. Each invalid byte stays one rune, one
-// character, and callers cut matched text from the original subject.
-func pcreSubjectRunes(subject string) (mapped string, ok bool) {
-	if utf8.ValidString(subject) {
-		return subject, true
-	}
-	const firstBlock, lastBlock = 0xf0000 >> 8, 0x10ff00 >> 8
-	var used [lastBlock - firstBlock + 1]bool
-	for _, r := range subject {
-		if b := int(r >> 8); b >= firstBlock && b <= lastBlock {
-			used[b-firstBlock] = true
-		}
-	}
-	for i, taken := range used {
-		if taken {
-			continue
-		}
-		base := rune((firstBlock + i) << 8)
-		var out strings.Builder
-		out.Grow(len(subject) + len(subject)/2)
-		for j := 0; j < len(subject); {
-			r, size := utf8.DecodeRuneInString(subject[j:])
-			if r == utf8.RuneError && size == 1 {
-				out.WriteRune(base + rune(subject[j]))
-			} else {
-				out.WriteString(subject[j : j+size])
-			}
-			j += size
-		}
-		return out.String(), true
-	}
-	return "", false
-}
-
 var (
 	pcreMatchKey    = types.NewStr("match")
 	pcrePositionKey = types.NewStr("position")
 )
 
 // buildPcreCapture returns one group's {"match" -> text, "position" -> {start,
-// end}} map from its character positions; start is -1 when the group did not
-// participate.
+// end}} map. Convert byte offsets only when reporting MOO positions.
 func buildPcreCapture(subject string, offsets []int, start, end int) types.Value {
 	if start < 0 {
 		return types.NewCaptureMap(pcreMatchKey, "", pcrePositionKey, 0, -1, true)
 	}
-	byteStart, byteEnd := start, end
+	match := subject[start:end]
 	if offsets != nil {
-		byteStart, byteEnd = offsets[start], offsets[end]
+		start, _ = slices.BinarySearch(offsets, start)
+		end, _ = slices.BinarySearch(offsets, end)
 	}
-	// 1-based inclusive character positions.
-	return types.NewCaptureMap(pcreMatchKey, subject[byteStart:byteEnd], pcrePositionKey, int64(start+1), int64(end), true)
+	return types.NewCaptureMap(pcreMatchKey, match, pcrePositionKey, int64(start+1), int64(end), true)
 }
 
 func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
@@ -411,40 +360,42 @@ func builtinPcreReplace(ctx *Execution, args []types.Value) types.Result {
 
 func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) types.Result {
 	pattern, replacement, flags, ok := parseSedReplaceSpec(spec)
-	if !ok || pattern == "" {
-		return types.Err(types.E_INVARG)
+	if !ok {
+		return pcreInvalid("Compile error:  (pcrs:) Syntax error while parsing command (-301)")
 	}
 
-	global := false
-	caseInsensitive := false
-	ungreedy := false
-	trivial := false
-	var options strings.Builder
+	global, caseInsensitive, trivial := false, false, false
+	options := pcreTextOptions(subject)
+	// pcrs_parse_perl_options ignores unrecognized flags. D marks a dynamic
+	// job but has no effect on pcrs_execute, and e and o are no-ops.
 	for _, flag := range flags {
 		switch flag {
 		case 'g':
 			global = true
 		case 'i':
 			caseInsensitive = true
-		case 'm', 's', 'x':
-			options.WriteRune(flag)
+		case 'm':
+			options |= pcre2.PCRE2_MULTILINE
+		case 's':
+			options |= pcre2.PCRE2_DOTALL
+		case 'x':
+			options |= pcre2.PCRE2_EXTENDED
 		case 'U':
-			ungreedy = true
+			options |= pcre2.PCRE2_UNGREEDY
 		case 'T':
 			trivial = true
-		default:
-			return types.Err(types.E_INVARG)
 		}
 	}
 
-	if options.Len() > 0 {
-		pattern = "(?" + options.String() + ")" + pattern
-	}
 	if time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
-	re, err := cachedPCREPatternWithMode(pattern, !caseInsensitive, ungreedy)
-	if err != nil || len(replacement) > pcreShortScan && time.Until(deadline) <= 0 {
+	re, err := cachedPCREPatternWithOptions(pattern, !caseInsensitive, options)
+	if err != nil {
+		code := err.(*pcreCompileError).code
+		return pcreInvalid(fmt.Sprintf("Compile error:  %s (%d)", pcre2.GetErrorMessage(code), code))
+	}
+	if len(replacement) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -454,7 +405,7 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 	} else {
 		parts, ok = parsePcrsReplacement(replacement, len(re.groups))
 		if !ok {
-			return types.Err(types.E_INVARG)
+			return pcreInvalid("Compile error:  (pcrs:) Backreference out of range (-304)")
 		}
 	}
 	if ctx == nil || ctx.Session == nil {
@@ -475,7 +426,7 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 				return pcreReplaceResult(ctx, source, deadline)
 			}
 			// A subsequent search on a suffix loses left context, and the
-			// existing regexp2 restart rules handle zero-width matches.
+			// fallback handles zero-width matches.
 			if !re.re2Nullable && (!global || !re.re2Contextual) {
 				return pcreReplaceRE2(ctx, re, source, parts, global, deadline)
 			}
@@ -494,16 +445,8 @@ func pcreReplace(ctx *Execution, re *pcrePattern, source string, parts []pcrsPar
 				return pcreReplaceResult(ctx, source, deadline)
 			}
 		}
-		return pcreReplaceRegexp2(ctx, re, source, source, nil, parts, global, deadline)
 	}
-	if time.Until(deadline) <= 0 {
-		return types.Err(types.E_INVARG)
-	}
-	text, ok := pcreSubjectRunes(source)
-	if !ok || time.Until(deadline) <= 0 {
-		return types.Err(types.E_INVARG)
-	}
-	return pcreReplaceRegexp2(ctx, re, source, text, pcreByteOffsets(source), parts, global, deadline)
+	return pcreReplacePCRE2(ctx, re, source, parts, global, deadline)
 }
 
 func growPcreOutput(out *strings.Builder, size, limit int) {
@@ -564,59 +507,53 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 	return pcreReplaceResult(ctx, out.String(), deadline)
 }
 
-func pcreReplaceRegexp2(ctx *Execution, re *pcrePattern, source, text string, offsets []int, parts []pcrsPart, global bool, deadline time.Time) types.Result {
-	byteAt := func(i int) int {
-		if offsets == nil {
-			return i
-		}
-		return offsets[i]
-	}
-	// Build from the original bytes, so invalid UTF-8 needs no restoring and
-	// the string limit applies as the result grows, not after an unbounded
-	// result has been built.
+func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
+	search := pcreSearch{deadline: deadline}
 	var out strings.Builder
-	if time.Until(deadline) <= 0 {
-		return types.Err(types.E_INVARG)
-	}
-	last := 0
-	m, merr := re.re.FindStringMatch(text)
-	if merr != nil {
-		return types.Err(types.E_INVARG)
-	}
-	if m == nil {
-		return pcreReplaceResult(ctx, source, deadline)
-	}
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
-	growPcreOutput(&out, len(source), limit)
-	for m != nil && merr == nil {
+	last := 0
+	for start := 0; start <= len(source); {
 		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
 		}
-		start := byteAt(m.Index)
-		out.WriteString(source[last:start])
+		loc, rc := search.find(re, source, start)
+		if rc == pcre2.PCRE2_ERROR_NOMATCH {
+			break
+		}
+		if rc < 0 {
+			return pcreInvalid(fmt.Sprintf("Exec error:  %s (%d)", pcre2.GetErrorMessage(rc), rc))
+		}
+		if time.Until(deadline) <= 0 {
+			return types.Err(types.E_INVARG)
+		}
+		if out.Cap() == 0 {
+			growPcreOutput(&out, len(source), limit)
+		}
+		out.WriteString(source[last:loc[0]])
 		for _, part := range parts {
 			out.WriteString(part.text)
-			if part.group < 0 {
-				continue
-			}
-			if g := pcreGroupByNumber(re, m, part.group); g != nil && len(g.Captures) > 0 {
-				out.WriteString(source[byteAt(g.Index):byteAt(g.Index+g.Length)])
+			if i := part.group * 2; i >= 0 && i+1 < len(loc) && loc[i] >= 0 {
+				out.WriteString(source[loc[i]:loc[i+1]])
 			}
 		}
 		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}
-		last = byteAt(m.Index + m.Length)
-		if !global {
+		last = loc[1]
+		if !global || last == start && last == len(source) {
 			break
 		}
-		if time.Until(deadline) <= 0 {
-			return types.Err(types.E_INVARG)
+		// pcrs retries an empty match found beyond the search offset.
+		// Advance past a character only when the search made no progress.
+		if last == start {
+			_, width := utf8.DecodeRuneInString(source[start:])
+			start += width
+		} else {
+			start = last
 		}
-		m, merr = re.re.FindNextMatch(m)
 	}
-	if merr != nil || time.Until(deadline) <= 0 {
-		return types.Err(types.E_INVARG)
+	if last == 0 && out.Len() == 0 {
+		return pcreReplaceResult(ctx, source, deadline)
 	}
 	out.WriteString(source[last:])
 	return pcreReplaceResult(ctx, out.String(), deadline)
@@ -747,43 +684,41 @@ func parsePcrsReplacement(replacement string, captureCount int) ([]pcrsPart, boo
 	return append(parts, pcrsPart{text: lit.String(), group: -1}), true
 }
 
-// pcreGroupByNumber returns PCRE capture group n of m. regexp2 numbers named
-// groups after the unnamed ones, so a PCRE number is mapped through the
-// pattern's group list, as pcre_match does.
-func pcreGroupByNumber(re *pcrePattern, m *regexp2.Match, n int) *regexp2.Group {
-	if n == 0 {
-		return &m.Group
-	}
-	if n > len(re.groups) {
-		return nil
-	}
-	if re.sequentialGroups {
-		return m.GroupByNumber(n)
-	}
-	if name := re.groups[n-1]; name != "" {
-		return m.GroupByName(name)
-	}
-	unnamed := 0
-	for _, name := range re.groups[:n] {
-		if name == "" {
-			unnamed++
-		}
-	}
-	return m.GroupByNumber(unnamed)
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bool) {
-	if len(spec) < 4 || spec[0] != 's' {
+	if len(spec) < 4 {
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim)
+	// pcrs discards the first field. Its first byte can itself be
+	// the delimiter or quote the delimiter that follows it.
+	next := 2
+	if spec[0] == delim || spec[0] == '\\' {
+		_, next, ok = readDelimited(spec, 0, delim)
+		if !ok {
+			return "", "", "", false
+		}
+	}
+	pattern, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
 	}
 	replacement, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
+	}
+	// An unquoted fourth delimiter is a syntax error, even though pcrs
+	// ignores unknown options.
+	for i := next; i < len(spec); i++ {
+		if spec[i] == delim {
+			return "", "", "", false
+		}
+		if spec[i] == '\\' {
+			i++
+		}
 	}
 	return pattern, replacement, spec[next:], true
 }
@@ -891,7 +826,7 @@ func (pcreCache *pcreStatsCache) recordLookup(pattern string, caseSensitive, com
 }
 
 func builtinPcreCacheStats(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	pcreCache := &ctx.Session.runtime.pcre

@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"math/bits"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -61,12 +62,16 @@ type taskRowSet struct {
 	first PublishedTaskRow
 	have  bool
 	more  map[int64]TaskRow
+	order []int64 // the keys of more as they were first set: one slice's resumes take effect in turn
 }
 
 func (r *taskRowSet) set(id int64, row TaskRow) {
 	if !r.have || r.first.ID == id {
 		r.first, r.have = PublishedTaskRow{ID: id, TaskRow: row}, true
 		return
+	}
+	if _, ok := r.more[id]; !ok {
+		r.order = append(r.order, id)
 	}
 	lazySet(&r.more, id, row)
 }
@@ -83,15 +88,15 @@ func (r *taskRowSet) all(yield func(int64, TaskRow) bool) {
 	if r.have && !yield(r.first.ID, r.first.TaskRow) {
 		return
 	}
-	for id, row := range r.more {
-		if !yield(id, row) {
+	for _, id := range r.order {
+		if !yield(id, r.more[id]) {
 			return
 		}
 	}
 }
 
 func (r taskRowSet) clone() taskRowSet {
-	r.more = maps.Clone(r.more)
+	r.more, r.order = maps.Clone(r.more), slices.Clone(r.order)
 	return r
 }
 

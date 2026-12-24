@@ -265,6 +265,7 @@ type StackFrame struct {
 	StoredVerbNames   []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller            types.ObjID          // Calling object
 	CallerValue       *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
+	PlayerVariable    *types.ObjID         // The player variable a fork body inherited when it differs from Player and the program has no player slot (a restored fork of a wizard verb that set player); nil otherwise
 	VerbLoc           types.ObjID          // Object where the current verb is defined (for pass())
 	Args              []types.Value        // Original args passed to this verb
 	LoopStack         []bytecode.LoopState // Nested loop state
@@ -298,7 +299,6 @@ type StackFrame struct {
 	SavedThisValue      types.Value                    // ctx.ThisValue before verb call
 	SavedVerb           string                         // ctx.Verb before verb call
 	SavedProgrammer     types.ObjID                    // ctx.Programmer before verb call
-	SavedIsWizard       bool                           // ctx.IsWizard before verb call
 	SavedThreadMode     bool                           // ctx.ThreadMode (the caller activation's mode) before verb call
 	MoveContinuation    *task.MoveContinuationSnapshot // move() lifecycle state owned by this verb frame
 	RecycleContinuation *recycleContinuation           // recycle() state owned by this verb frame
@@ -316,6 +316,10 @@ type StackFrame struct {
 	// Covers original arguments, both receivers and the inherited command
 	// environment. Pending reasons, loops and continuations are separate.
 	noNonLocalFinalizationRoots bool
+
+	// Scratch for sequential map reads. The authoritative map and cursor
+	// live in Locals, including when a nested loop reuses this iterator.
+	mapIterator types.MapIterator
 }
 
 func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
@@ -447,6 +451,13 @@ const (
 	fkSub
 	fkMul
 	fkMod
+	fkBitAnd
+	fkBitOr
+	fkBitXor
+	fkShl
+	fkShr
+	fkPow
+	fkBitNot
 	fkLt
 	fkGt
 	fkEq
@@ -472,6 +483,8 @@ const (
 	fkDiv
 	fkLogical
 	fkForListColumns
+	fkTryFinally
+	fkEndFinally
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -494,6 +507,13 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_SUB] = fkSub
 	t[bytecode.OP_MUL] = fkMul
 	t[bytecode.OP_MOD] = fkMod
+	t[bytecode.OP_BITAND] = fkBitAnd
+	t[bytecode.OP_BITOR] = fkBitOr
+	t[bytecode.OP_BITXOR] = fkBitXor
+	t[bytecode.OP_SHL] = fkShl
+	t[bytecode.OP_SHR] = fkShr
+	t[bytecode.OP_POW] = fkPow
+	t[bytecode.OP_BITNOT] = fkBitNot
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
@@ -513,6 +533,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_CHECK_ARGS] = fkCheckArgs
 	t[bytecode.OP_MAKE_LIST] = fkMakeList
 	t[bytecode.OP_CALL_VERB] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_WIDE] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_DYNAMIC] = fkCallVerb
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
@@ -521,6 +543,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_AND_WIDE] = fkLogical
 	t[bytecode.OP_OR_WIDE] = fkLogical
 	t[bytecode.OP_FOR_LIST_LOAD_COLUMNS] = fkForListColumns
+	t[bytecode.OP_TRY_FINALLY_WIDE] = fkTryFinally
+	t[bytecode.OP_END_FINALLY_WIDE] = fkEndFinally
 	return t
 }()
 
@@ -574,6 +598,9 @@ func (vm *VM) fastTick() bool {
 func (vm *VM) tickCheckpoint() bool {
 	profiling := vm.profileCheckpoint()
 	if vm.Preempt != nil {
+		for _, f := range vm.Frames {
+			f.materializeArgs()
+		}
 		vm.Preempt(vm)
 		if profiling {
 			// Time spent waiting to be readmitted is not billed.
@@ -635,6 +662,26 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		r = a - b
 	case fkMul:
 		r = a * b
+	case fkBitAnd:
+		r = a & b
+	case fkBitOr:
+		r = a | b
+	case fkBitXor:
+		r = a ^ b
+	case fkShl, fkShr:
+		if uint64(b) > 64 {
+			return 0, false
+		}
+		if kind == fkShl {
+			r = a << uint(b)
+		} else {
+			r = int64(uint64(a) >> uint(b))
+		}
+	case fkPow:
+		if b < 0 {
+			return 0, false
+		}
+		r = intPowNonnegative(a, b)
 	case fkLt:
 		r = boolInt(a < b)
 	case fkGt:
@@ -655,6 +702,8 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		if r != 0 && (r < 0) != (b < 0) {
 			r += b
 		}
+	case fkCallBuiltin: // a register loop's call, not arithmetic
+		return 0, false
 	default: // fkEq
 		r = boolInt(a == b)
 	}
@@ -861,7 +910,7 @@ func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
 	var pending VMException
 	var vmStack []types.ActivationFrame
 	if errors.As(err, &pending) {
-		vmStack = vm.activationFramesForException(pending.Value)
+		vmStack = activationFramesForException(pending)
 	}
 	if len(vmStack) == 0 {
 		vmStack = vm.snapshotActivationFrames(vm.CurrentLine())
@@ -1058,7 +1107,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkShl, fkShr, fkPow, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -1076,11 +1125,15 @@ dispatch:
 					ip++
 					continue
 				}
-			case fkNeg:
+			case fkNeg, fkBitNot:
 				if vm.SP > 0 {
 					i := vm.SP - 1
 					if v := vm.Stack[i]; v.Type() == types.TYPE_INT && vm.fastTick() {
-						vm.Stack[i] = types.NewInt(-v.Int())
+						if op == bytecode.OP_BITNOT {
+							vm.Stack[i] = types.NewInt(^v.Int())
+						} else {
+							vm.Stack[i] = types.NewInt(-v.Int())
+						}
 						ip++
 						continue
 					}
@@ -1159,6 +1212,17 @@ dispatch:
 				if vm.SP > 0 {
 					vm.SP--
 					ip++
+					continue
+				}
+			case fkTryFinally:
+				if vm.fastTick() {
+					cur.pushFinally(wideOperand(code, ip+1), vm.SP)
+					ip += 5
+					continue
+				}
+			case fkEndFinally:
+				if cur.endFinallyNormal(wideOperand(code, ip+1)) {
+					ip += 5
 					continue
 				}
 			case fkJump:
@@ -1253,6 +1317,15 @@ dispatch:
 			case fkGetVar:
 				v := locals[code[ip+1]]
 				if v.IsUnbound() {
+					if cur.argsOnStack && int(code[ip+1])+1 == cur.Program.BuiltinSlots.Args &&
+						ip+3 < len(code) && code[ip+3] == byte(bytecode.OP_INDEX) && bytecode.IsImmediateInt(bytecode.OpCode(code[ip+2])) {
+						i := bytecode.GetImmediateValue(bytecode.OpCode(code[ip+2]))
+						if i > 0 && i <= len(cur.Args) && vm.fastTick() {
+							vm.Push(cur.Args[i-1])
+							ip += 4
+							continue
+						}
+					}
 					break
 				}
 				// Fuse local receivers in the interpreter only. Canonical
@@ -1284,7 +1357,7 @@ dispatch:
 				case secondsExhausted:
 					goto secondsLimit
 				}
-				if err = vm.executeCallVerb(); err != nil {
+				if err = vm.executeCallVerb(op, runningCall); err != nil {
 					vm.syncContextTicks()
 					goto executed
 				}
@@ -1323,6 +1396,7 @@ dispatch:
 		}
 
 	generic:
+		cur.materializeArgs()
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
@@ -1519,7 +1593,7 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
 			Names:    frame.Program.VarNames,
-			Values:   append([]types.Value(nil), frame.Locals...),
+			Values:   frame.copyLocals(),
 			Builtins: vm.frameBuiltins(i),
 			Cleared:  vm.clearedVariables(frame),
 		}
@@ -1927,12 +2001,8 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		return vm.executeCallBuiltin(int(vm.ReadShort()))
 
 	// Verb calls
-	case bytecode.OP_CALL_VERB:
-		return vm.executeCallVerb()
-	case bytecode.OP_CALL_VERB_DYNAMIC:
-		return vm.executeCallVerbDynamic()
-	case bytecode.OP_CALL_VERB_WIDE:
-		return vm.executeCallVerbWide()
+	case bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_DYNAMIC, bytecode.OP_CALL_VERB_WIDE:
+		return vm.executeCallVerb(op, steppedCall)
 
 	// Fork
 	case bytecode.OP_FORK, bytecode.OP_FORK_WIDE, bytecode.OP_FORK_LOCAL_WIDE:
@@ -1996,19 +2066,25 @@ restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
+	var traceDetails types.Value
 	if vmErr, ok := asVMException(err); ok {
 		exceptionValue = vmErr.Value
+		traceDetails = vmErr.TraceDetails
 	}
 	// An abort has no exception value to build and no handler catches it.
 	_, aborting := err.(unreportedAbort)
 
 	code := raisedCode(errCode, exceptionValue)
-	if _, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
+	if caught, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
 		// Resolve the boundary and capture the visible entries before unwinding.
+		var details *types.Value
+		if caught && maxDepth == 0 {
+			details = &traceDetails
+		}
 		if maxDepth == 0 {
 			maxDepth = vm.tracebackBoundary(code)
 		}
-		traceback := vm.buildTraceback(maxDepth)
+		traceback := vm.exceptionTraceback(maxDepth, details)
 
 		// Build or augment the 4-element exception value: {code, message, value, traceback}
 		if exceptionValue.IsNone() {
@@ -2061,7 +2137,7 @@ restartUnwind:
 				// remains below it until control actually leaves that cleanup.
 				pendingError := err
 				if exceptionValue.Type() == types.TYPE_LIST && exceptionValue.Len() == 4 {
-					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason}
+					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason, TraceDetails: traceDetails}
 				}
 				pending := pendingReason{Kind: task.PendingError, FinallyIP: handler.HandlerIP, Error: pendingError, Uncaught: vm.uncaught(code)}
 				if aborting {
@@ -2126,7 +2202,6 @@ restartUnwind:
 				vm.Context.ThisValue = frame.SavedThisValue
 				vm.Context.Verb = frame.SavedVerb
 				vm.Context.Programmer = frame.SavedProgrammer
-				vm.Context.IsWizard = frame.SavedIsWizard
 				vm.Context.ThreadMode = frame.SavedThreadMode
 			}
 			if vm.Task != nil {
@@ -2148,7 +2223,6 @@ restartUnwind:
 			vm.Context.ThisValue = frame.SavedThisValue
 			vm.Context.Verb = frame.SavedVerb
 			vm.Context.Programmer = frame.SavedProgrammer
-			vm.Context.IsWizard = frame.SavedIsWizard
 			vm.Context.ThreadMode = frame.SavedThreadMode
 
 			if vm.Task != nil {

@@ -59,7 +59,7 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 		machine := NewVM(store, newTestSession(registry))
 		machine.Context = task.NewContext()
 		machine.Context.ThisObj, machine.Context.Verb, machine.Context.Programmer = 7, "outer", 8
-		machine.Context.IsWizard, machine.Context.ThreadMode = true, true
+		machine.Context.ThreadMode = true
 		machine.Context.ThisValue = types.NewInt(9)
 		machine.Task = task.NewState(1, 0, 30_000, 1)
 		machine.beginProgram(caller)
@@ -95,7 +95,7 @@ func TestVerbCallFrameFieldsFromNewAndPooledFrames(t *testing.T) {
 			"Player": types.ObjID(5), "Verb": "probe", "StoredVerbNames": []string{"probe"},
 			"Caller": types.ObjID(4), "VerbLoc": types.ObjID(1), "Args": args, "IsVerbCall": true,
 			"VerbDebug": true, "SavedThisObj": types.ObjID(7), "SavedThisValue": types.NewInt(9),
-			"SavedVerb": "outer", "SavedProgrammer": types.ObjID(8), "SavedIsWizard": true,
+			"SavedVerb": "outer", "SavedProgrammer": types.ObjID(8),
 			"SavedThreadMode": true, "localsOnStack": true, "tracksFinalizationLocals": true,
 			"noNonLocalFinalizationRoots": true,
 		}

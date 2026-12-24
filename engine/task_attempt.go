@@ -49,6 +49,9 @@ type taskSliceExecution struct {
 	rerunTicks, lostAttemptTicks int64
 	rerunVMWall                  time.Duration
 	suffixStart                  time.Time
+	// sliceEntryCPU is the CPU charged when the slice (or its suffix after
+	// external I/O) started. A rerun starts from it, as from sliceEntryTicks.
+	sliceEntryCPU time.Duration
 }
 
 var taskSlicePool = sync.Pool{New: func() any {
@@ -72,6 +75,7 @@ func (slice *taskSliceExecution) returnAttempt() {
 	}
 	ctx := slice.executionCtx
 	ctx.StoreTxn.SetConflictSiteFunc(nil)
+	ctx.StoreTxn.ReturnCreatedIDs()
 	ctx.StoreTxn = slice.runtime.store.DirectTxn()
 	slice.startTxn.ReturnSliceSnapshot()
 	slice.startTxn = nil
@@ -97,7 +101,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// slice that cannot retry has exactly one defence against a lost commit —
 	// making the loss impossible — because the alternative is handing MOO code
 	// a frameless E_INVARG no serial execution produces (issue #296).
-	// An expensive lost fork first reserves the properties it lost.
+	// After one expensive loss, a fork or a server task such as a resumed
+	// #0:server_started first reserves the properties it lost.
 	// Commands keep retrying after individual losses, but a
 	// sustained sequence of losses spends a larger cumulative budget.
 	// Input hooks such as user_connected and do_command block the same
@@ -106,11 +111,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if s.options.AdmissionCommandYieldMS > 0 {
 		commandBudget = escalateAfterQueuedCommandTicks
 	}
-	commandExhausted := (t.FromCommand || scope.IsInput()) &&
+	fromPlayer := t.FromCommand || scope.IsInput()
+	commandExhausted := fromPlayer &&
 		(slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall)
 	protectResume := t.protectCommandResume
 	t.protectCommandResume = false
-	wastedWork := protectResume || commandExhausted || t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks
+	wastedWork := protectResume || commandExhausted || (t.IsForked || !fromPlayer) && slice.lostAttemptTicks >= escalateAfterWastedTicks
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
@@ -158,6 +164,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if attempt > 0 {
 		slice.returnAttempt()
 		slice.retryState.restore(t)
+		t.ReplayCPUSpent(slice.sliceEntryCPU)
 		// A failed attempt may have recorded a logical suspend before its
 		// transaction conflict was detected. The physical lease remains held,
 		// while the retry begins a fresh logical running slice.
@@ -270,6 +277,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	if savedVM := t.VM(); attempt == 0 && savedVM != nil {
 		slice.sliceEntryTicks = savedVM.Ticks
+	}
+	if attempt == 0 {
+		slice.sliceEntryCPU = t.CPUSpent()
 	}
 
 	var result types.Result

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/internal/moonames"
 	"github.com/MongooseMoo/barn/ir"
 	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/task"
@@ -97,6 +98,13 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 	}
 	if selected == nil {
 		return nil, nil, nil, nil, fmt.Errorf("native root vector %d does not exist", vector)
+	}
+	if vector != -1 {
+		for _, name := range layout.VariableNames {
+			if moonames.BuiltinVariableSpelling(strings.ToUpper(name)) == "" {
+				opts.variables = append(opts.variables, name)
+			}
+		}
 	}
 	elseIfArms := parser.ElseIfArms(text, program)
 	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, opts)
@@ -209,20 +217,20 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 				return types.NewInt(length), nil
 			}
 		}
-		column, keys, code := container.IterationColumns()
-		if code != types.E_NONE {
+		if container.Type() != types.TYPE_MAP && container.Type() != types.TYPE_LIST {
 			return types.None, fmt.Errorf("native iteration container is invalid")
 		}
+		length := container.IterationLen()
 		switch value.projection {
 		case importValues:
-			return column, nil
+			return container, nil
 		case importKeys:
-			return keys, nil
+			return types.NewInt(0), nil
 		case importLength:
-			return types.NewInt(int64(column.Len())), nil
+			return types.NewInt(int64(length)), nil
 		case importCursor:
 			if container.Type() != types.TYPE_MAP {
-				if resolved.Type() != types.TYPE_INT || resolved.Int() < 2 || resolved.Int() > int64(column.Len()+1) {
+				if resolved.Type() != types.TYPE_INT || resolved.Int() < 2 || resolved.Int() > int64(length+1) {
 					return types.None, fmt.Errorf("native iteration cursor is invalid")
 				}
 				return types.NewInt(resolved.Int() - 1), nil
@@ -230,12 +238,18 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 			// Native map iterators serialize the next key, or CLEAR at the end.
 			// Barn's cursor still names the current element during the body.
 			if resolved.IsNone() {
-				return types.NewInt(int64(column.Len())), nil
+				return types.NewInt(int64(length)), nil
 			}
-			for index, key := range keys.Elements() {
+			index := 0
+			container.VisitMapPairs(func(key, _ types.Value) bool {
 				if index > 0 && types.MapKeysEqual(key, resolved) {
-					return types.NewInt(int64(index)), nil
+					return false
 				}
+				index++
+				return true
+			})
+			if index < length {
+				return types.NewInt(int64(index)), nil
 			}
 			return types.None, fmt.Errorf("native map iteration cursor is absent from its snapshot")
 		}
@@ -260,14 +274,16 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 	// Toast's OP_PUSH_CLEAR moves an indexed assignment's variable onto the
 	// stack before its indexes (nativeVector.target), so a variable it has
 	// cleared is held only as that operand; Barn reads the variable when it
-	// stores, so the operand is the variable's value.
+	// stores, so the operand is the variable's value. The frame itself says
+	// which variables are unbound: site.Cleared is empty at a call whose clears
+	// depend on the path into its block (site.ClearUnknown).
 	for index, origin := range site.Stack[:len(saved.Stack)] {
 		variable, ok := origin.Node.(*ir.VariableTarget)
-		if !ok || origin.Kind != NativeExpression || !slices.ContainsFunc(site.Cleared, func(name string) bool { return strings.EqualFold(name, variable.Name) }) {
+		if !ok || origin.Kind != NativeExpression {
 			continue
 		}
 		for local, name := range compiled.VarNames {
-			if strings.EqualFold(name, variable.Name) {
+			if strings.EqualFold(name, variable.Name) && converted.Locals[local].IsUnbound() {
 				converted.Locals[local] = saved.Stack[index]
 			}
 		}
@@ -323,6 +339,14 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 				converted.Caller = caller.Obj()
 			} else if !caller.IsUnbound() && !caller.IsNone() {
 				converted.CallerValue = &caller
+			}
+		}
+		// A fork body Barn compiles without a player slot keeps a player
+		// variable that differs from the activation's (vm.StackFrame.PlayerVariable).
+		if strings.EqualFold(name, "player") && compiled.BuiltinSlots.Player == 0 {
+			if player := saved.Locals[index]; player.Type() == types.TYPE_OBJ && player.Obj() != saved.Player {
+				inherited := player.Obj()
+				converted.PlayerVariable = &inherited
 			}
 		}
 	}

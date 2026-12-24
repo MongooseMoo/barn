@@ -2,6 +2,7 @@ package store
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -209,7 +210,7 @@ func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	for key, version := range tx.propertyReads.all {
 		if isolationprobe.Fault("mocc-skip-locked-validation") && tx.commitControl != nil && tx.commitControl.Retry != nil {
-			if _, held := tx.commitControl.predicted[propertyWriteKey(key)]; held {
+			if slices.ContainsFunc(tx.commitControl.predicted, retryProperty(propertyWriteKey(key)).overlaps) {
 				isolationprobe.Fired("mocc-skip-locked-validation")
 				continue
 			}

@@ -220,7 +220,7 @@ func (vm *VM) executeListAppend() error {
 	// Append (COW). list.Append maintains the cached byte-size incrementally so
 	// the quota check below stays O(1) instead of re-walking the whole list.
 	result := listVal.Append(elem)
-	if errCode := vm.Builtins.CheckListLimitForTask(vm.Context, result); errCode != types.E_NONE {
+	if errCode := vm.Builtins.CheckEditLimitForTask(vm.Context, listVal, result, types.None, elem); errCode != types.E_NONE {
 		return vm.quotaError("list too large")
 	}
 

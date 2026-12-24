@@ -35,7 +35,7 @@ func TestPCRELookbehindWidthRule(t *testing.T) {
 		{`(?<=a*)b`, false},
 		{`(a+)(?<=\1)b`, false},
 		{`(x)?(?<=(?(1)a|bc))b`, false},
-		{`(?<=` + strings.Repeat("a", pcreMaxLookbehind+1) + `)b`, false},
+		{`(?<=` + strings.Repeat("a", 65536) + `)b`, false},
 	} {
 		res := admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{
 			types.NewStr("aab"), types.NewStr(tc.pattern),

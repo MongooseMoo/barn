@@ -12,7 +12,6 @@ import (
 
 func TestCacheStatsArityPrecedesWizardAuthority(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = false
 	for _, builtin := range []BuiltinFunc{builtinVerbCacheStats, admissionTestFunction("log_cache_stats")} {
 		result := builtin(ctx, []types.Value{types.NewInt(1)})
 		if !result.IsError() || result.Error != types.E_ARGS {
@@ -24,7 +23,6 @@ func TestCacheStatsArityPrecedesWizardAuthority(t *testing.T) {
 func TestCacheStatsNonWizardCannotConsumeOrLog(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Store = dbstore.NewStore()
-	ctx.IsWizard = false
 	ctx.Store.NoteVerbCacheClear()
 	ctx.Store.NoteVerbCacheMiss()
 	ctx.BeforeIrreversibleEffect = func(name string) bool {
@@ -53,7 +51,7 @@ func TestCacheStatsStopsBeforeEffectOnRetry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := newTestExecution()
 			ctx.Store = dbstore.NewStore()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.Store.NoteVerbCacheMiss()
 			var output bytes.Buffer
 			ctx.Log = slog.New(slog.NewJSONHandler(&output, nil))
@@ -76,7 +74,7 @@ func TestCacheStatsStopsBeforeEffectOnRetry(t *testing.T) {
 func TestLogCacheStatsEmitsSnapshotWithoutConsumingWindow(t *testing.T) {
 	ctx := newTestExecution()
 	ctx.Store = dbstore.NewStore()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Store.NoteVerbCacheClear()
 	ctx.Store.NoteVerbCacheMiss()
 	ctx.Store.NoteVerbCacheMiss()

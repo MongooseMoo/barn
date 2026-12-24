@@ -104,16 +104,17 @@ func (tx *StoreTxn) SetObjectLocationRaw(objID types.ObjID, location types.ObjID
 // contentsEdit keeps the immutable input and output of one move together
 // with its one or two deltas. Further edits take the ordinary batch path.
 type contentsEdit struct {
-	before, after orderedEdges
-	deltas        [2]contentsDelta
+	before orderedEdges
+	after  objectContents
+	deltas [2]contentsDelta
 }
 
-func (write *objectRelationshipWrite) applyContents(live orderedEdges) orderedEdges {
+func (write *objectRelationshipWrite) applyContents(live objectContents) objectContents {
 	if p := write.prepared; p != nil && p.before.wide == live.wide &&
 		len(p.before.flat) == len(live.flat) && (len(live.flat) == 0 || &p.before.flat[0] == &live.flat[0]) {
 		return p.after
 	}
-	return live.apply(write.contentsDeltas)
+	return newContents(live.apply(write.contentsDeltas))
 }
 
 // stageContentsDelta edits the private room and records the inverse edge
@@ -122,10 +123,9 @@ func (write *objectRelationshipWrite) applyContents(live orderedEdges) orderedEd
 func (tx *StoreTxn) stageContentsDelta(room *Object, d ...contentsDelta) {
 	st := tx.ensureStage()
 	write := st.relationshipWrites[room.id]
-	before := room.contents
-	room.contents = before.apply(d)
-	// Two slice headers and two directory pointers cost the same as
-	// copying eight IDs. Small flat rooms use the plain delta slice.
+	before := room.contents.orderedEdges
+	room.contents = newContents(before.apply(d))
+	// Small flat rooms use the plain delta slice.
 	if len(write.contentsDeltas) == 0 && len(d) <= 2 && before.len() >= 8 {
 		edit := &contentsEdit{before: before, after: room.contents}
 		copy(edit.deltas[:], d)
@@ -298,20 +298,25 @@ func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 
 // NumberedChildren records only the numbered membership exposed by children().
 func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
-	ids, code := tx.numberedChildrenView(objID)
-	return append([]types.ObjID(nil), ids...), code
+	obj, code := tx.numberedChildrenView(objID)
+	if code != types.E_NONE {
+		return nil, code
+	}
+	return append([]types.ObjID(nil), obj.children.ids()...), types.E_NONE
 }
 
 // NumberedChildrenList boxes the numbered child IDs directly from the read image.
 func (tx *StoreTxn) NumberedChildrenList(objID types.ObjID) (types.Value, types.ErrorCode) {
-	ids, code := tx.numberedChildrenView(objID)
+	obj, code := tx.numberedChildrenView(objID)
 	if code != types.E_NONE {
 		return types.None, code
 	}
-	return types.NewObjectList(ids), types.E_NONE
+	return tx.enumeration(obj, &tx.store.childList, func(o *Object) types.Value {
+		return types.NewObjectList(o.children.ids())
+	}), types.E_NONE
 }
 
-func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) (*Object, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
@@ -322,7 +327,7 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 			tx.resourceAccess(ConflictChildren, objID, "", false)
 		}
 	}
-	return obj.children.ids(), types.E_NONE
+	return obj, types.E_NONE
 }
 
 // Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
@@ -348,17 +353,53 @@ func (tx *StoreTxn) Descendants(objID types.ObjID, includeSelf bool) ([]types.Ob
 	return append([]types.ObjID{}, ids...), types.E_NONE
 }
 
+type ancestorListMemo struct {
+	id          types.ObjID
+	includeSelf bool
+	version     uint64
+	list        types.Value
+}
+
 // AncestorsList is Ancestors boxed as the MOO list ancestors() returns, built
 // straight from the walk so no intermediate ID slice is allocated. self is the
 // receiver value: with includeSelf an anonymous receiver heads the list as
 // itself, since a numbered ID cannot name it.
 func (tx *StoreTxn) AncestorsList(objID types.ObjID, includeSelf bool, self types.Value) (types.Value, types.ErrorCode) {
+	// A snapshot keeps the first walk's parent reads until its view or
+	// read set changes. The shared direct transaction has no such marks.
+	// Sample its dispatch generation under the structural reader lock so
+	// a reparent cannot stamp the generation in the middle of the sample.
+	cacheable := !tx.locked && self.Type() != types.TYPE_ANON
+	var version uint64
+	if cacheable {
+		memo := tx.lastAncestors
+		if tx.direct {
+			s := tx.store
+			shard := s.mu.lockReader()
+			version = s.dispatch.shapeChangeTS.Load()
+			memo = s.directAncestors.Load()
+			shard.RUnlock()
+		}
+		if memo != nil && memo.id == objID && memo.includeSelf == includeSelf && memo.version == version {
+			return memo.list, types.E_NONE
+		}
+	}
 	var inline [ancestorWalkInline]types.ObjID
 	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
 	if ec != types.E_NONE {
 		return types.None, ec
 	}
-	return hierarchyList(ids, self, includeSelf), types.E_NONE
+	list := hierarchyList(ids, self, includeSelf)
+	if cacheable {
+		memo := &ancestorListMemo{id: objID, includeSelf: includeSelf, version: version, list: list}
+		if tx.direct {
+			// A concurrent shape change makes this old version ineligible.
+			tx.store.directAncestors.Store(memo)
+		} else {
+			tx.lastAncestors = memo
+		}
+	}
+	return list, types.E_NONE
 }
 
 // DescendantsList is the child-direction counterpart of AncestorsList.
@@ -475,13 +516,30 @@ func (tx *StoreTxn) AnonymousChildren(objID types.ObjID) ([]types.ObjID, types.E
 	return obj.anonymousChildren.ids(), types.E_NONE
 }
 
-func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+func (tx *StoreTxn) readContents(objID types.ObjID) (*objectContents, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(objID, obj)
-	return obj.contents.copyIDs(), types.E_NONE
+	return &obj.contents, types.E_NONE
+}
+
+func (tx *StoreTxn) Contents(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+	c, ec := tx.readContents(objID)
+	if ec != types.E_NONE {
+		return nil, ec
+	}
+	return c.copyIDs(), types.E_NONE
+}
+
+// ContentsValue returns the immutable MOO list for this transaction's view.
+func (tx *StoreTxn) ContentsValue(objID types.ObjID) (types.Value, types.ErrorCode) {
+	c, ec := tx.readContents(objID)
+	if ec != types.E_NONE {
+		return types.None, ec
+	}
+	return c.value(), types.E_NONE
 }
 
 func (tx *StoreTxn) Location(objID types.ObjID) (types.ObjID, types.ErrorCode) {

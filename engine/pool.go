@@ -19,6 +19,7 @@ type dispatchItem struct {
 	task     *Task
 	lane     any
 	flight   int64
+	order    orderKey
 	sequence int64  // the place to restore if the grant is returned
 	due      uint64 // backlogMark.due
 	claim    func(*Task) bool

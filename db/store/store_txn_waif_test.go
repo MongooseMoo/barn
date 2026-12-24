@@ -229,6 +229,90 @@ func TestWaifQuotaCacheInvalidationAndAliasedMultiplicity(t *testing.T) {
 	}
 }
 
+func TestWaifQuotaEdits(t *testing.T) {
+	s := atomicityFixture(t, 1)
+	requireNone(t, "define", s.DirectTxn().DefineProperty(0, ":data", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "data", types.NewStr("payload")))
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	const limit = 1 << 24
+	list, m := types.NewSingletonList(w), types.NewEmptyMap().MapSet(w, w)
+	if !tx.ValueBytesWithin(list, limit) || !tx.ValueBytesWithin(m, limit) {
+		t.Fatal("initial measurement failed")
+	}
+	check := func(base, next, index, added types.Value, refs int) types.Value {
+		t.Helper()
+		if !tx.EditedValueBytesWithin(base, next, index, added, limit) {
+			t.Fatal("edit rejected")
+		}
+		key, _ := types.CollectionKey(next)
+		entry := tx.meta.quotaSizes[key]
+		want := s.DirectTxn().ValueBytes(next)
+		if entry == nil || entry.size != want || entry.totalRefs != refs {
+			t.Fatalf("entry %+v, want %d bytes and %d references", entry, want, refs)
+		}
+		return next
+	}
+	for i := 1; i <= 40; i++ {
+		key, added := types.NewInt(int64(i)), types.NewWaif(0, 0)
+		list = check(list, list.Append(added), types.None, added, i+1)
+		m = check(m, m.MapSet(key, added), key, added, i+2)
+		for _, v := range []types.Value{list, m} {
+			k, _ := types.CollectionKey(v)
+			entry := tx.meta.quotaSizes[k]
+			if entry.previous == nil || len(entry.waifs) != 1 {
+				t.Fatalf("edit %d retained %d images instead of the added WAIF", i, len(entry.waifs))
+			}
+		}
+	}
+	pair := types.NewList2(w, w)
+	branch := check(list, list.Set(2, pair), types.NewInt(2), pair, 42)
+	m = check(m, m.MapSet(w, pair), w, pair, 43)
+	m = check(m, m.MapSet(types.NewStr("KEY"), w), types.NewStr("KEY"), w, 44)
+	m = check(m, m.MapSet(types.NewStr("key"), types.NewInt(1)), types.NewStr("key"), types.NewInt(1), 43)
+	for _, v := range []types.Value{branch, list, m} {
+		size := s.DirectTxn().ValueBytes(v)
+		if !tx.ValueBytesWithin(v, size) || tx.ValueBytesWithin(v, size-1) {
+			t.Fatalf("wrong boundary at %d", size)
+		}
+	}
+	next := list.Append(w)
+	before := s.DirectTxn().ValueBytes(next)
+	requireNone(t, "grow", tx.SetWaifProperty(w, "data", types.NewStr(strings.Repeat("a", 100))))
+	if tx.EditedValueBytesWithin(list, next, types.None, w, before+100) {
+		t.Fatal("missed growth of the old occurrence after invalidation")
+	}
+}
+
+func TestWaifQuotaEditDependencies(t *testing.T) {
+	for _, target := range []string{"removed", "retained", "added"} {
+		t.Run(target, func(t *testing.T) {
+			s := atomicityFixture(t, 1)
+			requireNone(t, "define", s.DirectTxn().DefineProperty(0, ":data", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+			removed, retained, added := types.NewWaif(0, 0), types.NewWaif(0, 0), types.NewWaif(0, 0)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			base := types.NewList2(removed, retained)
+			next := base.Set(1, added)
+			if !tx.ValueBytesWithin(base, 1<<24) ||
+				!tx.EditedValueBytesWithin(base, next, types.NewInt(1), added, 1<<24) ||
+				!tx.ListBytesWithin([]types.Value{next}, types.ListVarOverhead+s.DirectTxn().ValueBytes(next)) {
+				t.Fatal("edit did not fit")
+			}
+			requireNone(t, "stage", tx.SetPropertyValue(0, "n", types.NewInt(1)))
+			w := map[string]types.Value{"removed": removed, "retained": retained, "added": added}[target]
+			requireNone(t, "grow", s.DirectTxn().SetWaifProperty(w, "data", types.NewStr("larger")))
+			ec := tx.Commit()
+			if target == "removed" {
+				requireNone(t, "removed WAIF must retain its original loose bound", ec)
+			} else if ec != types.E_INVARG || !tx.ValidationFailed() {
+				t.Fatalf("missed concurrent growth of %s WAIF: %v", target, ec)
+			}
+		})
+	}
+}
+
 func TestWaifConcurrentFields(t *testing.T) {
 	for _, scenario := range []string{"independent", "missing", "whole", "same", "ABA"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -500,6 +584,7 @@ func TestWaifSnapshotFreezesIdentityAndExternalAliases(t *testing.T) {
 	if err := s.Add(NewObject(0, 0)); err != nil {
 		t.Fatal(err)
 	}
+	mustDefine(t, s.DirectTxn(), 0, ":n", 0)
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(1))
 	if ec := s.DirectTxn().DefineProperty(0, "w", NewProperty(w, 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
 		t.Fatal(ec)
@@ -569,7 +654,8 @@ func TestWaifHistoryBookkeepingDoesNotRetainPayload(t *testing.T) {
 }
 
 func TestWaifHistoricalEdgeDoesNotRemoveCheckpointPendingRoot(t *testing.T) {
-	s := NewStore()
+	s := oneBodyStore(t)
+	mustDefine(t, s.DirectTxn(), 0, ":child", 0)
 	child := types.NewWaif(0, 0)
 	parent := types.NewWaif(0, 0).SetProperty("child", child)
 	tx := s.BeginSnapshot(0)

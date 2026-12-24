@@ -949,6 +949,11 @@ func mapIdentical(a, b Value) bool {
 		}
 		return true
 	}
+	if aIndexed && bIndexed {
+		if same, decided := identicalIndex(a.goMap().index, b.goMap().index); decided {
+			return same
+		}
+	}
 	ae, be := a.mapInsertionEntries(), b.mapInsertionEntries()
 	for i := range ae {
 		if !ae[i].key.Identical(be[i].key) || !ae[i].val.Identical(be[i].val) {
@@ -956,6 +961,38 @@ func mapIdentical(a, b Value) bool {
 		}
 	}
 	return true
+}
+
+// identicalIndex skips immutable shared branches. Matching sequence numbers
+// prove matching insertion order. Different numbering (e.g. after a deletion)
+// or different trie layouts require the ordered comparison instead.
+func identicalIndex(a, b *mapIndex) (same, decided bool) {
+	if a == b {
+		return true, true
+	}
+	if a == nil || b == nil || len(a.entries) != len(b.entries) {
+		return false, false
+	}
+	if a.entries != nil {
+		for i, left := range a.entries {
+			right := b.entries[i]
+			if left.hash != right.hash || left.entry.seq != right.entry.seq {
+				return false, false
+			}
+			if !left.entry.key.Identical(right.entry.key) || !left.entry.val.Identical(right.entry.val) {
+				return false, true
+			}
+		}
+		return true, true
+	}
+	for i, child := range a.children {
+		if child != b.children[i] {
+			if same, decided := identicalIndex(child, b.children[i]); !same {
+				return false, decided
+			}
+		}
+	}
+	return true, true
 }
 
 func (v Value) mapKeys() []Value {
@@ -989,7 +1026,7 @@ func mapEqual(a, b Value) bool {
 		proofs := a.mapEqualityProofs()
 		return proofs.Load()&mapEqualitySelf != 0 || mapSelfEqual(a, proofs, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 	}
-	return compareMapEntries(a, b, matchEqualMapEntries, equalOrderedMapPairs)
+	return compareMapEntries(a, b, mapEqualitySelf, matchEqualMapEntries, equalOrderedMapPairs)
 }
 
 func (v Value) mapEqualityProofs() *atomic.Uint32 {
@@ -1000,7 +1037,7 @@ func (v Value) mapEqualityProofs() *atomic.Uint32 {
 }
 
 func mapSelfEqual(a Value, proofs *atomic.Uint32, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
-	equal := compareMapEntries(a, a, match, equalOrdered)
+	equal := compareMapEntries(a, a, selfProof, match, equalOrdered)
 	if equal {
 		// Do not infer reflexivity from identity: keys or nested values
 		// can contain NaN. Cache success for this equality mode only.
@@ -1036,10 +1073,10 @@ func MapEntriesEqual(a, b Value, match func(key, val, otherKey, otherVal Value, 
 		proofs := a.mapEqualityProofs()
 		return proofs.Load()&mapStrictEqualitySelf != 0 || mapSelfEqual(a, proofs, mapStrictEqualitySelf, match, equalOrdered)
 	}
-	return compareMapEntries(a, b, match, equalOrdered)
+	return compareMapEntries(a, b, mapStrictEqualitySelf, match, equalOrdered)
 }
 
-func compareMapEntries(a, b Value, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
+func compareMapEntries(a, b Value, selfProof uint32, match func(key, val, otherKey, otherVal Value, found bool) (equal, ordered bool), equalOrdered func(left, right [][2]Value) bool) bool {
 	count := a.Len()
 	if count != b.Len() {
 		return false
@@ -1064,7 +1101,7 @@ func compareMapEntries(a, b Value, match func(key, val, otherKey, otherVal Value
 		return true
 	}
 	var ordered, stringMismatch bool
-	if allMatched(a, b, plain, func(key, val, otherKey, otherVal Value, found bool) bool {
+	if allMatched(a, b, plain, selfProof, func(key, val, otherKey, otherVal Value, found bool) bool {
 		if !plain && mapStringKeyNeedsOrder(key) {
 			ordered = true
 			return false
@@ -1084,7 +1121,8 @@ func compareMapEntries(a, b Value, match func(key, val, otherKey, otherVal Value
 		}
 		var equal bool
 		equal, ordered = match(key, val, otherKey, otherVal, found)
-		if !equal && (key.Type() == TYPE_BOOL || key.Type() == TYPE_INT && (key.Int() == 0 || key.Int() == 1)) {
+		if !equal && (key.Type() == TYPE_BOOL || key.Type() == TYPE_INT && (key.Int() == 0 || key.Int() == 1) &&
+			(a.hasMapLookupHazard(mapBoolKey) || b.hasMapLookupHazard(mapBoolKey))) {
 			// Lookup distinguishes key types. Ordered equality can pair a
 			// boolean with its integer equivalent in the other map.
 			ordered = true
@@ -1288,7 +1326,7 @@ func alignedIntEntriesEqual(a, b []flatEntry) bool {
 	return true
 }
 
-func allMatched(a, b Value, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+func allMatched(a, b Value, plain bool, selfProof uint32, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	var aIdx, bIdx *mapIndex
 	if a.n == 0 {
 		aIdx = a.goMap().index
@@ -1305,7 +1343,7 @@ func allMatched(a, b Value, plain bool, visit func(key, val, otherKey, otherVal 
 	}
 	if aIdx != nil {
 		if bIdx != nil {
-			return indexPairMatched(aIdx, bIdx, 0, plain, visit)
+			return indexPairMatched(aIdx, bIdx, 0, plain, selfProof, visit)
 		}
 		return flatIndexMatched(b, aIdx, visit)
 	}
@@ -1344,12 +1382,21 @@ func allMatched(a, b Value, plain bool, visit func(key, val, otherKey, otherVal 
 // other map's index. Both tries place a key by the same hash bits, so the walk
 // descends them together and never hashes a key; a subtree the two maps share
 // pairs each entry with itself.
-func indexPairMatched(n, o *mapIndex, depth uint, plain bool, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
+func indexPairMatched(n, o *mapIndex, depth uint, plain bool, selfProof uint32, visit func(key, val, otherKey, otherVal Value, found bool) bool) bool {
 	switch {
 	case n == nil:
 		return true
 	case n == o:
-		return indexSelfMatched(n, visit)
+		// The first pass still checks for nested NaNs and keys requiring
+		// ordered comparison. Only a successful unordered walk can be reused.
+		if n.selfEqual.Load()&selfProof != 0 {
+			return true
+		}
+		if !indexSelfMatched(n, visit) {
+			return false
+		}
+		n.selfEqual.Or(selfProof)
+		return true
 	case n.entries != nil:
 		for i := range n.entries {
 			e := &n.entries[i]
@@ -1375,14 +1422,14 @@ func indexPairMatched(n, o *mapIndex, depth uint, plain bool, visit func(key, va
 	case o == nil || o.entries != nil:
 		// n's keys below here would all sit in o's single leaf, if anywhere.
 		for _, child := range n.children {
-			if child != nil && !indexPairMatched(child, o, depth+1, plain, visit) {
+			if child != nil && !indexPairMatched(child, o, depth+1, plain, selfProof, visit) {
 				return false
 			}
 		}
 		return true
 	default:
 		for i, child := range n.children {
-			if child != nil && !indexPairMatched(child, o.children[i], depth+1, plain, visit) {
+			if child != nil && !indexPairMatched(child, o.children[i], depth+1, plain, selfProof, visit) {
 				return false
 			}
 		}
@@ -2044,10 +2091,17 @@ type mapLookupHazard uint8
 const (
 	mapNaNKey mapLookupHazard = 1 << iota
 	mapUnknownErrorKey
+	mapInvalidKey
+	mapBoolKey
 )
 
 func mapKeyLookupHazard(key Value) mapLookupHazard {
+	if key.tag < 0 || !IsValidMapKey(key) {
+		return mapInvalidKey
+	}
 	switch key.Type() {
+	case TYPE_BOOL:
+		return mapBoolKey
 	case TYPE_FLOAT:
 		if key.IsNaN() {
 			return mapNaNKey
@@ -2058,6 +2112,12 @@ func mapKeyLookupHazard(key Value) mapLookupHazard {
 		}
 	}
 	return 0
+}
+
+// MapStorageMatchesTree reports whether every stored pair can be counted
+// independently. Exceptional keys can displace other entries in the tree.
+func (v Value) MapStorageMatchesTree() bool {
+	return !v.hasMapLookupHazard(mapNaNKey | mapUnknownErrorKey | mapInvalidKey)
 }
 
 func (v Value) hasMapLookupHazard(hazard mapLookupHazard) bool {

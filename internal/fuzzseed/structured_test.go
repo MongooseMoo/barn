@@ -10,6 +10,7 @@ import (
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/ir"
+	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/vm"
 )
 
@@ -220,7 +221,16 @@ func TestStructuredASCIISource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := strings.ReplaceAll(source, "é", "e"); ascii != want {
+		// Reformat: .("é") keeps its parentheses, but .("e") prints as .e.
+		respelled, err := parser.NewParser(strings.ReplaceAll(source, "é", "e")).ParseProgram()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := format(respelled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ascii != want {
 			t.Fatalf("ASCIISource differs from Source beyond its string pieces:\n%s\n---\n%s", ascii, source)
 		}
 		if ascii != source {

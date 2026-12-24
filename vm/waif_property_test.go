@@ -57,10 +57,11 @@ func TestWaifPropertyRespectsClassAccess(t *testing.T) {
 			if ec := direct.SetWaifProperty(overrideWaif, "value", types.NewInt(20)); ec != types.E_NONE {
 				t.Fatal(ec)
 			}
+			setTestWizardFlag(s, tc.programmer, tc.wizard)
 			tx := s.BeginSnapshot(0)
 			t.Cleanup(tx.Release)
 			machine := NewVM(s, nil)
-			machine.Context = &task.Context{Store: s, StoreTxn: tx, Programmer: tc.programmer, IsWizard: tc.wizard}
+			machine.Context = &task.Context{Store: s, StoreTxn: tx, Programmer: tc.programmer}
 			for _, instance := range []struct {
 				name string
 				waif types.Value

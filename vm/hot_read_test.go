@@ -30,8 +30,8 @@ func TestRootVMReadsAStaleHotPropertyAtTheCurrentClock(t *testing.T) {
 				t.Fatalf("CompileMOO: %v", diagnostics[0])
 			}
 			ctx := task.NewContext()
-			ctx.IsWizard = true
 			ctx.Store = store
+			makeTestWizard(ctx, store)
 			began := store.BeginSnapshot(0)
 			ctx.StoreTxn = began
 			defer func() { ctx.StoreTxn.Release() }()

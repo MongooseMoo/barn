@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ func TestInputDispatchContinuesDuringBackgroundTask(t *testing.T) {
 	player := addTestObject(t, store, 2, dbstore.FlagUser|dbstore.FlagProgrammer|dbstore.FlagWizard)
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
+	releaseAll := sync.OnceFunc(func() { close(release) })
 	registry, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), append(vm.Descriptors(), builtins.Descriptor{
 		Name: "wait_for_input_test", Signature: &builtins.Signature{MinArgs: 0, MaxArgs: 0},
 		Visibility: builtins.Hidden, Effect: builtins.Transactional, Determinism: builtins.Ambient, Capability: config.Core,
@@ -36,7 +38,7 @@ func TestInputDispatchContinuesDuringBackgroundTask(t *testing.T) {
 	defer rt.Stop()
 	processor := NewInputProcessor(store, rt)
 	defer processor.Stop()
-	defer close(release)
+	defer releaseAll()
 	cm := NewConnectionManager(7777)
 	processor.SetConnectionManager(cm)
 	setTestConnectionManager(rt.Session(), cm)
@@ -64,10 +66,17 @@ func TestInputDispatchContinuesDuringBackgroundTask(t *testing.T) {
 	if got := transport.writtenLines(); len(got) != 1 || got[0] != "{1, 42}" {
 		t.Fatalf("foreground response = %q", got)
 	}
+	// Toast runs forks one task readied one after another.
+	select {
+	case <-started:
+		t.Fatal("the second fork started before the first finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseAll()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("a second fork of the same verb waited for the first to finish")
+		t.Fatal("the second fork did not start after the first finished")
 	}
 }
 

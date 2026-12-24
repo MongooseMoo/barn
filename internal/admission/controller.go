@@ -339,6 +339,16 @@ func (c *Controller) retirePrincipalLocked(p *principal, completed bool) {
 
 func (q *Request) Ready() <-chan *Reservation { return q.ready }
 
+// Promote gives a request that has not been granted a command's priority.
+func (q *Request) Promote() {
+	q.c.mu.Lock()
+	defer q.c.mu.Unlock()
+	if q.queued && !q.key.Command {
+		q.key.Command = true
+		q.c.dispatchLocked()
+	}
+}
+
 // Cancel only removes an ungranted request. A grant belongs to its recipient;
 // cancellation of its originating context cannot revoke a running invocation.
 func (q *Request) Cancel() bool {

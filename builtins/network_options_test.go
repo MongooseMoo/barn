@@ -19,7 +19,7 @@ import (
 
 func wizardNetworkCtx(cm ConnectionManager) *Execution {
 	ctx := ctxWithConnManager(cm)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.RuntimeOptions = config.Options{OutboundNetwork: true}
 	return ctx
 }
@@ -67,6 +67,21 @@ func TestListenCertificateAndKeyWithoutTLSAreIgnored(t *testing.T) {
 	}
 	if cm.added.Protocol != listener.ProtocolTCP || cm.added.TLSCertificatePath != "" || cm.added.TLSKeyPath != "" {
 		t.Fatalf("listener spec = %+v, want plain TCP without paths", cm.added)
+	}
+}
+
+func TestListenPortOutOfRange(t *testing.T) {
+	for port, want := range map[int64]types.ErrorCode{
+		-1: types.E_QUOTA, -65536: types.E_QUOTA,
+		65536: types.E_INVARG, 70000: types.E_INVARG,
+	} {
+		cm := &stubConnManager{}
+		ctx := wizardNetworkCtx(cm)
+		addTxnObject(t, ctx.Store, 0, 0)
+		got := builtinListen(ctx, []types.Value{types.NewObj(0), types.NewInt(port)})
+		if !got.IsError() || got.Error != want || cm.added.Port != 0 {
+			t.Errorf("listen(#0, %d) = %+v, added %+v, want %v without binding", port, got, cm.added, want)
+		}
 	}
 }
 
@@ -206,6 +221,7 @@ func TestOpenNetworkConnectionRefusedDestinationRaisesEPERM(t *testing.T) {
 	cm := &stubConnManager{dialErr: fmt.Errorf("%w: 127.0.0.1:7777", config.ErrOutboundDestination)}
 	ctx := wizardNetworkCtx(cm)
 	ctx.Programmer = 3
+	setProgrammerWizard(ctx.Context, true)
 	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("localhost"), types.NewInt(7777)})
 	if result.Flow != types.FlowException || result.Error != types.E_PERM {
 		t.Fatalf("result = %+v, want E_PERM", result)

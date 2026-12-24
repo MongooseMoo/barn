@@ -6,6 +6,7 @@ import (
 	"regexp/syntax"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/types"
@@ -37,7 +38,7 @@ func TestPcreRE2TranslateSubset(t *testing.T) {
 		{`a?+`, false, false, false},
 		{`a{2}+`, false, false, false},
 		{`a{,2}`, false, false, false},
-		{`a{x}`, false, false, false},
+		{`a{ 2}`, false, false, false},
 		{`[[:alpha:]]`, false, false, false},
 		{`[]a]`, false, false, false},
 		{`[a\b]`, false, false, false},
@@ -60,6 +61,16 @@ func TestPcreRE2TranslateSubset(t *testing.T) {
 		}
 		if ok != tc.ok || ok && (form.contextual != tc.contextual || form.dollar != tc.dollar || form.pattern != want) {
 			t.Errorf("pcreRE2Translate(%q) = %+v, %v; want ok=%v contextual=%v dollar=%v", tc.pattern, form, ok, tc.ok, tc.contextual, tc.dollar)
+		}
+	}
+}
+
+func TestPcreRE2TranslateLiteralBrace(t *testing.T) {
+	for pattern, want := range map[string]string{
+		`a{x}`: `a\{x}`, `a{`: `a\{`, `(\w||{3|)1`: `(\w||\{3|)1`, `{12a`: `\{12a`, `a{2}`: `a{2}`,
+	} {
+		if form, ok := pcreRE2Translate(pattern, false); !ok || form.pattern != want {
+			t.Errorf("pcreRE2Translate(%q) = %q, %v; want %q", pattern, form.pattern, ok, want)
 		}
 	}
 }
@@ -170,31 +181,68 @@ func TestPcreRE2RequiredLiterals(t *testing.T) {
 }
 
 // pcreMatchBothEngines runs pcre_match's loop for subject with pattern's Go
-// regexp forms and again with regexp2 alone, and fails if the results differ.
+// regexp forms and again with PCRE2 alone, and fails if the results differ.
 // ctx should carry the lowest pass limit, 100, so empty-match loops end soon.
-func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) {
+func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) types.Result {
 	t.Helper()
-	re, err := cachedPCREPattern(pattern, caseMatters)
+	re, ref, err := pcreBothForms(pattern, caseMatters)
 	if err != nil {
-		return
+		return pcreInvalid(err.Error())
 	}
-	ref := *re
-	ref.re2, ref.prefilter = nil, nil
 	sub := types.NewStr(subject)
-	got := pcreMatch(ctx, re, sub, findAll, time.Now().Add(pcreMatchTimeout))
-	want := pcreMatch(ctx, &ref, sub, findAll, time.Now().Add(pcreMatchTimeout))
+	// Compare match semantics, including PCRE2's work limits. With two
+	// independent wall clocks even identical PCRE2 searches can disagree
+	// under load. TestPcreSearchHonorsElapsedBudget covers real deadlines.
+	var got, want types.Result
+	synctest.Test(t, func(*testing.T) {
+		deadline := time.Now().Add(pcreMatchTimeout)
+		got = pcreMatch(ctx, re, sub, findAll, deadline)
+		want = pcreMatch(ctx, ref, sub, findAll, deadline)
+	})
+	return pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+}
+
+// pcreBothForms returns pattern as pcre_match uses it and with PCRE2 alone.
+func pcreBothForms(pattern string, caseMatters bool) (re, ref *pcrePattern, err error) {
+	if re, err = cachedPCREPattern(pattern, caseMatters); err != nil {
+		return nil, nil, err
+	}
+	alone := *re
+	alone.re2, alone.prefilter = nil, nil
+	return re, &alone, nil
+}
+
+// pcreSameResult fails if got, with the Go regexp forms, differs from want,
+// with PCRE2 alone.
+func pcreSameResult(t *testing.T, pattern, subject string, caseMatters, findAll bool, got, want types.Result) types.Result {
+	t.Helper()
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
-		// regexp2 hit a timeout, its only E_INVARG on an ASCII subject.
-		// The faster Go regexp path may finish within the same budget.
-		return
+		// PCRE2 can reach its match limit on an ASCII subject.
+		// The linear Go regexp path has no such backtracking limit.
+		return got
 	}
 	if got.Error != want.Error || got.Val.String() != want.Val.String() {
-		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n regexp2:   %v %v",
+		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n PCRE2:     %v %v",
 			subject, pattern, caseMatters, findAll, got.Error, got.Val, want.Error, want.Val)
+	}
+	return got
+}
+
+func TestPcreRE2SlowByteSearch(t *testing.T) {
+	// The subject has no digit. Both searches must finish with an empty
+	// list, even if the host is busy enough to exhaust a real deadline.
+	const pattern = "([\x01-\xf5z]+)*([0-9])"
+	const subject = "\xffhethe\xd4m$\x1e~\xb6r\x10thf\x87t\xb4\xb4\xb4"
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	for _, caseMatters := range []bool{true, false} {
+		result := pcreMatchBothEngines(t, ctx, pattern, subject, caseMatters, true)
+		if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
+			t.Fatalf("caseMatters=%v: slow byte search = %+v, want an empty list", caseMatters, result)
+		}
 	}
 }
 
-func TestPcreRE2MatchesRegexp2(t *testing.T) {
+func TestPcreRE2MatchesPCRE2(t *testing.T) {
 	patterns := []string{
 		`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `(END)_([0-9]+)`, `END_([0-9]+)$`, `^END_([0-9]+)`, `xyz[0-9]+`, `^\w+$`, `^(a|ab)(c|bcd)(d*)$`,
 		`(a*)*`, `(a*)+`, `(a|b)*`, `(a|(b))+`, `(a)|b`, `(a?)((ab)?)(b?)`,
@@ -259,7 +307,7 @@ func pcreRandomPattern(r *rand.Rand, depth int) string {
 	return b.String()
 }
 
-func TestPcreRE2MatchesRegexp2Random(t *testing.T) {
+func TestPcreRE2MatchesPCRE2Random(t *testing.T) {
 	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
 	r := rand.New(rand.NewSource(1297))
 	alphabet := "aAbB1 _.\n-"
@@ -288,6 +336,41 @@ func FuzzPcreRE2MatchesRegexp2(f *testing.F) {
 		if pattern == "" || subject == "" || len(pattern) > 64 || len(subject) > 64 {
 			return
 		}
-		pcreMatchBothEngines(t, newPcreIterationLimitExecution(t, types.NewInt(100)), pattern, subject, caseMatters, findAll)
+		pcreFuzzBothForms(t, pattern, subject, caseMatters, findAll)
 	})
+}
+
+// pcreFuzzBothForms compares the two forms on a fuzzed input. A pattern that
+// backtracks to PCRE2's limit at every start can need a minute, and Go's fuzzer
+// kills an input after ten seconds. Both searches share one real deadline, and
+// an input that outlives it is not compared: the two results would differ only
+// in when each search was stopped.
+func pcreFuzzBothForms(t *testing.T, pattern, subject string, caseMatters, findAll bool) {
+	t.Helper()
+	re, ref, err := pcreBothForms(pattern, caseMatters)
+	if err != nil {
+		return
+	}
+	ctx, sub := newPcreIterationLimitExecution(t, types.NewInt(100)), types.NewStr(subject)
+	deadline := time.Now().Add(time.Second)
+	got := pcreMatch(ctx, re, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	want := pcreMatch(ctx, ref, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+}
+
+func TestPcreFuzzStopsASlowPattern(t *testing.T) {
+	// Issue #2578: the fuzzer killed this input after ten seconds.
+	const pattern = "(s|(|)(|)+\\D+\\D\\b)+\xffB"
+	subject := "\xed++++++\xff\xff\xff\x80\xbc" + strings.Repeat("\x8e", 32) + "\xf3U\x8fy\x8e\xe8\xce\x1a\xdcB\x84r\t\xed]ba \\b"
+	begun := time.Now()
+	pcreFuzzBothForms(t, pattern, subject, false, false)
+	if took := time.Since(begun); took >= 10*time.Second {
+		t.Fatalf("the input ran for %v; the fuzzer kills it after 10s", took)
+	}
 }

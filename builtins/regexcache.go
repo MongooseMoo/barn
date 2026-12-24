@@ -1,6 +1,9 @@
 package builtins
 
 import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
 	"hash/maphash"
 	"regexp"
 	"regexp/syntax"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/MongooseMoo/barn/types"
 	"github.com/dlclark/regexp2"
+	"github.com/go-regexp/pcre2"
 )
 
 // MOO code calls match()/rmatch() with a small recurring set of patterns
@@ -45,16 +49,13 @@ type regexpCacheKey struct {
 	anchored      bool
 	rightmost     bool
 	rawPCRE       bool
-	ungreedy      bool
+	pcreOptions   uint32
 }
 
 // pcreMatchTimeout is the elapsed budget checked around pattern preparation
 // and between match calls. Compilation and matching can only be checked after
-// they return. The shared regexp2 pattern also has an approximate timeout per
-// call, fixed when compiled. Barn returns E_INVARG on timeout.
+// they return. PCRE2 also limits match work and depth within each call.
 const pcreMatchTimeout = 2 * time.Second
-
-const pcreBeforeFinalNewline = "(?=\\n?\\z)"
 
 // pcreWhitespace spells the default PCRE ASCII whitespace classes. The
 // complement must also work as a member of a larger bracket class.
@@ -69,22 +70,18 @@ func pcreWhitespace(escape byte, inClass bool) string {
 	return "[" + set + "]"
 }
 
-// pcrePattern is a compiled pcre_match()/pcre_replace() pattern. Toast runs
-// these on PCRE2, so lookaround, backreferences and (?P<name>) groups must
-// work; Go's RE2 regexp rejects all three, hence regexp2. groups lists the
-// capture groups in PCRE numbering (left to right by opening parenthesis):
-// the group's name, or "" for an unnamed group. regexp2 follows .NET and
-// numbers unnamed groups before named ones, so the MOO-visible keys come from
-// this list rather than from regexp2's numbering.
-//
-// re2 and prefilter are Go regexp forms of the pattern used by pcre_match on
-// ASCII subjects (pcre_re2.go); groupKeys are the result map's keys, "0" and
-// then one per entry of groups.
+// PCRE2 numbers groups in opening order. groups stores the name of each
+// numbered slot (empty for anonymous captures). groupKeys includes group 0.
 type pcrePattern struct {
-	re               *regexp2.Regexp
-	groups           []string
-	groupKeys        []types.Value
-	sequentialGroups bool
+	code      *pcre2.Code
+	groups    []string
+	groupKeys []types.Value
+
+	options           uint32 // code's compile options
+	startsIndependent bool
+	// starts builds the pattern's start finder on first use; it returns nil
+	// for a pattern without a Go form.
+	starts func() *pcreStarts
 
 	re2             *regexp.Regexp
 	re2Contextual   bool
@@ -113,113 +110,97 @@ func pcreGroupKeys(groups []string) []types.Value {
 	return keys
 }
 
-// MatchString reports whether the pattern matches anywhere in s.
 func (p *pcrePattern) MatchString(s string) bool {
-	ok, err := p.re.MatchString(s)
-	return err == nil && ok
+	var search pcreSearch
+	_, rc := search.find(p, s, 0)
+	return rc >= 0
 }
 
-// cachedPCREPattern returns the compiled pattern for the raw PCRE patterns
-// accepted by pcre_match() and pcre_replace(). Raw PCRE patterns use a distinct
-// key space from translated MOO patterns, even when the source text and flags
-// match.
+// As in Toast's init_global_match_context, limits apply to each search.
+// Only the context and compiled code are shared. Match data is per invocation.
+var pcreMatchContext = func() *pcre2.MatchContext {
+	ctx := pcre2.NewMatchContext()
+	ctx.SetMatchLimit(10_000_000)
+	ctx.SetDepthLimit(10_000)
+	return ctx
+}()
+
+type pcreCompileError struct {
+	code   int
+	offset uint64
+}
+
+func (e *pcreCompileError) Error() string {
+	return fmt.Sprintf("PCRE2 compile error at offset %d: %s", e.offset, pcre2.GetErrorMessage(e.code))
+}
+
 func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error) {
-	return cachedPCREPatternWithMode(pattern, caseSensitive, false)
+	return cachedPCREPatternWithOptions(pattern, caseSensitive, 0)
 }
 
-func cachedPCREPatternWithMode(pattern string, caseSensitive, ungreedy bool) (*pcrePattern, error) {
-	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, ungreedy: ungreedy}
-
-	entry, ok := loadRegexpCacheEntry(key)
-	if ok {
+func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options uint32) (*pcrePattern, error) {
+	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rawPCRE: true, pcreOptions: options}
+	if entry, ok := loadRegexpCacheEntry(key); ok {
 		return entry.pcre, entry.err
 	}
 
-	// RE2 compatibility mode keeps regexp2's lookaround and backreferences and
-	// adds PCRE's (?P<name>) syntax and ASCII \w \d \s classes (PCRE2 without
-	// UCP), which is what Toast compiles.
-	opts := regexp2.RegexOptions(regexp2.RE2)
+	cc := pcre2.NewCompileContext()
+	// The stock oracle uses PCRE2 10.42, before variable lookbehind.
+	cc.SetMaxVarlookbehind(0)
 	if !caseSensitive {
-		opts |= regexp2.IgnoreCase
+		options |= pcre2.PCRE2_CASELESS
 	}
-	compiledPattern, groups, sequentialGroups, err := scanPCREPattern(pattern, ungreedy)
-	var re *regexp2.Regexp
-	if err == nil {
-		re, err = regexp2.Compile(compiledPattern, opts)
+	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
+	if code == nil {
+		err := &pcreCompileError{rc, offset}
+		storeRegexpCacheEntry(key, regexpCacheEntry{err: err})
+		return nil, err
 	}
-	if err == nil {
-		re.MatchTimeout = pcreMatchTimeout
-		p := &pcrePattern{re: re, groups: groups, groupKeys: pcreGroupKeys(groups), sequentialGroups: sequentialGroups}
-		if !ungreedy {
-			compilePCRERE2(p, pattern, caseSensitive)
-		}
-		entry = regexpCacheEntry{pcre: p}
-	} else {
-		entry = regexpCacheEntry{err: err}
+	count, _ := code.PatternInfo(pcre2.PCRE2_INFO_CAPTURECOUNT)
+	groups := make([]string, count)
+	table, names, size := code.NameTable()
+	for range names {
+		slot := binary.BigEndian.Uint16(table)
+		name, _, _ := bytes.Cut(table[2:size], []byte{0})
+		groups[slot-1] = string(name)
+		table = table[size:]
 	}
-
-	storeRegexpCacheEntry(key, entry)
-
-	return entry.pcre, entry.err
-}
-
-// skipPCREClass returns the index of the ']' closing the character class that
-// opens at pattern[start], honoring a leading ']' or '^]' literal and escapes.
-func skipPCREClass(pattern string, start int, onQuote func(start, end int, quoted string), onWhitespace func(int, byte)) int {
-	i := start + 1
-	if i < len(pattern) && pattern[i] == '^' {
-		i++
+	p := &pcrePattern{
+		code: code, groups: groups, groupKeys: pcreGroupKeys(groups),
+		options: options, startsIndependent: pcreStartsIndependent(pattern),
+		starts: sync.OnceValue(func() *pcreStarts { return newPcreStarts(pattern, options) }),
 	}
-	if i < len(pattern) && pattern[i] == ']' {
-		i++
+	if key.pcreOptions == 0 {
+		compilePCRERE2(p, pattern, caseSensitive)
 	}
-	for ; i < len(pattern); i++ {
-		switch pattern[i] {
-		case '\\':
-			if i+1 < len(pattern) && pattern[i+1] == 'Q' {
-				quoted, end := pcreQuotedLiteral(pattern, i+2)
-				if onQuote != nil {
-					onQuote(i, end, quoted)
-				}
-				i = end - 1
-			} else {
-				if onWhitespace != nil && i+1 < len(pattern) && (pattern[i+1] == 's' || pattern[i+1] == 'S') {
-					onWhitespace(i, pattern[i+1])
-				}
-				i++
-			}
-		case '[':
-			// POSIX class such as [:alpha:] inside the set.
-			if i+1 < len(pattern) && pattern[i+1] == ':' {
-				if end := strings.Index(pattern[i+2:], ":]"); end >= 0 {
-					i += 2 + end + 1
-				}
-			}
-		case ']':
-			return i
-		}
-	}
-	return len(pattern)
+	storeRegexpCacheEntry(key, regexpCacheEntry{pcre: p})
+	return p, nil
 }
 
 // regexpCacheEntry also memoizes failures: an invalid pattern costs the same
 // translate+compile work as a valid one and is equally repeatable from MOO.
 type regexpCacheEntry struct {
-	moo                *mooRegexp
-	pcre               *pcrePattern
-	requiresSuffixScan bool
-	err                error
+	moo  *mooRegexp
+	pcre *pcrePattern
+	err  error
 }
 
 // mooRegexp uses RE2 for ordinary patterns. For directional assertions and
-// backreferences it uses the time-bounded engine of the PCRE builtins.
+// backreferences it uses regexp2 with a match timeout.
 type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
 	rightmost bool
-	// firstBytes, on an anchored RE2 pattern, marks every byte a match can
-	// begin with. It is nil when the pattern can match the empty string.
+	// Forward searches run directly on the first use. Only repeated
+	// patterns pay for parsing the program again to derive scan hints.
+	deferScan bool
+	used      atomic.Bool
+	scanOnce  sync.Once
+	// firstBytes marks possible starts for match and rmatch. It is nil for
+	// patterns that can match empty or use Go's own literal prefix search.
 	firstBytes *[256]bool
+	// follow holds up to two mandatory rune tests after the first byte.
+	follow []syntax.Inst
 	// maxLen, on an anchored RE2 pattern, is the most characters a match can
 	// span, or -1 when that is unbounded; progLen is its program length.
 	// rmatch's bounded backward scan prices its match attempts with them.
@@ -231,7 +212,27 @@ type mooRegexp struct {
 
 func (re *mooRegexp) find(subject string) ([]int, error) {
 	if re.extended == nil {
-		return re.FindStringSubmatchIndex(subject), nil
+		if re.deferScan {
+			if !re.used.Load() && !re.used.Swap(true) {
+				// Do not read the hints while another caller installs them.
+				return re.findFrom(subject, 0), nil
+			}
+			re.scanOnce.Do(func() { setScanFacts(re, re.String(), false) })
+		}
+		start := 0
+		if re.firstBytes != nil {
+			start = re.firstCandidate(subject)
+			if start == len(subject) {
+				return nil, nil
+			}
+			// Keep the preceding rune for line, text and word assertions.
+			// It cannot itself start a match, even at a new input boundary.
+			if start > 0 {
+				_, size := utf8.DecodeLastRuneInString(subject[:start])
+				start -= size
+			}
+		}
+		return re.findFrom(subject, start), nil
 	}
 	match, err := re.extended.FindStringMatch(subject)
 	if err != nil || match == nil {
@@ -257,6 +258,50 @@ func (re *mooRegexp) find(subject string) ([]int, error) {
 		}
 	}
 	return loc, nil
+}
+
+// firstCandidate skips impossible starts. A first digit alone, for example,
+// admits every "42" in a search for three consecutive digits. Check a bounded
+// prefix so even many near misses take linear time. At a non-ASCII byte leave
+// rune decoding (including invalid UTF-8) to the full matcher.
+func (re *mooRegexp) firstCandidate(subject string) int {
+	first := re.firstBytes
+next:
+	for i := 0; i < len(subject); i++ {
+		if !first[subject[i]] {
+			continue
+		}
+		if subject[i] >= utf8.RuneSelf {
+			return i
+		}
+		for j := range re.follow {
+			k := i + 1 + j
+			if k >= len(subject) {
+				return len(subject)
+			}
+			if subject[k] >= utf8.RuneSelf {
+				return i
+			}
+			if !re.follow[j].MatchRune(rune(subject[k])) {
+				continue next
+			}
+		}
+		return i
+	}
+	return len(subject)
+}
+
+// findFrom returns capture offsets relative to the original subject.
+func (re *mooRegexp) findFrom(subject string, start int) []int {
+	loc := re.FindStringSubmatchIndex(subject[start:])
+	if start != 0 {
+		for j, idx := range loc {
+			if idx >= 0 {
+				loc[j] += start
+			}
+		}
+	}
+	return loc
 }
 
 // Inserts only prepend immutable entries and eviction drops all the heads.
@@ -342,22 +387,16 @@ func cachedMOOPattern(pattern string, caseSensitive, anchored bool) (*mooRegexp,
 // overall match at byte zero while forcing the captured MOO pattern as far
 // right as it can go; the caller removes that wrapper capture from the result.
 //
-// Assertions about the beginning of the input or a word boundary observe the
-// artificial start of every suffix in the historical rmatch implementation.
-// Those patterns must keep the suffix scan to preserve exact behavior.
-func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, bool, error) {
+// Assertions about the preceding character require this whole-subject
+// search even when the suffix scan would be cheaper.
+func cachedMOORightmostPattern(pattern string, caseSensitive bool) (*mooRegexp, error) {
 	key := regexpCacheKey{pattern: pattern, caseSensitive: caseSensitive, rightmost: true}
-
 	entry, ok := loadRegexpCacheEntry(key)
-	if ok {
-		return entry.moo, entry.requiresSuffixScan, entry.err
+	if !ok {
+		entry = compileMOORightmostPattern(pattern, caseSensitive)
+		storeRegexpCacheEntry(key, entry)
 	}
-
-	entry = compileMOORightmostPattern(pattern, caseSensitive)
-
-	storeRegexpCacheEntry(key, entry)
-
-	return entry.moo, entry.requiresSuffixScan, entry.err
+	return entry.moo, entry.err
 }
 
 func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCacheEntry {
@@ -373,8 +412,12 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 		pat = "\\A(?:" + pat + ")"
 	}
 	entry := compileMOORegexp(pat, extended, false)
-	if anchored && !extended && entry.err == nil {
-		setAnchoredScanFacts(entry.moo, pat)
+	if !extended && entry.err == nil {
+		if anchored {
+			setScanFacts(entry.moo, pat, true)
+		} else if prefix, _ := entry.moo.LiteralPrefix(); prefix == "" {
+			entry.moo.deferScan = true
+		}
 	}
 	return entry
 }
@@ -389,21 +432,39 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 		pat = "(?i)" + pat
 	}
 
-	if extended {
+	if extended && !strings.Contains(pattern, "$") {
 		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
 	}
-	parsed, err := syntax.Parse(pat, syntax.Perl)
+	analysis := pat
+	if extended {
+		projected, _, err := translateMOORegexp(pattern, caseSensitive, true)
+		if err != nil {
+			return regexpCacheEntry{err: err}
+		}
+		analysis = "(?m)" + projected
+	}
+	parsed, err := syntax.Parse(analysis, syntax.Perl)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}
-	if regexpNeedsSuffixContext(parsed) {
-		entry := compileMOOPattern(pattern, caseSensitive, true)
-		entry.requiresSuffixScan = true
-		return entry
+	if strings.Contains(pattern, "$") {
+		prog, err := syntax.Compile(parsed.Simplify())
+		if err != nil {
+			return regexpCacheEntry{err: err}
+		}
+		first, atEOL := regexpFirstBytes(prog, true)
+		if atEOL && first != nil && !first[0] {
+			// Toast's backward search tests the terminating NUL against
+			// the start map. When it is excluded, require a character
+			// ahead, except at position zero (also tried on empty input).
+			return compileMOORegexp("\\A(?s:.*)(?=\\A|(?s:.))(?<rightmost>"+pat+")", true, true)
+		}
 	}
-
+	if extended {
+		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
+	}
 	entry := compileMOORegexp("\\A(?s:.*)("+pat+")", false, false)
-	if entry.err != nil {
+	if entry.err != nil || regexpNeedsLeftContext(parsed) {
 		return entry
 	}
 	anchored := compileMOOPattern(pattern, caseSensitive, true)
@@ -414,9 +475,9 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 	return entry
 }
 
-// setAnchoredScanFacts records on re, compiled from the anchored RE2 pattern
-// pat, the facts rmatch's backward scan uses: firstBytes, maxLen and progLen.
-func setAnchoredScanFacts(re *mooRegexp, pat string) {
+// setScanFacts shares the first-byte analysis between forward and backward
+// searches. Only rmatch needs bounds to price its anchored attempts.
+func setScanFacts(re *mooRegexp, pat string, anchored bool) {
 	re.maxLen = -1
 	parsed, err := syntax.Parse(pat, syntax.Perl)
 	if err != nil {
@@ -427,9 +488,24 @@ func setAnchoredScanFacts(re *mooRegexp, pat string) {
 	if err != nil {
 		return
 	}
-	re.firstBytes = regexpFirstBytes(prog)
-	re.maxLen = regexpMaxLen(simple)
-	re.progLen = len(prog.Inst)
+	re.firstBytes, _ = regexpFirstBytes(prog, false)
+	if anchored {
+		re.maxLen = regexpMaxLen(simple)
+		re.progLen = len(prog.Inst)
+		return
+	}
+	// Only consecutive rune instructions are unconditionally required.
+	// Copy them so the cache doesn't retain the whole second program.
+	inst := &prog.Inst[prog.Start]
+	if inst.Op == syntax.InstRune || inst.Op == syntax.InstRune1 {
+		for range 2 {
+			inst = &prog.Inst[inst.Out]
+			if inst.Op != syntax.InstRune {
+				break
+			}
+			re.follow = append(re.follow, *inst)
+		}
+	}
 }
 
 // regexpMaxLen returns the most characters a match of re can span, or -1
@@ -475,7 +551,10 @@ func regexpMaxLen(re *syntax.Regexp) int {
 // admits every byte from 0x80 up (an invalid byte decodes as U+FFFD), so the
 // set may admit bytes that cannot begin a match but never excludes one that
 // can.
-func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
+// In reverse mode $ contributes a newline to the start map and ends that
+// path. Reaching InstMatch by another path disables the map altogether.
+func regexpFirstBytes(prog *syntax.Prog, reverse bool) (*[256]bool, bool) {
+	atEOL := false
 	var first [256]bool
 	markASCII := func(lo, hi rune) {
 		for r := lo; r <= hi && r < utf8.RuneSelf; r++ {
@@ -511,6 +590,11 @@ func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
 		case syntax.InstAlt, syntax.InstAltMatch:
 			stack = append(stack, inst.Out, inst.Arg)
 		case syntax.InstCapture, syntax.InstNop, syntax.InstEmptyWidth:
+			if reverse && inst.Op == syntax.InstEmptyWidth && syntax.EmptyOp(inst.Arg)&syntax.EmptyEndLine != 0 {
+				first['\n'] = true
+				atEOL = true
+				continue
+			}
 			stack = append(stack, inst.Out)
 		case syntax.InstFail:
 		case syntax.InstRune1:
@@ -529,10 +613,10 @@ func regexpFirstBytes(prog *syntax.Prog) *[256]bool {
 			markASCII(0, '\n'-1)
 			markASCII('\n'+1, unicode.MaxRune)
 		default: // InstMatch: the pattern can match the empty string.
-			return nil
+			return nil, false
 		}
 	}
-	return &first
+	return &first, atEOL
 }
 
 func compileMOORegexp(pat string, extended, rightmost bool) regexpCacheEntry {
@@ -551,13 +635,13 @@ func compileMOORegexp(pat string, extended, rightmost bool) regexpCacheEntry {
 	return regexpCacheEntry{moo: &mooRegexp{Regexp: re}}
 }
 
-func regexpNeedsSuffixContext(re *syntax.Regexp) bool {
+func regexpNeedsLeftContext(re *syntax.Regexp) bool {
 	switch re.Op {
 	case syntax.OpBeginLine, syntax.OpBeginText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
 		return true
 	}
 	for _, sub := range re.Sub {
-		if regexpNeedsSuffixContext(sub) {
+		if regexpNeedsLeftContext(sub) {
 			return true
 		}
 	}

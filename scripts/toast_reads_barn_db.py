@@ -367,8 +367,46 @@ def compare_walk(case: dict, work: Path, inputs: int, max_object: int, *, keep_d
         case["findings"].append(finding)
 
 
+def build_world_checker(out: Path) -> Path:
+    checker = out.resolve() / ("moo-fuzz-source.exe" if os.name == "nt" else "moo-fuzz-source")
+    subprocess.run(["go", "build", "-o", checker, "./cmd/moo-fuzz-source"], cwd=REPO, check=True)
+    return checker
+
+
+def check_setup(case: dict, writer, log_dir: Path, checkpoint: Path, checker: Path) -> None:
+    read, wrote = READ_RE.search(writer.stdout), WROTE_RE.search(writer.stdout)
+    setup = case["setup"] = {
+        "writer_exit": writer.returncode, "status": "incomplete",
+        "input_counts": list(map(int, read.groups())) if read else None,
+        "written_counts": list(map(int, wrote.groups())) if wrote else None,
+    }
+    error = ""
+    for log in sorted(log_dir.glob("*.jsonl")):
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("level") == "ERROR":
+                error = record.get("error") or record.get("msg") or line
+                break
+        if error:
+            break
+    if writer.returncode or not wrote:
+        reason = writer.stderr.strip() or "writer failed or omitted the write summary"
+    else:
+        check = subprocess.run([checker, "--check-world", checkpoint], capture_output=True,
+                               text=True, timeout=TIMEOUT)
+        if check.returncode == 0:
+            setup["status"] = "complete"
+            return
+        reason = check.stderr.strip() or "checkpoint setup check failed"
+    setup["first_error"] = error or reason
+    case["error"] = f"incomplete setup: {error + ': ' if error else ''}{reason}"
+
+
 def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
-             *, toast_loadable: bool = False) -> dict:
+             checker: Path | None = None, *, toast_loadable: bool = False) -> dict:
     """Compare the Barn-written file in both engines. For a Toast-loadable
     conversion, compare the input world in Barn with the converted world in
     Toast, and compare task counts after conversion."""
@@ -387,6 +425,12 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     (work / "writer.txt").write_text(f"exit {writer.returncode}\n{writer.stdout}\n--- STDERR ---\n{writer.stderr}",
                                      encoding="utf-8")
     wrote = WROTE_RE.search(writer.stdout)
+    if program is not None:
+        if checker is None:
+            raise ValueError("generated world requires a checkpoint checker")
+        check_setup(case, writer, log_dir, work / "barn.db.new", checker)
+        if case.get("error"):
+            return case
     if writer.returncode != 0 or not wrote:
         case["error"] = f"barn offline-checkpoint exited {writer.returncode}"
         return case
@@ -640,6 +684,7 @@ def order_worlds(worlds: list[dict], seed: str) -> list[dict]:
 
 
 def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
+    checker = build_world_checker(args.out)
     deadline = None if args.minutes is None else time.monotonic() + args.minutes * 60
     worlds = order_worlds(load_worlds(args.corpus), args.seed)
     cases, failed, errors = [], [], []
@@ -653,7 +698,7 @@ def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
             errors.append(f"{key} {world['origin']}: {world.get('error')}")
             continue
         print(f"==> {key} {world['origin']}", file=sys.stderr)
-        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"])
+        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"], checker)
         case.update(world)
         cases.append(case)
         if case.get("error"):
@@ -664,11 +709,13 @@ def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
     # Outside the f-string: Python before 3.12 (the runners' python3 is 3.11)
     # rejects a backslash in an f-string expression.
     unicode_worlds = sum(1 for c in cases if re.search(r"[^\x00-\x7f]", c["source"]))
+    incomplete = sum(c.get("setup", {}).get("status") == "incomplete" for c in cases)
     status = 1 if failed else 2 if errors or not compared else 0
     outcome = {0: "success", 1: "divergence", 2: "inconclusive"}[status]
     report = ["# Toast reads Barn-written databases", "",
               f"- outcome: {outcome}", f"- worlds: {len(worlds)}; ran: {ran} (seed {args.seed!r}, minutes {args.minutes}); "
               f"compared: {compared}; failed: {len(failed)}",
+              f"- incomplete setups: {incomplete}",
               f"- harness errors: {json.dumps(errors)}",
               f"- unicode worlds (a string above 127): {unicode_worlds}",
               f"- base database: `{args.db}` sha256 `{sha256(args.db)}`", *header, ""]
@@ -677,7 +724,7 @@ def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
     (args.out / "results.json").write_text(json.dumps({"summary": {"outcome": outcome, "worlds": len(worlds),
                                                                    "ran": ran, "seed": args.seed,
                                                                    "minutes": args.minutes, "compared": compared, "failed": len(failed),
-                                                                   "errors": errors},
+                                                                   "incomplete": incomplete, "errors": errors},
                                                        "cases": cases}, indent=2, ensure_ascii=False),
                                            encoding="utf-8")
     print(text)

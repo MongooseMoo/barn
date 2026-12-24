@@ -50,7 +50,7 @@ func TestRecycleFinishAbortStopsAttemptAfterSuspendedHook(t *testing.T) {
 			program := compileTestProgram(t, s.registry,
 				`o = create(#0, 1); try recycle(o); except (ANY) probe(); endtry probe(); return valid(o);`)
 			tk := NewTaskFull(5701, 0, program, ticks, seconds)
-			tk.Context.IsWizard = true
+			makeTestWizard(tk.Context, store)
 			s.taskManager.RegisterTask(tk)
 			if err := s.runTask(tk); err != nil {
 				t.Fatal(err)

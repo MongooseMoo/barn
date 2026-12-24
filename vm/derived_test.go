@@ -2,8 +2,11 @@ package vm
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -15,7 +18,7 @@ func TestDerivedPropertySnapshot(t *testing.T) {
 	store.MarkHotProperty(0, "foo")
 	vm := NewVM(store, newTestSession(r))
 	vm.Context = task.NewContext()
-	vm.Context.IsWizard = true
+	makeTestWizard(vm.Context, store)
 	vm.Resumable = true
 	old := store.BeginSnapshot(0)
 	vm.Context.StoreTxn = old
@@ -39,7 +42,7 @@ func TestDerivedPropertyCheckpoint(t *testing.T) {
 	store := propertyReadTestStore(t)
 	vm := NewVM(store, newTestSession(r))
 	vm.Context = task.NewContext()
-	vm.Context.IsWizard = true
+	makeTestWizard(vm.Context, store)
 	vm.Context.StoreTxn = store.BeginSnapshot(0)
 	defer vm.Context.StoreTxn.Release()
 	p, diags := r.Compiler().CompileMOO([]string{"s=0; for i in [1..1800] s=s+#0.secret; endfor return s;"})
@@ -48,7 +51,6 @@ func TestDerivedPropertyCheckpoint(t *testing.T) {
 	}
 	vm.TickLimit = 100000
 	vm.Preempt = func(active *VM) {
-		active.Context.IsWizard = false
 		active.Context.Programmer = 1
 	}
 	requireError(t, vm.Run(p), types.E_PERM)
@@ -63,6 +65,27 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		quota        bool
 	}{
 		{"integer expressions", "x = 1; for i in [1..1500] y = x; x = (x * 3 + i) % 101; endfor return {x,y,i};", false},
+		{"branch register pressure", "c=0; for i in [1..100] if(i%2) c=" + strings.Repeat("i+(", 17) + "i" + strings.Repeat(")", 17) + "; endif c=c" + strings.Repeat("+1", 14) + "; endfor return c;", false},
+		{"branch count", "c=0; for i in [1..1500] if(i%2==0) c=c+1; endif endfor return c;", false},
+		{"branch maximum", "m=0; for i in [1..1500] x=i%1000; if(x>m) m=x; endif endfor return {m,x};", false},
+		{"branch updates", "a=1; b=2; for i in [1..1500] if(i%2) a=b; b=i; else b=a+1; endif x=a+b; endfor return {x,a,b};", false},
+		{"branch short circuit", "c=0; for i in [1..1500] if(i==5 || (i!=7 && 20/(i-5))) c=c+1; endif endfor return c;", false},
+		{"branch ternary", "c=0; for i in [1..1500] c=c+(i%3 ? 1 | 2); endfor return c;", false},
+		{"branch skipped store", "c=0; for i in [1..1500] if(!c) c=1; else if(i>1500) a=i; endif endif endfor return c;", false},
+		{"branch partial failure", "c=0; try for i in [1..1500] c=c+1; if(i>2) x=5/(i-50); endif endfor except e (E_DIV) return {c,x,i,e[1]}; endtry return 0;", false},
+		{"bitwise", "a=-6; for i in [1..1500] x=a &. i; y=a |. i; z=a ^. i; endfor return {x,y,z,i};", false},
+		{"shift power complement", "for i in [1..1500] x=~i; y=x >> (i%65); z=i << (i%65); a=i^3; endfor return {x,y,z,a};", false},
+		{"shift overflow", "try for i in [1..70] x=i >> i; endfor except e (ANY) return {i,x,e[1..3]}; endtry return 0;", false},
+		{"shift negative", "try for i in [1..70] x=i << (5-i); endfor except e (E_INVARG) return {i,x,e[1..3]}; endtry return 0;", false},
+		{"negative exponent", "for i in [1..8] x=i ^ (5-i); endfor return x;", false},
+		{"complement type", "a=1; b=2; try for i in [1..10] x=~a; a=b; b=1.0; endfor except e (E_TYPE) return {i,x,e[1..3]}; endtry return 0;", false},
+		{"bitwise type change", "a=1; b=2; try for i in [1..100] x=a &. i; a=b; b=1.0; endfor except (E_TYPE) return {x,i}; endtry return 0;", false},
+		{"comparisons", `a=#5; b=1.5; c=E_TYPE; d="ABC"; e={1,"A"}; f={1,"a"};
+			for i in [1..1500]
+				x=a==#6; y=b!=1.5; z=c==E_TYPE; u=d<"z"; v=e==f;
+			endfor return {x,y,z,u,v,i};`, false},
+		{"type change", "a=1; b=2; for i in [1..1500] x=a+a; a=b; b=1.0; endfor return x;", false},
+		{"invalid comparison", "a=1; b=2; for i in [1..1500] x=a<1; a=b; b=#5; endfor return x;", false},
 		{"negative modulo", "x = 1; n = -101; for i in [1..1500] x = (x * 3 + i) % n; endfor return x;", false},
 		{"self add", "x=0; for i in [1..1500] x=x+i*3; endfor return x;", false},
 		{"zero divisor", "x=0; for i in [1..1500] x = (i-2)/(i-555); endfor return x;", false},
@@ -71,6 +94,14 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"set error", "x = {0,0,0,0}; for i in [1..15] x[i]=i; endfor return x;", false},
 		{"map alias", "x = [1 -> 2]; a=x; for i in [1..1500] x[i%71]=i; endfor return {a,x};", false},
 		{"UTF8", `s = "é"; a=s; for i in [1..1500] s=s+"中"; endfor return {a,s};`, false},
+		{"prepend", `s="é"; a=s; for i in [1..1500] s="中"+s; endfor return {a,s,i};`, false},
+		{"changing prefix", `s="!"; x="a"; y="bc"; for i in [1..1500] tmp=x; x=y; y=tmp; s=x+s; endfor return {s,i};`, false},
+		{"changing suffix", `s="!"; x="a"; y="bc"; for i in [1..1500] tmp=x; x=y; y=tmp; s=s+x; endfor return {s,i};`, false},
+		{"empty prefix", `s="!"; x=""; for i in [1..1500] s=x+s; endfor return {s,i};`, false},
+		{"prefix type change", `s="!"; x="a"; y="b"; z=1; try for i in [1..100] x=y; y=z; s=x+s; endfor except (E_TYPE) return {s,i}; endtry return 0;`, false},
+		{"escaping suffix", `s=""; for i in [1..80] a=s; s="x"+s; endfor return {a,s};`, false},
+		{"prepend quota", `x=""; for i in [1..100] x="ab"+x; endfor return x;`, true},
+		{"right self add", "x=1; for i in [1..1500] x=i+x; endfor return x;", false},
 		{"escaping prefix", `s=""; for i in [1..80] a=s; s=s+"x"; endfor return {a,s};`, false},
 		{"text columns", `s={}; for x,k in ("a界😀") s={@s,{x,k}}; endfor return s;`, false},
 		{"text iteration", `s={}; for x in ("a界😀") s={@s,x}; endfor return s;`, false},
@@ -82,6 +113,17 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"private override", "x=0; for i in [1..70] x=x+#1.foo; if(i==25) #1.foo=17; endif endfor return x;", false},
 		{"map observation", `x=0; for i in [1..80] x=x+#0.m["k"]; if(i==25) #0.m["k"]=13; endif endfor return x;`, false},
 		{"logic and floats", "x=1.0; for i in [1..400] x = (x * 2.0 - 0.5) / 2.0; y = i > 10 && x || 0; endfor return y;", false},
+		{"builtin calls", "for i in [1..1500] x=task_id(); y=abs(-i); z=min(i,7,y); endfor return {x,y,z,i};", false},
+		{"nested builtin calls", "s=0; for i in [1..1500] s=s+length(tostr(i,abs(3-i))); endfor return {s,i};", false},
+		{"builtin call appended", "x={}; for i in [1..1500] x={@x,toobj(i)}; endfor return x;", false},
+		{"builtin list argument", "l={3,4}; for i in [1..600] x=listappend(l,i); y=is_member(i,x); endfor return {l,x,y};", false},
+		{"accumulator as argument", `s=""; for i in [1..80] a=length(s); s=s+"x"; endfor return {a,s};`, false},
+		{"builtin object reads", "for i in [1..600] x=valid(toobj(i)); y=parent(#1); z=max_object(); endfor return {x,y,z};", false},
+		{"builtin domain error", "try for i in [1..100] x=sqrt(50.0-tofloat(i)); endfor except e (ANY) return {x,i,e[1..3]}; endtry return 0;", false},
+		{"builtin type error", "a=1; b=2; try for i in [1..100] x=abs(a); a=b; b={}; endfor except e (ANY) return {x,i,e[1..3]}; endtry return 0;", false},
+		{"builtin arity error", "try for i in [1..100] x=abs(i,i); endfor except e (ANY) return {i,e[1..3]}; endtry return 0;", false},
+		{"builtin argument quota", "x=0; for i in [1..100] x=strcmp(\"" + strings.Repeat("a", builtins.MinListValueBytesLimit) + "\",\"b\"); endfor return x;", true},
+		{"negation", "a=1; b=2; for i in [1..1500] x=-a; a=b; b=1.5; endfor return x;", false},
 		{"list quota", "x={}; for i in [1..100] x={@x,i}; endfor return x;", true},
 		{"map quota", "x=[]; for i in [1..100] x[i]=i; endfor return x;", true},
 		{"string quota", `x=""; for i in [1..100] x=x+"a"; endfor return x;`, true},
@@ -100,7 +142,7 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				store := propertyReadTestStore(t)
 				m := NewVM(store, newTestSession(r))
 				m.Context = task.NewContext()
-				m.Context.IsWizard = true
+				makeTestWizard(m.Context, store)
 				m.Context.StoreTxn = store.BeginSnapshot(0)
 				defer m.Context.StoreTxn.Release()
 				if canonical {
@@ -130,11 +172,239 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				}
 				if tc.quota && limit == 100000 {
 					requireError(t, got, types.E_QUOTA)
+				} else if tc.name == "invalid comparison" && limit == 100000 {
+					requireError(t, got, types.E_TYPE)
 				} else if limit == 100000 && tc.name != "zero divisor" && tc.name != "set error" && got.Flow != types.FlowReturn {
 					t.Fatalf("expected successful execution, got %v", got.Error)
 				}
 			}
 		})
+	}
+}
+
+var countedComparisons = []struct{ name, source string }{
+	{"object", "a = #5; x = 0; for i in [1..1000000] x = a == #6; endfor return x;"},
+	{"float", "a = 1.5; x = 0; for i in [1..1000000] x = a == 2.5; endfor return x;"},
+	{"error", "a = E_TYPE; x = 0; for i in [1..1000000] x = a == E_PERM; endfor return x;"},
+	{"string", `a = "A"; x = 0; for i in [1..1000000] x = a == "a"; endfor return x;`},
+	{"order", `a = "a"; x = 0; for i in [1..1000000] x = a < "B"; endfor return x;`},
+	{"list", "a = {1}; b = {2}; x = 0; for i in [1..1000000] x = a == b; endfor return x;"},
+	{"integer", "a = 5; x = 0; for i in [1..1000000] x = a == 6; endfor return x;"},
+}
+
+func startRegisterLoop(t *testing.T, source string) (*VM, *StackFrame) {
+	t.Helper()
+	m, compile := newParityVM(t)
+	m.beginProgram(compile(source))
+	f := m.CurrentFrame()
+	for bytecode.OpCode(f.Program.Code[f.IP]) != bytecode.OP_FOR_RANGE_CHECK_WIDE {
+		if err := m.Step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m, f
+}
+
+// A batch makes repeatable calls itself, and leaves every other builtin call
+// to the interpreter.
+func TestRegisterBuiltinCalls(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		batched bool
+	}{
+		{"x = sin(0.5);", true},
+		{"x = max(i, 3, -i);", true},
+		{"x = server_version();", true},
+		{"x = set_task_local(i);", false},
+		{"x = ticks_left();", false},
+		{"x = all_members(i, {1, 2});", false},
+		{"x = max(1, 2, 3, 4, i);", false}, // more arguments than a call holds
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			m, f := startRegisterLoop(t, "for i in [1..6] "+tc.body+" endfor return x;")
+			var loop registerLoop
+			loop.run(m, f, f.IP)
+			if got := loop.ticks != 0 && f.Locals[loop.next].IsInt() && f.Locals[loop.next].Int() == 7; got != tc.batched {
+				t.Fatalf("batched = %v, want %v", got, tc.batched)
+			}
+		})
+	}
+}
+
+// A protected builtin goes to its #0:bf_ wrapper from a loop as from anywhere.
+func TestRegisterCallHonorsProtection(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..6] x = abs(i); endfor return x;")
+	m.Context.ThisObj = 1
+	m.Context.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"abs": true}}
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if got := f.Locals[loop.next].Int(); got != 1 {
+		t.Fatalf("batch made a protected call: cursor %d", got)
+	}
+}
+
+func TestRegisterPrepend(t *testing.T) {
+	m, f := startRegisterLoop(t, `s="!"; x="a"; y="bc"; for i in [1..4] tmp=x; x=y; y=tmp; s=x+s; endfor return s;`)
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if loop.edit.kind != regStringPrepend || f.Locals[loop.next].Int() != 5 {
+		t.Fatal("prepend did not batch")
+	}
+	if got := f.Locals[loop.edit.dst].Str(); got != "abcabc!" {
+		t.Fatalf("prepended chunks in wrong order: %q", got)
+	}
+}
+
+func TestRegisterBitwise(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want int64
+	}{
+		{"&.", 2},
+		{"|.", -2},
+		{"^.", -4},
+		{"<<", -384},
+		{">>", 288230376151711743},
+		{"^", 46656},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			m, f := startRegisterLoop(t, "a=-6; for i in [1..6] x=a "+tc.op+" i; endfor return x;")
+			var loop registerLoop
+			loop.run(m, f, f.IP)
+			if loop.ticks == 0 || f.Locals[loop.next].Int() != 7 {
+				t.Fatal("bitwise loop did not batch")
+			}
+			if got := f.Locals[loop.stores[0].slot]; !got.IsInt() || got.Int() != tc.want {
+				t.Fatalf("got %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegisterComplement(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..6] x=~i; endfor return x;")
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if loop.ticks == 0 || f.Locals[loop.next].Int() != 7 || f.Locals[loop.stores[0].slot].Int() != -7 {
+		t.Fatal("complement did not batch correctly")
+	}
+}
+
+func TestScalarMembershipTypeAndPosition(t *testing.T) {
+	m := NewVM(nil, nil)
+	for _, value := range []types.Value{types.NewObj(2), types.NewErr(types.E_ARGS)} {
+		list := types.NewList([]types.Value{types.NewInt(value.Int()), value, value})
+		if m.listIndex(value, list) != 2 || m.listIndex(value, types.NewEmptyList()) != 0 {
+			t.Fatalf("wrong first match for %v", value)
+		}
+	}
+}
+
+func BenchmarkIntegerOperators(b *testing.B) {
+	for _, expr := range []string{"i >> 1", "i << 1", "~i", "i ^ 2"} {
+		benchmarkRegisterLoop(b, expr, "c=0; for i in [1..300000] c=c+("+expr+"); endfor return c;")
+	}
+	for _, expr := range []string{"#100", "E_ARGS"} {
+		benchmarkRegisterLoop(b, expr, "l={}; for i in [1..100] l={@l,toobj(i)}; endfor c=0; for i in [1..50000] c=c+("+expr+" in l); endfor return c;")
+	}
+}
+
+func TestRegisterComparisons(t *testing.T) {
+	for _, tc := range countedComparisons {
+		t.Run(tc.name, func(t *testing.T) {
+			m, f := startRegisterLoop(t, tc.source)
+			var loop registerLoop
+			m.Ticks = 1023
+			loop.run(m, f, f.IP)
+			if m.Ticks != 1023 || loop.ticks == 0 {
+				t.Fatal("checkpoint must defer an eligible batch")
+			}
+			m.Ticks++
+			loop.run(m, f, f.IP)
+			if f.Locals[loop.next].Int() <= 2 {
+				t.Fatal("comparison did not batch after checkpoint")
+			}
+		})
+	}
+}
+
+func TestRegisterTypeFailure(t *testing.T) {
+	m, f := startRegisterLoop(t, "a=1.0; b=2.0; for i in [1..20] x=a+a; a=b; b=i; endfor return x;")
+	var loop registerLoop
+	ip := f.IP
+	// The first back edge sees floats. The second sees integers and
+	// would succeed if the VM retried the declined batch.
+	for next := int64(2); next <= 21; next++ {
+		for {
+			if err := m.Step(); err != nil {
+				t.Fatal(err)
+			}
+			if f.IP == ip {
+				break
+			}
+		}
+		loop.run(m, f, ip)
+		if f.Locals[loop.next].Int() != next {
+			t.Fatalf("unexpected batch at back edge %d", next-1)
+		}
+	}
+	f.Locals[loop.next] = types.NewInt(1)
+	loop.run(m, f, ip)
+	if f.Locals[loop.next].Int() != 21 {
+		t.Fatal("type failure carried over to the next invocation")
+	}
+}
+
+func benchmarkRegisterLoop(b *testing.B, name, source string) {
+	b.Run(name, func(b *testing.B) {
+		p, r := compileBench(b, source)
+		s := newTestSession(r)
+		for b.Loop() {
+			m := NewVM(nil, s)
+			m.TickLimit = 10000000
+			if result := m.Run(p); result.Flow != types.FlowReturn {
+				b.Fatal(result)
+			}
+		}
+	})
+}
+
+func BenchmarkRegisterBitwise(b *testing.B) {
+	for _, op := range []string{"&.", "|.", "^.", "+"} {
+		benchmarkRegisterLoop(b, op, "a=-6; for i in [1..2000000] x=a "+op+" i; endfor return x;")
+	}
+}
+
+var conditionalBodies = []string{
+	"if(i%2==0) c=c+1; endif",
+	"x=i%1000; if(x>c) c=x; endif",
+	"if(#1==#2) c=c+1; endif",
+	"if(x>1.0) c=1; endif",
+	"if(!c) c=0; endif",
+	"c=c+(i>5 ? 1 | 2);",
+	"if(i==0 || i>5) c=c+1; endif",
+}
+
+func TestRegisterConditional(t *testing.T) {
+	for _, body := range conditionalBodies {
+		m, f := startRegisterLoop(t, "x=2.0; c=0; for i in [1..30] "+body+" endfor return c;")
+		var loop registerLoop
+		loop.run(m, f, f.IP)
+		if loop.ticks == 0 || f.Locals[loop.next].Int() != 31 {
+			t.Errorf("did not batch %s", body)
+		}
+	}
+}
+
+func BenchmarkRegisterConditional(b *testing.B) {
+	for _, body := range conditionalBodies {
+		benchmarkRegisterLoop(b, body, "x=2.0; c=0; for i in [1..300000] "+body+" endfor return c;")
+	}
+}
+
+func BenchmarkRegisterComparisons(b *testing.B) {
+	for _, tc := range countedComparisons {
+		benchmarkRegisterLoop(b, tc.name, tc.source)
 	}
 }
 
@@ -145,6 +415,7 @@ func BenchmarkDerived(b *testing.B) {
 		{"set", "x = {0,0,0,0}; for i in [1..10000] x[1 + i % 4] = i; endfor return x;"},
 		{"map", "x = []; for i in [1..10000] x[i % 1000] = i; endfor return x;"},
 		{"string", `x = ""; for i in [1..10000] x = x + "a"; endfor return x;`},
+		{"string-prepend", `x = ""; for i in [1..10000] x = "a" + x; endfor return x;`},
 		{"property", "x = 0; for i in [1..10000] x = x + #1.foo; endfor return x;"},
 		{"name", "for i in [1..10000] x = #1.NaMe; endfor return x;"},
 	} {

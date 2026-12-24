@@ -1283,6 +1283,10 @@ func TestOpenNetworkConnectionTLSHandshakeAndLine(t *testing.T) {
 	}
 	remote := peer.accept(t)
 	conn := handledConnection(t, handled)
+	state := remote.(*tls.Conn).ConnectionState()
+	if version, cipher := conn.NegotiatedTLS(); version != state.Version || cipher != state.CipherSuite {
+		t.Fatalf("outbound TLS = %x/%x, want %x/%x", version, cipher, state.Version, state.CipherSuite)
+	}
 	if err := conn.Send("over tls"); err != nil {
 		t.Fatalf("send: %v", err)
 	}

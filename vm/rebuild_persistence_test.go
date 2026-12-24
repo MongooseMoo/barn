@@ -57,7 +57,8 @@ func reloadSuspendedProgram(t *testing.T, registry *builtins.Registry, program *
 	t.Cleanup(func() { _ = session.Close() })
 	store := newCheckpointResumeStore(t)
 	machine := newSourceFuzzVM(store, session, 1, sourceFuzzTicks)
-	machine.Context.Programmer, machine.Context.IsWizard, machine.Task.Programmer = 2, true, 2 // eval() needs a programmer
+	machine.Context.Programmer, machine.Task.Programmer = 2, 2 // eval() needs a programmer
+	setTestWizardFlag(store, 2, true)
 	if result := machine.Run(program); result.Flow != types.FlowSuspend {
 		t.Fatalf("task did not suspend: %+v", result)
 	}

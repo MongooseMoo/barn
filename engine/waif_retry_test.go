@@ -56,7 +56,7 @@ func checkWaifWriteAcrossConflict(t *testing.T, update string, wantAttempts int)
 	ticks, seconds := foregroundTaskLimits(nil)
 	run := func(id int64, src string) *Task {
 		tk := NewTaskFull(id, 0, compileTestProgram(t, s.registry, src), ticks, seconds)
-		tk.Context.IsWizard = true
+		makeTestWizard(tk.Context, store)
 		if err := s.runTask(tk); err != nil {
 			t.Fatalf("runTask %d failed: %v", id, err)
 		}
@@ -111,7 +111,7 @@ func TestConcurrentWaifIncrementsRetryWithoutDirtyReads(t *testing.T) {
 	tasks := []*Task{NewTaskFull(5301, 0, program, ticks, seconds), NewTaskFull(5302, 0, program, ticks, seconds)}
 	done := make(chan error, 2)
 	for _, tk := range tasks {
-		tk.Context.IsWizard = true
+		makeTestWizard(tk.Context, store)
 		go func(tk *Task) { done <- s.runTask(tk) }(tk)
 	}
 	for range tasks {
@@ -161,7 +161,7 @@ func TestWaifOnlyWritesPublishAtSuspendAndNestedEvalSharesView(t *testing.T) {
 	program := compileTestProgram(t, s.registry, `w = #0.holder; w.count = 1; eval("#0.holder.count = #0.holder.count + 1;"); suspend(0); w.count = w.count + 1; return w.count;`)
 	tk := NewTaskFull(5401, 0, program, ticks, seconds)
 	tk.IntrinsicEval = true
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, store)
 	s.taskManager.RegisterTask(tk)
 	if err := s.runTask(tk); err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestWaifConflictRetriesBeforeIrreversibleEffect(t *testing.T) {
 	ticks, seconds := foregroundTaskLimits(nil)
 	program := compileTestProgram(t, s.registry, `w = #0.holder; w.count = w.count + 1; waif_interfere(); waif_effect(); w.count = w.count + 1; return w.count;`)
 	tk := NewTaskFull(5501, 0, program, ticks, seconds)
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, store)
 	if err := s.runTask(tk); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestReadOnlyWaifCacheDoesNotKeepDroppedLocalAlive(t *testing.T) {
 			program := compileTestProgram(t, s.registry, source+`return n;`)
 			tk := NewTaskFull(5601, 0, program, ticks, seconds)
 			tk.IntrinsicEval = true
-			tk.Context.IsWizard = true
+			makeTestWizard(tk.Context, store)
 			s.taskManager.RegisterTask(tk)
 			if err := s.runTask(tk); err != nil {
 				t.Fatal(err)

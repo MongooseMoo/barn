@@ -39,9 +39,13 @@ func TestSqliteOpenRefusesSandboxEscape(t *testing.T) {
 
 func sqliteWizardCtx() *Execution {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
 	ctx.Player = 3
 	ctx.Programmer = 3
+	setProgrammerWizard(ctx.Context, true)
+	// A snapshot keeps the transactional path these tests had with no store:
+	// a direct transaction would start threaded work at once instead of
+	// deferring it to the commit (deferThreadedOperation).
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 	return ctx
 }
 

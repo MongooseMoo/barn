@@ -263,6 +263,8 @@ reject the resulting append history with an anomaly witness:
 | `valid-reads` | positive and negative object validity reads | valid/recycle and absent-object/recreate pairs |
 | `readonly-skip-observed-retry` | retry when an untracked reader's task row was observed | held reader finishes after a task_stack observer writes its input |
 | `readonly-allow-write` | refusal to publish a write without read tracking | held reader writes one list while the other writer reads it and updates the first |
+| `torn-image` | one cut for both objects of a publication | reader sees the first append but reads the second object at its pinned predecessor |
+| `fractured-dependency` | visibility of an observed predecessor | reader sees a dependent append but misses the append its writer read |
 | `ring-reads` | property-value validation only for the four ring properties | held four-transaction ring |
 | `map-key-metadata` | owner and permission validation for keyed accesses | nonwizard map permission and ownership revocation pairs |
 | `map-key-presence` | validation of an absent map entry | missing-key read/insertion pair |

@@ -93,7 +93,16 @@ func TestReadPredictionForkAndResume(t *testing.T) {
 		t.Fatalf("create fork: %+v", out)
 	}
 	child := rt.GetTask(out.Result.Val.Int())
-	if child == nil || !child.IsForked || child.VM() == nil || child.VM().CurrentFrame() == nil {
+	if child == nil || child.VM() != nil {
+		t.Fatal("expected a queued fork without a VM")
+	}
+	// Warm the prediction for the frame the first attempt will install.
+	build := rt.forkFirstRunRebuilder(child, child.TicksLimit)
+	if build == nil {
+		t.Fatal("missing fork constructor")
+	}
+	child.SetVM(build())
+	if child.VM().CurrentFrame() == nil {
 		t.Fatal("missing installed fork frame")
 	}
 	child.VerbName = "read_mostly"

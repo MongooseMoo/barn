@@ -18,6 +18,7 @@ func FuzzWorldCheckpointEffects(f *testing.F) {
 	}
 	f.Add([]byte{7, 1, 0, 2, 1, 3, 2, 4, 3, 5, 4, 0, 6, 5, 7, 6, 8, 7})
 	f.Fuzz(func(t *testing.T, choices []byte) {
+		checkWaifHistory(t, choices)
 		source := fuzzseed.WorldHistory(choices)
 		if difference := worldCheckpointDifference(t, source, checkpointSuspendedVM); difference != "" {
 			t.Fatalf("world effects changed: %s\nchoices: %x\nsource:\n%s", difference, choices, source)
@@ -25,13 +26,60 @@ func FuzzWorldCheckpointEffects(f *testing.F) {
 	})
 }
 
+func TestWaifHistoryDetectsStaleOverride(t *testing.T) {
+	source := fuzzseed.WaifHistory([]byte{0, 1, 0})
+	stale := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
+		restored, reloaded, queued := checkpointSuspendedVM(t, machine, store, forks)
+		program, diagnostics := machine.Builtins.Registry().Compiler().CompileMOO([]string{"#0.holder.score = 42; return #0.holder.score;"})
+		if len(diagnostics) != 0 {
+			t.Fatal(diagnostics)
+		}
+		probe := newSourceFuzzVM(reloaded, machine.Builtins, 99, 30000)
+		probe.Context.Programmer = 0
+		frame := probe.PrepareVerbFrame(program, 0, 0, 0, "", 0, nil)
+		if probe.CurrentFrame() != frame {
+			t.Fatal("control frame was not installed")
+		}
+		if result := probe.ExecuteLoop(); result.Flow != types.FlowReturn || result.Val != types.NewInt(42) {
+			t.Fatalf("control failed to reintroduce stale override: %+v", result)
+		}
+		return restored, reloaded, queued
+	}
+	if diff := worldCheckpointDifference(t, source, stale); !strings.Contains(diff, "return {7,") || !strings.Contains(diff, "return {42,") {
+		t.Fatalf("expected first read 7 vs 42, got %s", diff)
+	}
+}
+
+func TestWaifHistoryReloads(t *testing.T) {
+	for inherited := range byte(2) {
+		for replaced := range byte(2) {
+			for touched := range byte(3) {
+				checkWaifHistory(t, []byte{inherited, replaced, touched})
+			}
+		}
+	}
+}
+
+func checkWaifHistory(t *testing.T, seed []byte) {
+	t.Helper()
+	source := fuzzseed.WaifHistory(seed)
+	t.Logf("seed %x\n%s", seed, source)
+	twice := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
+		machine, store, forks = checkpointSuspendedVM(t, machine, store, forks)
+		return checkpointSuspendedVM(t, machine, store, forks)
+	}
+	if diff := worldCheckpointDifference(t, source, checkpointSuspendedVM, twice); diff != "" {
+		t.Fatalf("seed %x %s\n%s", seed, diff, source)
+	}
+}
+
 // Every case must execute valid setup, finish each task and reach a checkpoint.
 // Agreement between two rejected setups would not exercise this property.
 // The one exception is a task stopped by the seconds budget: that is the
 // host's wall-clock timing, not the program, so the case is skipped.
-func worldCheckpointDifference(t *testing.T, source string, checkpoint checkpointFunc) string {
+func worldCheckpointDifference(t *testing.T, source string, checkpoints ...checkpointFunc) string {
 	t.Helper()
-	difference, skip := checkpointResumeDifference(t, source, checkpoint, 30000, true)
+	difference, skip := compareCheckpointHistories(t, source, 30000, true, checkpoints...)
 	if skip == secondsBudgetSkip {
 		t.Skipf("%s\n%s", skip, source)
 	}
@@ -136,8 +184,8 @@ func TestWorldCheckpointDetectsChangedVerbCode(t *testing.T) {
 		// Toast unbinds a variable at its last push before the program ends
 		// (code_gen.cc stmt_to_code), so the exported frame leaves it unbound.
 		probe := newSourceFuzzVM(reloaded, machine.Builtins, 99, 30000)
-		probe.Context.IsWizard = true
 		probe.Context.Programmer = 0
+		setTestWizardFlag(reloaded, 0, true)
 		frame := probe.PrepareVerbFrame(program, 0, 0, 0, "", 0, nil)
 		original := machine.CurrentFrame()
 		for i, name := range original.Program.VarNames {

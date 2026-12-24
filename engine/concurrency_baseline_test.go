@@ -140,12 +140,12 @@ func (s *Runtime) buildBenchTask(t *testing.T, id int64, code string) *Task {
 	// Generous tick/second budget so CPU loops never hit foreground limits.
 	tk := NewTaskFull(id, types.ObjID(3), stmts, 1<<50, 1e9)
 	s.populateContextDependencies(tk.Context)
-	tk.Context.IsWizard = true
 	tk.Programmer = 3
 	tk.Context.Programmer = 3
 	tk.StartTime = time.Now().Add(-time.Second)
 	tk.Done = make(chan struct{})
 	tk.ForkCreator = s
+	makeTestWizard(tk.Context, s.store)
 	return tk
 }
 

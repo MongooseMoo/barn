@@ -70,6 +70,9 @@ type loweringOptions struct {
 	// declaredSpellings names each variable as lowering first declares it,
 	// as Barn did before ir.VariableSpellings: Rebuild only, for a task saved then.
 	declaredSpellings bool
+	// variables are declared before the program's own. A saved fork body is
+	// lowered alone, but its frame holds its whole verb's variables.
+	variables []string
 }
 
 // MatchLegacyLoopResults rebuilds the earlier loop layout and returns a
@@ -153,6 +156,9 @@ func lowerWithOptions(registry map[string]int, lines *statementLines, program *i
 		lower.spellings = ir.VariableSpellings(program)
 	}
 	lower.reuseTemps = reuseTemps
+	for _, name := range opts.variables {
+		lower.declareVariable(name)
+	}
 	if opts.importing {
 		lower.importLayout = newBarnImportLayout()
 	}

@@ -26,6 +26,23 @@ func TestPendingErrorReasonPrivateMetadataRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPendingErrorTraceDetails(t *testing.T) {
+	frame := types.NewList([]types.Value{types.NewObj(-1), types.NewStr(""), types.NewObj(2), types.NewObj(-1), types.NewObj(2), types.NewInt(3)})
+	exception := types.NewList([]types.Value{types.NewErr(types.E_DIV), types.NewStr("error"), types.NewInt(0), types.NewList([]types.Value{frame})})
+	detail := types.NewList([]types.Value{types.NewBool(true), types.NewBool(false), types.NewStr(""), types.NewStr("1/0;")})
+	pending := task.VMErrorSnapshot{Present: true, Code: types.E_DIV, Value: exception, TraceDetails: types.NewList([]types.Value{detail})}
+	got, err := decodePendingError(pendingErrorValue(pending))
+	if err != nil || !got.TraceDetails.Equal(pending.TraceDetails) {
+		t.Fatalf("pending traceback = %v, %v", got, err)
+	}
+	for _, rows := range []types.Value{types.NewEmptyList(), types.NewList([]types.Value{frame}), types.NewList([]types.Value{detail, detail})} {
+		pending.TraceDetails = rows
+		if _, err := decodePendingError(pendingErrorValue(pending)); err == nil {
+			t.Fatalf("accepted invalid frame details %v", rows)
+		}
+	}
+}
+
 func TestPendingErrorReasonLegacyAndInvalidMetadata(t *testing.T) {
 	legacyFrame := pendingReasonCodecFrame(t)
 	base := legacyVMFrameMetadata(legacyFrame)

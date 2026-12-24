@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,11 @@ type InputProcessor struct {
 	workersMu      sync.RWMutex
 	workers        map[int64]*inputLane
 	routingIngress atomic.Bool
+	holding        atomic.Bool // lines stay in their lanes (see handOver)
+
+	// offlineMu is taken after workersMu when both are needed.
+	offlineMu sync.Mutex
+	offline   map[types.ObjID]*offlineQueue
 }
 
 // Transport readers bound outstanding events independently of execution.
@@ -119,6 +125,7 @@ func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProc
 		ctx:        ctx,
 		cancel:     cancel,
 		workers:    make(map[int64]*inputLane),
+		offline:    make(map[types.ObjID]*offlineQueue),
 	}
 }
 
@@ -216,7 +223,12 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	trace.Connection("NEW", conn.ID, types.ObjID(-conn.ID))
 	buffer := conn.inputBuffer
 
+	moved := false
 	defer func() {
+		// A connection that fails while it is being moved waits for the outcome.
+		if moved || !conn.stopIfPaused(nil) {
+			return
+		}
 		done := make(chan struct{})
 		p.EnqueueInput(command.InputEvent{
 			ConnID:       conn.ID,
@@ -258,6 +270,33 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 	deadlineClearer, _ := conn.transport.(interface{ clearReadDeadline() })
 	releaseBytes := buffer.release
 	commandContext := p.commandContext
+	// queue waits for room and queues one input. It returns false when the
+	// connection has closed or moved.
+	queue := func(input undeliveredInput, diagnostic *metrics.Command) bool {
+		size := len(input.Line)
+		for !buffer.acquire(p.ctx, conn.ctx, size) {
+			if p.ctx.Err() != nil || conn.ctx.Err() != nil {
+				diagnostic.FinishInput("discarded")
+				return false
+			}
+			held := input
+			if !conn.stopIfPaused(&held) {
+				moved = true
+				return false
+			}
+		}
+		p.EnqueueInput(command.InputEvent{
+			ConnID: conn.ID, Player: input.Player, Line: input.Line, IsOutOfBand: input.OutOfBand, IsBinary: input.IsBinary,
+			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
+		})
+		return true
+	}
+	if input := conn.undelivered; input != nil {
+		conn.undelivered = nil
+		if !queue(*input, metrics.NewCommand(conn.ID, int64(input.Player), time.Now(), commandContext)) {
+			return
+		}
+	}
 	for {
 		select {
 		case <-conn.ctx.Done():
@@ -282,6 +321,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 				}
 				_ = deadlineTransport.SetReadDeadline(readDeadline)
 			}
+		}
+
+		if !conn.stopIfPaused(nil) {
+			moved = true
+			return
 		}
 
 		var line string
@@ -354,15 +398,9 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 			diagnostic.FinishInput("processed")
 			continue
 		}
-		size := len(line)
-		if !buffer.acquire(p.ctx, conn.ctx, size) {
-			diagnostic.FinishInput("discarded")
+		if !queue(undeliveredInput{Player: player, Line: line, OutOfBand: isOutOfBand, IsBinary: binaryMode}, diagnostic) {
 			return
 		}
-		p.EnqueueInput(command.InputEvent{
-			ConnID: conn.ID, Player: player, Line: line, IsOutOfBand: isOutOfBand, IsBinary: binaryMode,
-			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
-		})
 	}
 }
 
@@ -621,8 +659,14 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 }
 
 func isPendingLine(input command.InputEvent, player types.ObjID, connectionID int64) bool {
-	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == "" &&
+	return isLine(input) &&
 		(connectionID != 0 || input.Player == player)
+}
+
+func isNotLine(input command.InputEvent) bool { return !isLine(input) }
+
+func isLine(input command.InputEvent) bool {
+	return !input.IsDisconnect && !input.IsTimeout && input.UserHook == ""
 }
 
 func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
@@ -681,7 +725,7 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 		// cannot complete its transfer while we hold the lane lock.
 		if pending := lane.pending(); (len(pending) == 0 || !pending[0].IsDisconnect) &&
 			len(p.inputQueue) == 0 && !p.routingIngress.Load() {
-			input, ok := lane.dequeue(elapsed)
+			input, ok := lane.dequeue(elapsed, p.holding.Load())
 			lane.mu.Unlock()
 			return input, ok
 		}
@@ -695,7 +739,7 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 	p.routePendingInputsLocked()
 	lane.mu.Lock()
 	defer lane.mu.Unlock()
-	input, ok := lane.dequeue(elapsed)
+	input, ok := lane.dequeue(elapsed, connID >= 0 && p.holding.Load())
 	if !ok && connID < 0 {
 		// Synthetic force_input login lanes have no transport disconnect.
 		delete(p.workers, connID)
@@ -703,8 +747,8 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 	return input, ok
 }
 
-func (lane *inputLane) dequeue(elapsed time.Duration) (command.InputEvent, bool) {
-	if len(lane.pending()) == 0 {
+func (lane *inputLane) dequeue(elapsed time.Duration, hold bool) (command.InputEvent, bool) {
+	if pending := lane.pending(); len(pending) == 0 || hold && !slices.ContainsFunc(pending, isNotLine) {
 		lane.processing = false
 		lane.usage = 0
 		return command.InputEvent{}, false
@@ -838,12 +882,7 @@ func (p *InputProcessor) processLoginTimeout(input command.InputEvent) {
 }
 
 func (p *InputProcessor) processOutOfBand(input command.InputEvent) {
-	cm := p.connManager
-	if cm == nil {
-		return
-	}
-
-	conn := cm.getConnectionByConnID(input.ConnID)
+	conn := p.inputConnection(input)
 	if conn == nil {
 		return
 	}
@@ -902,6 +941,15 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	// the gate too, the server deadlocked and no connection could log in again.
 	if player < 0 && connID == 0 {
 		connID = int64(player)
+	}
+	if connID == 0 {
+		ran, processed := p.addOfflineLine(player), onProcessed
+		onProcessed = func() {
+			ran()
+			if processed != nil {
+				processed()
+			}
+		}
 	}
 	p.EnqueueInput(command.InputEvent{
 		ConnID:      connID,
@@ -1081,12 +1129,7 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 }
 
 func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine.CommandWorker) {
-	cm := p.connManager
-	if cm == nil {
-		return
-	}
-
-	conn := cm.getConnectionByConnID(input.ConnID)
+	conn := p.inputConnection(input)
 	if conn == nil {
 		return
 	}
@@ -1198,7 +1241,7 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, outputSuffix string) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicAfterVerbMiss) {
 	case command.IntrinsicEval:
-		if p.connManager == nil || p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
+		if p.connManager == nil || conn.ID != 0 && p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
 			return true
 		}
 		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
@@ -1305,7 +1348,7 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 	}
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
-	if cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn {
+	if conn.ID != 0 && (cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn) {
 		return types.E_INTRPT
 	}
 	conn.mu.Lock()

@@ -952,7 +952,6 @@ func TestRejectedVerbCallDoesNotLeakTaskActivationFrame(t *testing.T) {
 	machine.Context = task.NewContext()
 	machine.Context.ThisObj = 7
 	machine.Context.Programmer = 7
-	machine.Context.IsWizard = false
 	machine.Context.ThreadMode = false
 	machine.Task = taskValue
 
@@ -966,9 +965,9 @@ func TestRejectedVerbCallDoesNotLeakTaskActivationFrame(t *testing.T) {
 	// Toast's call_verb2 refuses the call before it changes any VM state, so
 	// the catching activation keeps its own this, permissions, and thread mode.
 	ctx := machine.Context
-	if ctx.ThisObj != 7 || ctx.Programmer != 7 || ctx.IsWizard || ctx.ThreadMode {
+	if ctx.ThisObj != 7 || ctx.Programmer != 7 || ctx.IsWizard() || ctx.ThreadMode {
 		t.Fatalf("context after rejected call = this %v programmer %v wizard %v thread mode %v; want #7, #7, false, false",
-			ctx.ThisObj, ctx.Programmer, ctx.IsWizard, ctx.ThreadMode)
+			ctx.ThisObj, ctx.Programmer, ctx.IsWizard(), ctx.ThreadMode)
 	}
 }
 
@@ -1373,6 +1372,61 @@ func TestBytecodeMapRangeIntegerEndpointsAreKeys(t *testing.T) {
 				t.Fatalf("map range result = %+v; want %s", result, test.want)
 			}
 		})
+	}
+}
+
+func trimStringFront(machine *VM, s types.Value) (types.Value, error) {
+	machine.Push(s)
+	machine.Push(types.NewInt(2))
+	machine.Push(types.NewInt(int64(s.StrCharLen())))
+	err := machine.executeRange()
+	if err != nil {
+		return types.None, err
+	}
+	return machine.Pop(), nil
+}
+
+func TestStringFrontSlice(t *testing.T) {
+	m := NewVM(nil, nil)
+	for _, raw := range []string{strings.Repeat("abcd", 5000), strings.Repeat("\xff", 520), "aλ日", "x"} {
+		s := types.NewStr(raw)
+		got, err := trimStringFront(m, s)
+		if err != nil || got.Str() != raw[1:] || got.StrCharLen() != types.CharCount(raw[1:]) {
+			t.Fatalf("slice of %d bytes: length %d, err %v", len(raw), got.StrCharLen(), err)
+		}
+	}
+	source := types.NewStr(strings.Repeat("abcd", 5000))
+	allocs := testing.AllocsPerRun(3, func() {
+		s := source
+		for range 512 {
+			var err error
+			s, err = trimStringFront(m, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("512 single-byte slices allocated %.0f times", allocs)
+	}
+}
+
+func BenchmarkStringFrontSlice(b *testing.B) {
+	m := NewVM(nil, nil)
+	source := types.NewStr(strings.Repeat("abcd", 5000))
+	b.ReportAllocs()
+	for b.Loop() {
+		s := source
+		for range 20000 {
+			var err error
+			s, err = trimStringFront(m, s)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		if s.Str() != "" {
+			b.Fatal("nonempty remainder")
+		}
 	}
 }
 

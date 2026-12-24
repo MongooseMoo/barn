@@ -36,9 +36,9 @@ func runSuspendOrderTask(t *testing.T, rt *Runtime, src string) *Task {
 	t.Helper()
 	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(9100+suspendOrderTaskID.Add(1), 0, compileTestProgram(t, rt.registry, src), ticks, seconds)
-	tk.Context.IsWizard = true
 	tk.Context.Player = 0
 	tk.Context.Programmer = 0
+	makeTestWizard(tk.Context, rt.store)
 	if err := rt.runTask(tk); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func runBesideSpinningTask(t *testing.T, src string) *Task {
 		testBuiltinSlot("spin_go", 0, 0, nil, &spinGo))
 	spinner := NewTaskFull(9100+suspendOrderTaskID.Add(1), 0,
 		compileTestProgram(t, rt.registry, `spin_started(); while (spin_go()) endwhile; return 0;`), 1<<40, 60)
-	spinner.Context.IsWizard = true
+	makeTestWizard(spinner.Context, store)
 	done := make(chan error, 1)
 	go func() { done <- rt.runTask(spinner) }()
 	t.Cleanup(func() {

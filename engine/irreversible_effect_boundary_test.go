@@ -226,8 +226,8 @@ server_log("irreversible-once");
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -273,9 +273,9 @@ func TestRunTaskRecordsExclusiveGateHoldByVerb(t *testing.T) {
 #0:caller();
 #0.write_value = 1;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	queued.This, queued.VerbName = 7, "hold"
+	makeTestWizard(queued.Context, store)
 	if holds := s.GateHolds(); len(holds) != 0 {
 		t.Fatalf("holds before the task = %+v", holds)
 	}
@@ -307,9 +307,9 @@ func TestRunTaskRecordsExclusiveGateHoldByVerb(t *testing.T) {
 #0:caller();
 #0.write_value = 2;
 `), ticks, seconds)
-	tracked.Context.IsWizard = true
 	tracked.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	tracked.This, tracked.VerbName = 7, "hold"
+	makeTestWizard(tracked.Context, store)
 	if err := s.runTask(tracked); err != nil {
 		t.Fatalf("tracked runTask failed: %v", err)
 	}
@@ -337,8 +337,8 @@ server_log("irreversible-once");
 suspend(0);
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -376,8 +376,8 @@ server_log("irreversible-once");
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -412,7 +412,7 @@ add_verb(#0, {#0, "rxd", "coarse_probe"}, {"this", "none", "this"});
 #0.write_value = before + 10;
 return {before, verbs(#0)};
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -457,8 +457,8 @@ c = create(#0);
 #0.write_value = before + 10;
 return {before, valid(c)};
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -505,7 +505,6 @@ foreign = `+"`kill_task(4201) ! ANY'"+`;
 return {before, missing, foreign};
 `), ticks, seconds)
 	queued.Context.Programmer = 5
-	queued.Context.IsWizard = false
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -577,7 +576,9 @@ func TestRejectedSystemEffectsKeepSliceRetryable(t *testing.T) {
 			ticks, seconds := foregroundTaskLimits(nil)
 			code := "before = #0.read_value; bump_read_value_live_once(); denied = `" + tc.call + " ! ANY'; #0.write_value = before + 10; return {before, denied};"
 			probe := NewTaskFull(taskID, 0, compileTestProgram(t, rt.registry, code), ticks, seconds)
-			probe.Context.IsWizard = tc.wizard
+			if !tc.wizard {
+				probe.Context.Programmer = 5 // #0, the task owner, is a wizard in this store
+			}
 			if tc.recording {
 				if _, ec := rt.Session().Coverage().Start(taskID); ec != types.E_NONE {
 					t.Fatalf("fixture coverage_start: %v", ec)

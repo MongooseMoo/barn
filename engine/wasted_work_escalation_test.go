@@ -84,7 +84,7 @@ func (f *wastedWorkFixture) runForked(t *testing.T, loops int) *Task {
 	owner := types.ObjID(8120)
 	ticks, seconds := foregroundTaskLimits(f.s.store)
 	parent := NewTaskFull(3120, owner, compileTestProgram(t, f.s.registry, "fork (0)\n"+wastedWorkBody(loops)+"endfork\nreturn 0;\n"), ticks, seconds)
-	parent.Context.IsWizard = true
+	makeTestWizard(parent.Context, f.store)
 	t.Cleanup(func() { removeTasksForOwner(f.s, owner) })
 	if err := f.s.runTask(parent); err != nil {
 		t.Fatalf("runTask(parent) failed: %v", err)
@@ -148,6 +148,27 @@ func TestForkedRunCheapLostAttemptRetriesOptimistically(t *testing.T) {
 	}
 }
 
+// A task the server started itself (#0:server_started resuming after a
+// suspend) is neither a fork nor a command. It escalates like a fork: nobody
+// waits for it, and optimistic reruns would repeat its whole slice up to
+// escalateAfterAttempts times.
+func TestServerTaskEscalatesAfterExpensiveLostAttempt(t *testing.T) {
+	f := newWastedWorkFixture(t, func(_ int, ctx *builtins.Execution) bool {
+		return !ctx.StoreTxn.IsCommitGateExempt()
+	})
+	queued := NewTaskFull(8122, 0, compileTestProgram(t, f.s.registry, "suspend(0);\n"+wastedWorkBody(2*escalateAfterWastedTicks)+"return before;\n"), wastedWorkTicksLimit, 120)
+	queued.This, queued.VerbName = 0, "server_started"
+	makeTestWizard(queued.Context, f.store)
+	runSQLiteTaskToCompletion(t, f.s, queued)
+	if len(f.used) != 2 || f.store.CommitRetries() != 1 || f.store.CommitEscalations() != 1 {
+		t.Fatalf("attempts=%d retries=%d escalations=%d, want 2, 1 and 1", len(f.used), f.store.CommitRetries(), f.store.CommitEscalations())
+	}
+	if queued.Result.Flow != types.FlowReturn || queued.Result.Val.Int() != 10 || readRootV(t, f.store) != 11 {
+		t.Fatalf("result=%+v v=%d, want return 10 and v=11", queued.Result, readRootV(t, f.store))
+	}
+	assertCommitGateReleased(t, f.store)
+}
+
 // A player command that loses after executing at least
 // escalateAfterWastedTicks retries optimistically: escalating heavy commands
 // serialized the server at 16 players.
@@ -157,8 +178,8 @@ func TestCommandExpensiveLostAttemptRetriesOptimistically(t *testing.T) {
 	})
 	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(2*escalateAfterWastedTicks)+"return before;\n"), wastedWorkTicksLimit, 120)
 	queued.FromCommand = true
-	queued.Context.IsWizard = true
 	queued.This, queued.VerbName = 7, "long_job"
+	makeTestWizard(queued.Context, f.store)
 	runSQLiteTaskToCompletion(t, f.s, queued)
 	if len(f.used) != 2 || f.used[0] < escalateAfterWastedTicks {
 		t.Fatalf("conflict() calls=%d ticks used=%v, want 2 calls with the first at >= %d ticks", len(f.used), f.used, escalateAfterWastedTicks)
@@ -182,7 +203,7 @@ func TestQueuedCommandEscalatesAfterMillionTickLoss(t *testing.T) {
 	prog := compileTestProgram(t, f.s.registry, wastedWorkBody(escalateAfterQueuedCommandTicks)+"return before;\n")
 	command := NewTaskFull(8123, 0, prog, wastedWorkTicksLimit, 120)
 	command.FromCommand = true
-	command.Context.IsWizard = true
+	makeTestWizard(command.Context, f.store)
 	runSQLiteTaskToCompletion(t, f.s, command)
 	if f.store.CommitEscalations() != 1 || len(f.used) != 2 || command.Result.Flow != types.FlowReturn || command.Result.Val.Int() != 10 || readRootV(t, f.store) != 11 {
 		t.Fatalf("attempts=%v escalations=%d result=%+v", f.used, f.store.CommitEscalations(), command.Result)
@@ -207,7 +228,7 @@ func TestCommandExpensiveLossFollowedByImmediateYield(t *testing.T) {
 		"suspend(0); conflict(); return #0.v;"
 	command := NewTaskFull(8124, 0, compileTestProgram(t, f.s.registry, src), wastedWorkTicksLimit, 120)
 	command.FromCommand = true
-	command.Context.IsWizard = true
+	makeTestWizard(command.Context, f.store)
 	command.TrackInputHandoff()
 	runSQLiteTaskToCompletion(t, f.s, command)
 	if len(protected) != 3 || protected[0] || !protected[1] || protected[2] || f.store.CommitRetries() != 1 {
@@ -240,7 +261,7 @@ func checkCommandRetryBudget(t *testing.T, workers int) {
 	})
 	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(500_000)+"return before;\n"), wastedWorkTicksLimit, 120)
 	queued.FromCommand = true
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, f.store)
 	runSQLiteTaskToCompletion(t, f.s, queued)
 	if f.store.CommitRetries() < 2 || f.store.CommitEscalations() != 1 || queued.Result.Flow != types.FlowReturn {
 		t.Fatalf("retries=%d escalations=%d result=%+v", f.store.CommitRetries(), f.store.CommitEscalations(), queued.Result)
@@ -258,8 +279,8 @@ func TestInputHookSustainedRetryWorkEscalates(t *testing.T) {
 		return true
 	})
 	hook := NewTaskFull(8122, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(500_000)+"return before;\n"), wastedWorkTicksLimit, 120)
-	hook.Context.IsWizard = true
 	hook.VerbName = "user_connected"
+	makeTestWizard(hook.Context, f.store)
 	hook.SetState(task.TaskQueued)
 	f.s.taskManager.registerForeground(hook)
 	scope, err := f.s.enterInput(0, false)
@@ -284,7 +305,7 @@ func TestCommandSlowLowTickRetriesEscalate(t *testing.T) {
 	// once to have the engine queue the child.
 	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, "fork (0) return; endfork\n"+wastedWorkBody(1)+"return before;\n"), wastedWorkTicksLimit, 120)
 	queued.FromCommand = true
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, f.store)
 	runSQLiteTaskToCompletion(t, f.s, queued)
 	if f.store.CommitRetries() != 1 || f.store.CommitEscalations() != 1 || readRootV(t, f.store) != 11 {
 		t.Fatalf("retries=%d escalations=%d v=%d", f.store.CommitRetries(), f.store.CommitEscalations(), readRootV(t, f.store))

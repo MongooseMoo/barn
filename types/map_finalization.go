@@ -5,24 +5,28 @@ import "slices"
 // VisitMapFinalizablePairs visits potentially finalizable sides in map order.
 // Plain sides may be replaced by None. Returning false stops the walk.
 func (v Value) VisitMapFinalizablePairs(visit func(key, value Value) bool) {
-	if !v.visitMapFinalizablePairs(visit) {
+	if !v.visitMapFinalizablePairs(nil, visit) {
 		v.VisitMapPairs(visit)
 	}
 }
 
 // Return false only if the caller must use its exceptional-key fallback.
 // Even a plain value at a NaN key can displace another entry in tree order.
-func (v Value) visitMapFinalizablePairs(visit func(key, value Value) bool) bool {
+func (v Value) visitMapFinalizablePairs(skip func(Value) bool, visit func(key, value Value) bool) bool {
+	if !v.MapStorageMatchesTree() {
+		return false
+	}
+	needed := func(pair mapEntry) bool {
+		return (pair.key != None && (skip == nil || !skip(pair.key))) ||
+			(pair.val != None && (skip == nil || !skip(pair.val)))
+	}
 	var first mapEntry
 	uniform := true
 	var small [mapFlatLimit]*mapEntry
 	count := 0
-	if !v.visitStoredMapPairs(func(entry *mapEntry) bool {
-		if !mapKeyHasTreeOrder(entry.key) {
-			return false
-		}
+	v.visitStoredMapPairs(func(entry *mapEntry) bool {
 		projected := finalizableSides(*entry)
-		if projected == (mapEntry{key: None, val: None}) {
+		if !needed(projected) {
 			return true
 		}
 		if count == 0 {
@@ -35,9 +39,7 @@ func (v Value) visitMapFinalizablePairs(visit func(key, value Value) bool) bool 
 		}
 		count++
 		return true
-	}) {
-		return false
-	}
+	})
 	if uniform {
 		for range count {
 			if !visit(first.key, first.val) {
@@ -54,7 +56,7 @@ func (v Value) visitMapFinalizablePairs(visit func(key, value Value) bool) bool 
 	} else {
 		refs = make([]*mapEntry, 0, count)
 		v.visitStoredMapPairs(func(entry *mapEntry) bool {
-			if entry.key.MayHoldFinalizable() || entry.val.MayHoldFinalizable() {
+			if needed(finalizableSides(*entry)) {
 				refs = append(refs, entry)
 			}
 			return true
@@ -67,20 +69,6 @@ func (v Value) visitMapFinalizablePairs(visit func(key, value Value) bool) bool 
 		}
 	}
 	return true
-}
-
-func mapKeyHasTreeOrder(key Value) bool {
-	if key.tag < 0 || !IsValidMapKey(key) {
-		return false
-	}
-	switch key.Type() {
-	case TYPE_FLOAT:
-		return !key.IsNaN()
-	case TYPE_ERR:
-		return key.n <= uint64(E_INTRPT)
-	default:
-		return true
-	}
 }
 
 func finalizableSides(entry mapEntry) mapEntry {

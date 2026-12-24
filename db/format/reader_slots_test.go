@@ -40,6 +40,32 @@ func requireSlots(t *testing.T, obj *store.ObjectBuilder, want map[string]int64)
 	}
 }
 
+func TestSurplusSlotOrder(t *testing.T) {
+	for _, count := range []int{10, 11, 12} {
+		defs := []string{"a", "b", "c", "d", "e", "f"}
+		obj := loadedObject(0, nil, defs, count)
+		db := &Database{Objects: map[types.ObjID]*store.ObjectBuilder{0: obj}}
+		db.resolvePropertyNames()
+		for i := len(defs); i < count; i++ {
+			obj.SetProperty(inheritedSlotPlaceholder(i), store.NewProperty(
+				types.NewInt(int64(i)), types.ObjID(100+i), store.PropertyPerms(i%8), i == 10, false))
+		}
+		first, second, err := checkpointTwice(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for round, saved := range []persistedState{first, second} {
+			for i := len(defs); i < count; i++ {
+				p, ok := saved.snapshot.Objects[0].Property(inheritedSlotPlaceholder(i))
+				if !ok || p.Owner != types.ObjID(100+i) || p.Perms != store.PropertyPerms(i%8) ||
+					p.Clear != (i == 10) || (!p.Clear && p.Value != types.NewInt(int64(i))) {
+					t.Fatalf("%d slots, save %d, slot %d: %+v (present %v)", count, round+1, i, p, ok)
+				}
+			}
+		}
+	}
+}
+
 func TestResolvePropertyNamesNamesSlotsFromTheAncestry(t *testing.T) {
 	database := &Database{Objects: map[types.ObjID]*store.ObjectBuilder{
 		1: loadedObject(1, nil, []string{"a", "b"}, 2),

@@ -43,7 +43,7 @@ func TestDirectKillStopsInlineCurlContinuation(t *testing.T) {
 			code := fmt.Sprintf(`set_thread_mode(0); #0.v = 5; try %s; finally observe_suffix(); #0.v = 99; endtry return 0;`, fmt.Sprintf(command, server.URL))
 			ticks, seconds := foregroundTaskLimits(store)
 			victim := NewTaskFull(8801, 0, compileTestProgram(t, rt.registry, code), ticks, seconds)
-			victim.Context.IsWizard = true
+			makeTestWizard(victim.Context, store)
 			rt.taskManager.RegisterTask(victim)
 			done := make(chan error, 1)
 			go func() { done <- rt.runTask(victim) }()
@@ -106,7 +106,7 @@ func TestMooKillInterruptsInlineCurl(t *testing.T) {
 			code := fmt.Sprintf(`set_thread_mode(0); #0.v = 5; try %s; finally #0.v = 99; endtry return 0;`, fmt.Sprintf(command, server.URL))
 			ticks, seconds := foregroundTaskLimits(store)
 			victim := NewTaskFull(8811, 0, compileTestProgram(t, rt.registry, code), ticks, seconds)
-			victim.Context.IsWizard = true
+			makeTestWizard(victim.Context, store)
 			rt.taskManager.RegisterTask(victim)
 			victimDone := make(chan error, 1)
 			go func() { victimDone <- rt.runTask(victim) }()

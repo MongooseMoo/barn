@@ -3,6 +3,7 @@ package builtins
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"math"
 	"net"
@@ -120,6 +121,20 @@ type queueStateConnection interface {
 
 type queueInputObserver interface {
 	QueueInputInfo(player types.ObjID, connectionID int64) (bytes, usage int64)
+}
+
+type offlineInputObserver interface {
+	OfflineInputInfo(player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool)
+	// OfflineInputPlayers lists the players OfflineInputInfo has a queue for.
+	OfflineInputPlayers() []types.ObjID
+}
+
+// offlineInput describes the input queue of a player without a connection.
+func offlineInput(ctx *Execution, player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool) {
+	if observer, observes := hostOf(ctx).InputForcer.(offlineInputObserver); observes {
+		return observer.OfflineInputInfo(player)
+	}
+	return 0, -1, 0, false
 }
 
 // InputForcer allows builtins to inject input lines into a player's stream.
@@ -335,7 +350,8 @@ func normalizeKeepAlive(previous, requested types.Value) (types.Value, bool) {
 	return keepAliveOption(requested.Truthy(), settings[0], settings[1], settings[2]), true
 }
 
-func keepAliveConfig(option types.Value) net.KeepAliveConfig {
+// KeepAliveConfig returns the socket setting for a value of the keep-alive option.
+func KeepAliveConfig(option types.Value) net.KeepAliveConfig {
 	enabled, _ := option.MapGet(types.NewStr("enabled"))
 	idle, _ := option.MapGet(types.NewStr("idle"))
 	interval, _ := option.MapGet(types.NewStr("interval"))
@@ -1468,7 +1484,7 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	message := args[1].Str()
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1664,7 +1680,7 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 		method = args[1].Int()
 		hasMethod = true
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1707,7 +1723,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1732,7 +1748,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 
 // switch_player(old_player, new_player [, silent]) -> none.
 func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1820,6 +1836,32 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewInt(seconds))
 }
 
+// OpenSSL uses the IANA names for TLS 1.3, and shorter names for older suites.
+var opensslSuite = strings.NewReplacer(
+	"TLS_RSA_WITH_", "", "TLS_", "", "_WITH_", "-", "AES_", "AES",
+	"_CBC_", "-", "CHACHA20_POLY1305_SHA256", "CHACHA20-POLY1305",
+	"3DES_EDE_CBC", "DES-CBC3", "RC4_128", "RC4", "_", "-",
+)
+
+func connectionTLSInfo(conn Connection) types.Value {
+	if socket, ok := conn.(interface{ NegotiatedTLS() (uint16, uint16) }); ok {
+		if version, cipher := socket.NegotiatedTLS(); version != 0 {
+			suite := tls.CipherSuiteName(cipher)
+			if version < tls.VersionTLS13 {
+				suite = opensslSuite.Replace(suite)
+			}
+			name := strings.Replace(tls.VersionName(version), "TLS ", "TLSv", 1)
+			name = strings.TrimSuffix(name, ".0")
+			return types.NewMap([][2]types.Value{
+				{types.NewStr("active"), types.NewInt(1)},
+				{types.NewStr("cyphersuite"), types.NewStr(suite)},
+				{types.NewStr("version"), types.NewStr(name)},
+			})
+		}
+	}
+	return types.NewMap([][2]types.Value{{types.NewStr("active"), types.NewInt(0)}})
+}
+
 // connection_info(player) -> map.
 func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	player, ok := parseConnectionTarget(args[0])
@@ -1834,7 +1876,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1874,6 +1916,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 		{types.NewStr("destination_port"), types.NewInt(destPort)},
 		{types.NewStr("protocol"), types.NewStr(protocol)},
 		{types.NewStr("outbound"), types.NewInt(outboundInt)},
+		{types.NewStr("TLS"), connectionTLSInfo(conn)},
 	})
 	return types.Ok(result)
 }
@@ -1887,7 +1930,7 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 
 	// Toast bf_name_lookup checks permission first, then treats
 	// `!h || h->disconnect_me` as E_INVARG.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -1937,7 +1980,7 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 		return types.Err(types.E_TYPE)
 	}
 	// Toast bf_set_connection_option checks permission before the connection.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveLiveConnection(ctx, player)
@@ -1982,9 +2025,9 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 				return abortedAttempt()
 			}
 			ctx.IrreversibleSideEffect = true
-			if err := tcp.SetKeepAliveConfig(keepAliveConfig(value)); err != nil {
+			if err := tcp.SetKeepAliveConfig(KeepAliveConfig(value)); err != nil {
 				// A kernel can fail after applying part of a multi-option update.
-				_ = tcp.SetKeepAliveConfig(keepAliveConfig(previous))
+				_ = tcp.SetKeepAliveConfig(KeepAliveConfig(previous))
 				return types.Err(types.E_INVARG)
 			}
 		}
@@ -2042,7 +2085,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -2099,7 +2142,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	// bf_read_http -> make_parsing_http_*_task).
 	if len(args) > 1 {
 		// With explicit connection: require wizard or owner of connection.
-		if !ctx.IsWizard {
+		if !ctx.IsWizard() {
 			owner, errCode := objectOwnerForRead(ctx, connection)
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				return types.Err(types.E_PERM)
@@ -2110,7 +2153,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		// connection's most recent input event.
 		rawConn := resolveConnection(ctx, connection)
 		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
-		if !ctx.IsWizard || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		if !ctx.IsWizard() || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
 	}
@@ -2149,7 +2192,7 @@ func networkDescriptors() []Descriptor {
 	return []Descriptor{
 		function("notify", Ambient, builtinNotify, 2, 4, 1, 2, -1, -1),
 		function("listeners", Ambient, builtinListeners, 0, 1, -1).withCapability(config.Network),
-		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1),
+		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1).repeatable(),
 		function("connection_name", Ambient, builtinConnectionName, 1, 2, 1, 0),
 		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", Ambient, builtinBootPlayer, 1, 1, 1),

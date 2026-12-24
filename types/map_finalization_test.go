@@ -7,6 +7,26 @@ import (
 	"testing"
 )
 
+func TestMapWaifSizeUsesStoredEntries(t *testing.T) {
+	w := NewWaif(1, 1)
+	m := NewEmptyMap()
+	want := ListVarOverhead
+	for i := range 40 {
+		key := NewInt(int64(i))
+		m = m.MapSet(key, w)
+		want += MapEntryOverhead + ValueBytes(key) + ValueBytes(w)
+		if got := ValueBytes(m); got != want || m.mapHasToastRoot() {
+			t.Fatalf("size %d, want %d, tree built %v", got, want, m.mapHasToastRoot())
+		}
+	}
+	// A NaN key may be omitted by the tree. Only the visible pair counts.
+	key := NewFloat(1)
+	m = NewMap([][2]Value{{key, w}, {NewFloat(math.NaN()), NewStr("hidden")}})
+	if got, want := ValueBytes(m), ListVarOverhead+MapEntryOverhead+ValueBytes(key)+ValueBytes(w); got != want {
+		t.Fatalf("exceptional map size %d, want %d", got, want)
+	}
+}
+
 func TestMapFinalizationMaintainsOrderAndMultiplicity(t *testing.T) {
 	first, second := NewWaif(1, 1), NewWaif(1, 1)
 	anon := NewAnon(7)

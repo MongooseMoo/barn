@@ -242,7 +242,6 @@ func TestSuspendedVMWriterReaderPreservesReadyContinuation(t *testing.T) {
 				SavedThisValue:  types.NewObj(9),
 				SavedVerb:       "outer",
 				SavedProgrammer: 4,
-				SavedIsWizard:   true,
 				MoveContinuation: &task.MoveContinuationSnapshot{
 					Stage:         2,
 					What:          types.NewObj(12),
@@ -298,7 +297,7 @@ func TestSuspendedVMWriterReaderPreservesReadyContinuation(t *testing.T) {
 	if frame.Stack[0].Str() != "operand" || len(frame.ExceptStack) != 1 {
 		t.Fatalf("stack/handlers = %#v / %#v", frame.Stack, frame.ExceptStack)
 	}
-	if frame.SavedVerb != "outer" || frame.SavedProgrammer != 4 || !frame.SavedIsWizard {
+	if frame.SavedVerb != "outer" || frame.SavedProgrammer != 4 {
 		t.Fatalf("saved context = %#v", frame)
 	}
 	if frame.MoveContinuation == nil || frame.MoveContinuation.Stage != 2 ||

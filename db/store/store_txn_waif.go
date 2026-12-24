@@ -23,6 +23,7 @@ type waifTxnImage struct {
 	quotaOverflow   []string
 	value           types.Value
 	base            *types.WaifImage
+	prepared        *types.WaifImage
 	staged          map[string]types.Value
 	names           map[string]string
 	checkedClass    *waifClassDefinitions
@@ -42,13 +43,12 @@ type waifReadMemo struct {
 	generation uint64
 }
 
-func (memo *waifReadMemo) readOverride() PropertyView {
-	return waifReadWithOverride(memo.image, memo.name, memo.view)
-}
-
-func waifReadWithOverride(image *waifTxnImage, name string, view PropertyView) PropertyView {
-	if value, held := image.property(name[1:]); held {
-		view.Value = value
+func (memo *waifReadMemo) property(readOverride bool) PropertyView {
+	view := memo.view
+	if readOverride {
+		if value, held := memo.image.property(memo.name[1:]); held {
+			view.Value = value
+		}
 	}
 	return view
 }
@@ -89,19 +89,19 @@ func (tx *StoreTxn) SyncWaifProperties(value types.Value) (types.ObjID, types.Er
 // class-property colon. The first error is for reconciliation, the second
 // for class lookup.
 func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOverride bool) (types.ObjID, PropertyView, types.ErrorCode, types.ErrorCode) {
-	readOverride = readOverride && len(name) != 0 && name[0] == ':'
-	cacheable := readOverride && tx != nil && !tx.live()
+	waifSlot := len(name) != 0 && name[0] == ':'
+	cacheable := waifSlot && tx != nil && !tx.live()
 	if cacheable && tx.propResolve != nil {
 		cache := tx.propResolve
 		memo := &cache.waifRead
 		if memo.image != nil && memo.name == name && memo.generation == cache.ownedGeneration {
 			if memo.image.value == value {
-				return memo.classID, memo.readOverride(), types.E_NONE, types.E_NONE
+				return memo.classID, memo.property(readOverride), types.E_NONE, types.E_NONE
 			}
 			if image := tx.cachedWaifImage(value); image != nil && !image.invalidClass &&
 				image.checkedClass == memo.image.checkedClass {
 				memo.image = image
-				return memo.classID, memo.readOverride(), types.E_NONE, types.E_NONE
+				return memo.classID, memo.property(readOverride), types.E_NONE, types.E_NONE
 			}
 		}
 	}
@@ -120,19 +120,18 @@ func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOv
 	if ec != types.E_NONE {
 		return classID, PropertyView{}, types.E_NONE, ec
 	}
-	view := prop.View(actualName)
-	if readOverride {
-		if cache := tx.propResolve; cacheable && cache != nil {
-			entry, recorded := cache.entries[propResolveKey{objID: classID, name: name}]
-			if recorded && entry.ownedGeneration == cache.ownedGeneration &&
-				(entry.ownedGeneration != 0 || len(tx.owned) == 0) {
-				cache.waifRead = waifReadMemo{image: image, classID: classID, name: name, view: view,
-					generation: entry.ownedGeneration}
-			}
+	// Cache only the class view. A read overlays the current instance value
+	// on a copy, while a write leaves the field untouched until assignment.
+	memo := waifReadMemo{image: image, classID: classID, name: name, view: prop.View(actualName)}
+	if cache := tx.propResolve; cacheable && cache != nil {
+		entry, recorded := cache.entries[propResolveKey{objID: classID, name: name}]
+		if recorded && entry.ownedGeneration == cache.ownedGeneration &&
+			(entry.ownedGeneration != 0 || len(tx.owned) == 0) {
+			memo.generation = entry.ownedGeneration
+			cache.waifRead = memo
 		}
-		view = waifReadWithOverride(image, name, view)
 	}
-	return classID, view, types.E_NONE, types.E_NONE
+	return classID, memo.property(waifSlot && readOverride), types.E_NONE, types.E_NONE
 }
 
 func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.ObjID, *Object, types.ErrorCode) {
@@ -182,13 +181,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 			if !wasStaged {
 				old = image.base.PropertyName(name)
 			}
-			if old == "" && current == "" {
-				// Directly supplied slots need not have a name in property order.
-				if _, exists := class.properties.lookup(":" + name); exists {
-					return
-				}
-			}
-			if current == "" || old != "" && unsafe.StringData(old) != unsafe.StringData(current) {
+			if !waifOverrideStands(class, name, old, current) {
 				if tx.diag != nil {
 					tx.diag.access(waifResource(value, ""), true)
 				}
@@ -197,7 +190,7 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 				delete(image.staged, name)
 				delete(image.names, name)
 				tx.invalidateWaifSizes()
-			} else if old == "" {
+			} else if old == "" && current != "" {
 				if tx.diag != nil {
 					tx.diag.access(waifResource(value, ""), true)
 				}
@@ -220,6 +213,22 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	return image, classID, class, types.E_NONE
 }
 
+// waifOverrideStands reports whether a WAIF of class keeps its override of
+// name. old is the definition the override was made under and current the one
+// the class has now; either is empty when there is none. A definition is the
+// same only while its name is the same string, not an equal one.
+func waifOverrideStands(class *Object, name, old, current string) bool {
+	if current != "" {
+		return old == "" || unsafe.StringData(old) == unsafe.StringData(current)
+	}
+	if old != "" {
+		return false
+	}
+	// Directly supplied slots need not have a name in property order.
+	_, exists := class.properties.lookup(":" + name)
+	return exists
+}
+
 func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	var classes *map[types.ObjID]*waifClassDefinitions
 	if tx.direct {
@@ -236,8 +245,22 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	if cached := (*classes)[class.id]; cached != nil {
 		return cached
 	}
-	resolved := &waifClassDefinitions{}
-	resolved.names = tx.waifDefinitionNames(class, &resolved.overflowSlots)
+	resolved := newWaifClassDefinitions(class.id, func(id types.ObjID) *Object {
+		obj := class
+		if id != class.id {
+			if tx.direct {
+				obj = tx.store.liveObjectLocked(id)
+			} else {
+				obj = tx.object(id)
+			}
+		}
+		if !validLiveObject(obj) {
+			return nil
+		}
+		tx.markObjectParentsRead(id, obj)
+		tx.markPropertyShapeScan(id, obj)
+		return obj
+	})
 	lazySet(classes, class.id, resolved)
 	return resolved
 }
@@ -248,16 +271,18 @@ func (tx *StoreTxn) invalidateWaifClasses() {
 	}
 	if tx.meta != nil {
 		clear(tx.meta.waifClasses)
+		tx.invalidateWaifSizes()
 	}
 }
 
-// waifDefinitionNames retains the original definition-name strings. Toast
+// newWaifClassDefinitions retains the original definition-name strings. Toast
 // reconciles slots by name identity, so a literal reused by the program can
 // retain an override while a freshly constructed equal name replaces it.
-func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[string]string {
-	var names map[string]string
+// object returns the valid object an id names, or nil.
+func newWaifClassDefinitions(class types.ObjID, object func(types.ObjID) *Object) *waifClassDefinitions {
+	definitions := &waifClassDefinitions{}
 	visited := make(map[types.ObjID]bool)
-	stack := []types.ObjID{class.id}
+	stack := []types.ObjID{class}
 	for len(stack) != 0 {
 		last := len(stack) - 1
 		id := stack[last]
@@ -266,30 +291,21 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[s
 			continue
 		}
 		visited[id] = true
-		obj := class
-		if id != class.id {
-			if tx.direct {
-				obj = tx.store.liveObjectLocked(id)
-			} else {
-				obj = tx.object(id)
-			}
-		}
-		if !validLiveObject(obj) {
+		obj := object(id)
+		if obj == nil {
 			continue
 		}
-		tx.markObjectParentsRead(id, obj)
-		tx.markPropertyShapeScan(id, obj)
 		for _, name := range obj.propOrder {
 			if strings.HasPrefix(name, ":") {
 				key := propertyNameKey(name[1:])
-				if names[key] == "" {
+				if definitions.names[key] == "" {
 					// Stock 64-bit Toast has three 32-bit slot bitmap words.
 					// Definitions beyond the bitmap always occupy a Var.
 					const bitmapSlots = 96
-					if overflow != nil && len(names) >= bitmapSlots {
-						*overflow = append(*overflow, key)
+					if len(definitions.names) >= bitmapSlots {
+						definitions.overflowSlots = append(definitions.overflowSlots, key)
 					}
-					lazySet(&names, key, name)
+					lazySet(&definitions.names, key, name)
 				}
 			}
 		}
@@ -298,7 +314,7 @@ func (tx *StoreTxn) waifDefinitionNames(class *Object, overflow *[]string) map[s
 			stack = append(stack, parent)
 		}
 	}
-	return names
+	return definitions
 }
 
 // cachedWaifImage is the image a non-direct tx already holds for value, or
@@ -414,10 +430,14 @@ type quotaCollectionEntry struct {
 	size      int
 	totalRefs int
 	cyclic    bool
-	// minShare is the tightest per-WAIF share already applied to every WAIF in
-	// waifs: -1 means none applied yet, -2 means all WAIFs already marked readAll.
+	// minShare covers the whole collection: -1 means no bound yet, -2 readAll.
 	minShare int
 	waifs    []*waifTxnImage
+	// Share the preceding reference blocks across immutable inserts. After
+	// removing a WAIF, only the inherited bound remains valid. Rebuild the
+	// exact membership if a later check needs a tighter bound.
+	previous *quotaCollectionEntry
+	partial  bool
 }
 
 func (tx *StoreTxn) invalidateWaifSizes() {
@@ -505,6 +525,83 @@ func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
 	return tx.checkQuotaValues(one[:], 0, limit)
 }
 
+// EditedValueBytesWithin checks a list insertion, list replacement or MapSet.
+// index is None for insertion and the original subscript for replacement.
+func (tx *StoreTxn) EditedValueBytesWithin(base, result, index, added types.Value, limit int) bool {
+	if limit <= 0 || tx == nil || tx.direct || tx.meta == nil || len(tx.meta.quotaSizes) == 0 || !result.MayHoldFinalizable() {
+		return tx.ValueBytesWithin(result, limit)
+	}
+	cache := tx.meta.quotaSizes
+	key, _ := types.CollectionKey(base)
+	parent := cache[key]
+	if parent == nil || parent.cyclic {
+		return tx.ValueBytesWithin(result, limit)
+	}
+
+	entry := &quotaCollectionEntry{
+		size: parent.size, totalRefs: parent.totalRefs, minShare: -1,
+		previous: parent, partial: parent.partial,
+	}
+	if base.Type() == types.TYPE_MAP {
+		if !result.MapStorageMatchesTree() || !base.MapStorageMatchesTree() {
+			return tx.ValueBytesWithin(result, limit)
+		}
+		if result.Len() > base.Len() {
+			entry.size += types.MapEntryOverhead
+			tx.adjustQuotaEntry(entry, index, 1)
+		} else {
+			// Equal map keys have the same size and WAIF identity.
+			removed, _ := base.MapGet(index)
+			tx.adjustQuotaEntry(entry, removed, -1)
+		}
+	} else if index != types.None {
+		tx.adjustQuotaEntry(entry, base.Get(int(index.Int())), -1)
+	}
+	tx.adjustQuotaEntry(entry, added, 1)
+	// Synchronizing a changed WAIF can itself invalidate the parent.
+	if entry.cyclic || cache[key] != parent {
+		return tx.ValueBytesWithin(result, limit)
+	}
+	if entry.partial {
+		entry.previous = nil
+	}
+	if entry.size <= limit && entry.totalRefs > 0 {
+		share := (limit - entry.size) / entry.totalRefs
+		if parent.covers(share) {
+			// The existing ceilings still cover every retained occurrence.
+			// Only new references need a ceiling. Keep the looser of the
+			// two bounds for the next edit, including edits of this branch.
+			applied := quotaShare(share)
+			for _, image := range entry.waifs {
+				applyQuotaCeiling(image, applied)
+			}
+			entry.minShare = max(parent.minShare, applied)
+		}
+	}
+	resultKey, _ := types.CollectionKey(result)
+	cache[resultKey] = entry
+	if entry.minShare >= 0 {
+		return true
+	}
+	return tx.ValueBytesWithin(result, limit)
+}
+
+func (tx *StoreTxn) adjustQuotaEntry(entry *quotaCollectionEntry, value types.Value, sign int) {
+	if !value.MayHoldFinalizable() {
+		entry.size += sign * types.ValueBytes(value)
+		return
+	}
+	part := tx.measureQuotaValue(value)
+	entry.size += sign * part.size
+	entry.totalRefs += sign * part.totalRefs
+	entry.cyclic = entry.cyclic || part.cyclic
+	if sign > 0 {
+		entry.waifs = append(entry.waifs, part.waifs...)
+	} else if part.totalRefs != 0 {
+		entry.partial = true
+	}
+}
+
 // ListBytesWithin reports whether an unspliced argument list's byte size is at
 // most limit, recording quota-ceiling predicates on any WAIFs within it.
 func (tx *StoreTxn) ListBytesWithin(args []types.Value, limit int) bool {
@@ -532,7 +629,11 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 	totalRefs := 0
 	cyclic := false
 
-	var hitBuf [4]*quotaCollectionEntry
+	type quotaHit struct {
+		entry *quotaCollectionEntry
+		value types.Value
+	}
+	var hitBuf [4]quotaHit
 	hitEntries := hitBuf[:0]
 	var directBuf [4]*waifTxnImage
 	directWaifs := directBuf[:0]
@@ -587,21 +688,15 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 		totalSize += entry.size
 		totalRefs += entry.totalRefs
 		cyclic = cyclic || entry.cyclic
-		hitEntries = append(hitEntries, entry)
+		hitEntries = append(hitEntries, quotaHit{entry, v})
 	}
 
 	if totalSize > limit || cyclic {
 		for _, image := range directWaifs {
 			image.readAll = true
 		}
-		for _, entry := range hitEntries {
-			if entry.minShare == -2 {
-				continue
-			}
-			for _, image := range entry.waifs {
-				image.readAll = true
-			}
-			entry.minShare = -2
+		for _, hit := range hitEntries {
+			tx.applyQuotaEntry(hit.entry, hit.value, -2, -2)
 		}
 		return totalSize <= limit
 	}
@@ -609,25 +704,48 @@ func (tx *StoreTxn) checkQuotaValues(values []types.Value, baseOverhead int, lim
 		return true
 	}
 	share := (limit - totalSize) / totalRefs
-	appliedShare := share
-	if share >= 256 {
-		// Reserve 25% of headroom so minor argument-size variations in a loop
-		// stay above minShare without re-walking entry.waifs on every call.
-		appliedShare = share - share/4
-	}
-	for _, entry := range hitEntries {
-		if entry.minShare == -2 || (entry.minShare >= 0 && share >= entry.minShare) {
-			continue
-		}
-		for _, image := range entry.waifs {
-			applyQuotaCeiling(image, appliedShare)
-		}
-		entry.minShare = appliedShare
+	for _, hit := range hitEntries {
+		tx.applyQuotaEntry(hit.entry, hit.value, share, quotaShare(share))
 	}
 	for _, image := range directWaifs {
 		applyQuotaCeiling(image, share)
 	}
 	return true
+}
+
+func quotaShare(share int) int {
+	if share >= 256 {
+		// Reserve 25% of headroom so minor size variations in a loop
+		// stay above minShare without re-walking every WAIF.
+		return share - share/4
+	}
+	return share
+}
+
+func (entry *quotaCollectionEntry) covers(share int) bool {
+	return entry.minShare == -2 || (entry.minShare >= 0 && share >= entry.minShare)
+}
+
+func (tx *StoreTxn) applyQuotaEntry(entry *quotaCollectionEntry, value types.Value, share, applied int) {
+	if entry.covers(share) {
+		return
+	}
+	if entry.partial {
+		*entry = *tx.measureQuotaValue(value)
+	}
+	for block := entry; block != nil; block = block.previous {
+		if block.covers(applied) {
+			break
+		}
+		for _, image := range block.waifs {
+			if applied == -2 {
+				image.readAll = true
+			} else {
+				applyQuotaCeiling(image, applied)
+			}
+		}
+		block.minShare = applied
+	}
 }
 
 func (tx *StoreTxn) measureQuotaValue(v types.Value) *quotaCollectionEntry {
@@ -688,19 +806,26 @@ func applyQuotaCeiling(image *waifTxnImage, share int) {
 }
 
 func (tx *StoreTxn) SetWaifProperty(value types.Value, name string, next types.Value) types.ErrorCode {
-	_, ec := tx.setWaifProperty(value, name, next, false)
+	_, _, ec := tx.SwapWaifProperty(value, name, next)
 	return ec
+}
+
+// SwapWaifProperty sets the override and returns its previous value and
+// presence. A class default is never an override owned by the instance.
+func (tx *StoreTxn) SwapWaifProperty(value types.Value, name string, next types.Value) (types.Value, bool, types.ErrorCode) {
+	return tx.setWaifProperty(value, name, next, false)
 }
 
 // ReplaceWaifProperty writes name only when the WAIF already holds a value
 // for it, and reports whether it did.
 func (tx *StoreTxn) ReplaceWaifProperty(value types.Value, name string, next types.Value) (bool, types.ErrorCode) {
-	return tx.setWaifProperty(value, name, next, true)
+	_, held, ec := tx.setWaifProperty(value, name, next, true)
+	return held, ec
 }
 
-func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.Value, onlyHeld bool) (bool, types.ErrorCode) {
+func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.Value, onlyHeld bool) (types.Value, bool, types.ErrorCode) {
 	if tx == nil || tx.store == nil {
-		return false, types.E_INVARG
+		return types.Value{}, false, types.E_INVARG
 	}
 	// Any task that holds the WAIF can read its properties, so the value
 	// escapes as soon as it is written, whether or not this write commits.
@@ -715,38 +840,26 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		image, ec = tx.waifImage(value)
 	}
 	if ec != types.E_NONE {
-		return false, ec
+		return types.Value{}, false, ec
 	}
-	if current, held := image.property(name); held && current.Identical(next) {
-		// Same-value elision, as stagePropertySlot does for a property: the
-		// field already holds next, so nothing is published and the
-		// transaction depends on the value it saw instead.
-		if tx.diag != nil {
-			tx.diag.access(waifResource(value, name), false)
-		}
-		return true, types.E_NONE
-	}
-	created := image.staged == nil
+	current, held := image.currentProperty(name)
 	if tx.diag != nil {
-		r := waifResource(value, name)
-		tx.diag.access(r, false)
-		tx.diag.access(r, true)
+		tx.diag.access(waifResource(value, name), false)
 	}
-	image.observe(name)
+	if (!held && onlyHeld) || (held && current.Identical(next)) {
+		// An elided write still depends on the value or absence it saw.
+		image.observe(name)
+		return current, held, types.E_NONE
+	}
+	if tx.diag != nil {
+		tx.diag.access(waifResource(value, name), true)
+	}
+	// Replacing the full field supersedes any projected update.
+	delete(image.projection, name)
 	image.stage()
-	// A write that adds a name grows the map; onlyHeld takes it back.
-	held := len(image.staged)
 	image.staged[name] = next
-	if onlyHeld && len(image.staged) != held {
-		delete(image.staged, name)
-		if created {
-			image.staged = nil
-			image.names = nil
-		}
-		return false, types.E_NONE
-	}
 	if !image.whole {
-		image.fields[name] = true
+		lazySet(&image.fields, name, true)
 	}
 	tx.invalidateWaifSizes()
 	if image.names[name] == "" {
@@ -771,7 +884,7 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	if tx.direct {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
-	return true, types.E_NONE
+	return current, held, types.E_NONE
 }
 
 // waifMove is what a rename or delete of a class property does to WAIF
@@ -929,6 +1042,10 @@ func (tx *StoreTxn) validateWaifsLocked(first *types.ErrorCode) {
 			}
 		}
 		c := ReadConflict{Kind: ConflictWaif, ObjID: types.ObjNothing, Name: identity.String(), Read: image.base.Timestamp(), Missing: !ok}
+		if field != "" {
+			name := types.NewStr(field)
+			c.retryPart = &name
+		}
 		if ok {
 			c.Live = live.Timestamp()
 		}
@@ -1019,15 +1136,23 @@ func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.pruneWaifHistoryLocked(floor)
 }
 
+func (image *waifTxnImage) writtenFields() map[string]bool {
+	if image.whole {
+		return nil
+	}
+	return image.fields
+}
+
 func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 	// The identity claim (or exclusive publisher) serializes this image,
 	// and the payload lock protects its history against concurrent pruning.
 	// Do not hold the shared heap lock while cloning and merging fields.
-	writes := image.fields
-	if image.whole {
-		writes = nil
+	if image.prepared != nil {
+		image.value.FinishWaifPublication()
+		image.prepared = nil
+	} else {
+		image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), image.writtenFields())
 	}
-	image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), writes)
 	// A boundary can carry reads of other projected fields past this commit.
 	for name := range image.projection {
 		image.observe(name)

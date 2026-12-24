@@ -49,7 +49,7 @@ const maxConflictRetryAttempts = 64
 // reserve those keys first. Non-restorable slices always take the gate.
 const escalateAfterAttempts = 63
 
-// escalateAfterWastedTicks escalates a slice on
+// escalateAfterWastedTicks escalates a slice that no player is waiting for on
 // its next attempt once a single lost attempt executed at least this many
 // ticks (the same per-attempt count the conflict census sums as wasted ticks).
 // The retry gets priority over writers of the lost properties, while
@@ -347,12 +347,20 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	// A fork takes its limits when it first runs, not when it was created:
 	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
 	// Taken before the retry state so a re-run attempt keeps them.
-	if entryVM != nil && t.IsForked && !entryVM.IsYielded() {
+	if t.IsForked && t.ForkInfo != nil && (entryVM == nil || !entryVM.IsYielded()) {
 		ticks, seconds := backgroundTaskLimits(s.store)
 		t.ResetExecutionBudget(ticks, seconds, time.Now())
-		entryVM.TickLimit = ticks
+		if entryVM != nil {
+			entryVM.TickLimit = ticks
+		}
 	}
 	slice.retryState = s.captureTaskRetryState(t)
+	// The first attempt uses the same constructor as a lost commit. Until
+	// this lease the queued child needs only its captured environment.
+	if entryVM == nil && slice.retryState.rebuildVM != nil {
+		entryVM = slice.retryState.rebuildVM()
+		t.SetVM(entryVM)
+	}
 	defer func() {
 		if machine := t.VM(); machine != nil {
 			machine.ReleaseRetryCheckpoint()
@@ -401,7 +409,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		if attempt > 0 {
 			bcVM.TickLimit = t.TicksLimit
 			// Failed attempts are unpublished. Replay the same logical instruction
-			// budget, while the seconds deadline remains anchored to this slice.
+			// budget; runSliceAttempt replays the CPU budget the same way.
 			bcVM.Ticks = sliceEntryTicks
 		}
 		gate.attach(bcVM)
@@ -415,7 +423,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 			// Resume after suspend
 			result = bcVM.Resume()
 		} else {
-			// First run for forked child task (VM was pre-configured by CreateForkedTask)
+			// First run for a forked child.
 			result = bcVM.ExecuteLoop()
 		}
 	} else {
@@ -438,7 +446,6 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		if t.VerbName != "" {
 			ctx.Player = t.Owner
 			ctx.Programmer = t.Programmer
-			ctx.IsWizard = s.isWizard(t.Programmer)
 			ctx.ThisObj = t.This
 			ctx.Verb = t.VerbName
 
@@ -698,7 +705,7 @@ func taskIsConflictRetryable(t *Task) bool {
 	if saved := t.VM(); saved != nil {
 		return saved.IsYielded() || t.IsForked && t.ForkInfo != nil
 	}
-	return !t.IsForked && t.ForkInfo == nil && t.Program != nil
+	return t.hasForkBody() || !t.IsForked && t.ForkInfo == nil && t.Program != nil
 }
 
 func holdsCommand(t *Task) bool {
@@ -722,7 +729,7 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 		return nil
 	}
 	saved := t.VM()
-	if saved == nil || saved.IsYielded() {
+	if saved != nil && saved.IsYielded() {
 		return nil
 	}
 	forkProg := vm.ForkBodyProgram(t.ForkInfo)
@@ -740,6 +747,8 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 
 func captureRetryContext(t *Task) taskRetryState {
 	saved := t.RetryStateSnapshot()
+	// Until this slice commits, other tasks see the stack as it stands here.
+	t.PublishSliceStack(saved.CallStack)
 	state := taskRetryState{
 		canRetry: true,
 		saved:    saved,
@@ -904,7 +913,6 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.StartTime = time.Now()
 	t.Programmer = match.Verb.Owner
 	t.Context.Programmer = match.Verb.Owner
-	t.Context.IsWizard = s.isWizard(match.Verb.Owner)
 
 	t.VerbName = cmd.Verb
 	t.launchVerb = launchMetadataFor(match.Verb)
@@ -920,6 +928,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.Iobj = cmd.Iobj
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
+	t.SetOrder(task.ConnectionOrder(player))
 	var handoff <-chan struct{}
 	if worker != nil && s.options.AdmissionCommandYieldMS > 0 {
 		handoff = t.TrackInputHandoff()
@@ -930,7 +939,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 			ID: taskID, Ticks: ticks, Player: player, Programmer: t.Programmer, This: t.This,
 			VerbLoc: t.VerbLoc, Caller: t.Caller, Dobj: t.Dobj, Iobj: t.Iobj, Verb: t.VerbName,
 			Argstr: t.Argstr, Dobjstr: t.Dobjstr, Prepstr: t.Prepstr, Iobjstr: t.Iobjstr, Args: t.Args,
-			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard, Debug: t.launchVerb.debug,
+			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard(), Debug: t.launchVerb.debug,
 		}
 	}
 

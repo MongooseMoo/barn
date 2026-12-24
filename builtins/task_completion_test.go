@@ -15,6 +15,24 @@ type queuedTasksHost struct {
 
 func (m queuedTasksHost) GetQueuedTasks(*types.ObjID) []*task.State { return m.tasks }
 
+func TestQueueInfoOwners(t *testing.T) {
+	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})
+	ctx.Player = 9
+	fork := task.NewState(10, 2, 1000, 1)
+	fork.Status, fork.Kind = task.TaskQueued, task.TaskForked
+	wait := task.NewState(11, 2, 1000, 1)
+	wait.Status = task.TaskSuspended
+	configureTestHost(ctx.Session, func(host *Host) {
+		host.TaskManager = queuedTasksHost{tasks: []*task.State{
+			fork, wait, task.NewState(12, 7, 1000, 1), suspendedHTTPWaiter(33).task,
+		}}
+	})
+	got := builtinQueueInfo(ctx, nil)
+	if !got.IsNormal() || !got.Val.Equal(types.NewObjectList([]types.ObjID{7, 2})) {
+		t.Fatalf("queue owners = %v, want connected #7 and offline #2 once each", got)
+	}
+}
+
 func TestQueueInfoExcludesStagedKill(t *testing.T) {
 	const owner types.ObjID = 7
 	ctx := newTestExecution()
@@ -41,7 +59,7 @@ func TestQueueInfoExcludesStagedKill(t *testing.T) {
 
 func TestQueueInfoReportsLastInputTaskID(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7, lastInputTaskID: 913}})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Player = 2
 	wireTestTaskHost(ctx)
 	result := admitTestBuiltin("queue_info", ctx, []types.Value{types.NewObj(2)})
@@ -76,7 +94,7 @@ func TestQueueInfoPublicCountAndHTTPReaderVisibility(t *testing.T) {
 	if got := get(); got.Type() != types.TYPE_INT || got.Int() != 1 {
 		t.Fatalf("ordinary programmer received %v, want public count 1", got)
 	}
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	assertReading := func(reading bool, id int64) {
 		t.Helper()
 		info := get()

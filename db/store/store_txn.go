@@ -199,6 +199,7 @@ type StoreTxn struct {
 	// Immutable scalar reads kept hot across repeated calls. See Valid and
 	// ObjectFlags. Rebinding the view or dropping marks invalidates both.
 	lastValid, lastFlags *Object
+	lastAncestors        *ancestorListMemo
 	walk                 *txnWalkScratch
 	staged               *txnStagedWrites
 	meta                 *txnMeta
@@ -452,7 +453,7 @@ func (s *Store) writeNow(op func(w *StoreTxn) types.ErrorCode) types.ErrorCode {
 		// The writer staged each definition on its definer only; the store walks
 		// the definer's children as they are now, under this lock.
 		writes := w.writesByObject()
-		w.publishStagedLocked(&writes, s.clock.Load()+1, true)
+		w.publishStagedLocked(&writes, s.clock.Load()+1, true, nil)
 	}
 	if wide {
 		s.writer = StoreTxn{}
@@ -635,7 +636,7 @@ func (tx *StoreTxn) SetCommitWaitObserver(waited func(wait time.Duration, blocke
 type CommitControl struct {
 	Context    context.Context
 	Retry      *RetryGuard
-	predicted  map[propertyWriteKey]struct{}
+	predicted  []retryKey
 	Foreground bool
 	Waited     func(wait time.Duration, blocked bool)
 	Label      ConflictLabel

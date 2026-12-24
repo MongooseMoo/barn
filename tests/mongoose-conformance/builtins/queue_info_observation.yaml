@@ -110,3 +110,49 @@ tests:
           try recycle(#0.qi_fixture[1]); except (ANY) endtry
           try delete_property(#0, "qi_fixture"); except (ANY) endtry
         as: wizard
+  - name: queue_info_lists_queues_not_the_calling_player
+    steps:
+      - run: |
+          w = create($nothing);
+          add_property(#0, "qi_worker", w, {player, "rw"});
+          add_property(w, "log", {}, {player, "rw"});
+          add_verb(w, {player, "rxd", "look_around"}, {"none", "none", "none"});
+          set_verb_code(w, "look_around", {
+            "suspend(0.1);",
+            "seen = {player == this, queue_info(player), player in queue_info()};",
+            "set_task_perms(this);",
+            "fork later (3600)",
+            "endfork",
+            "set_task_perms(this.owner);",
+            "q = queue_info(player);",
+            "seen = {@seen, q[\"num_bg_tasks\"], q[\"last_input_task_id\"], (player in queue_info()) > 0};",
+            "kill_task(later);",
+            "suspend(0.1);",
+            "this.log = {@seen, queue_info(player), player in queue_info()};"});
+          w.w = 1;
+          w.wizard = 1;
+          force_input(w, "look_around");
+          for i in [1..100]
+            suspend(0.05);
+            if (w.log) break; endif
+          endfor
+          return w.log;
+        as: wizard
+        expect: {value: [1, 0, 0, 1, 0, 1, 0, 0]}
+    cleanup:
+      - run: |
+          try recycle(#0.qi_worker); except (ANY) endtry
+          try delete_property(#0, "qi_worker"); except (ANY) endtry
+        as: wizard
+  - name: queue_info_lists_a_connection_before_login
+    steps:
+      - run: |
+          return {sort(queue_info())[1] < #0, player in queue_info() > 0, length(queue_info()) == length(connected_players(1))};
+        as: wizard
+        expect: {value: [0, 1, 1]}
+      - new_connection: {capture: guest}
+      - run: |
+          return {sort(queue_info())[1] < #0, player in queue_info() > 0, length(queue_info()) == length(connected_players(1))};
+        as: wizard
+        expect: {value: [1, 1, 1]}
+        poll_ms: 3000

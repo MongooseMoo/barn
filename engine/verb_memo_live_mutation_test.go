@@ -39,7 +39,7 @@ func TestVerbCallThenCoarseBuiltinCommits(t *testing.T) {
 		program := compileTestProgram(t, s.registry, code)
 		taskID := s.CreateBackgroundTask(0, program, 0)
 		running := s.GetTask(taskID)
-		running.Context.IsWizard = true
+		makeTestWizard(running.Context, store)
 		for pass := 0; pass < 8 && running.GetState() != task.TaskCompleted && running.GetState() != task.TaskKilled; pass++ {
 			if processed := s.ProcessReadyTasks(); processed == 0 {
 				t.Fatalf("%s: task made no progress in state %v", name, running.GetState())

@@ -1,0 +1,44 @@
+name: waif_replaced_property_checkpoint
+description: A checkpoint leaves out a WAIF value whose class property was replaced by a new one of the same name.
+requires:
+  builtins: [add_property, create, delete_property, dump_database, new_waif, recycle]
+  config: [managed_server]
+  features: [waifs]
+tests:
+  - name: replaced_waif_property_reads_default_after_restart
+    permission: wizard
+    steps:
+      - run: |
+          c = create($nothing);
+          add_property(c, ":score", 1, {player, "rw"});
+          add_property(c, ":kept", 2, {player, "rw"});
+          add_verb(c, {player, "xd", "new"}, {"this", "none", "this"});
+          set_verb_code(c, "new", {"return new_waif();"});
+          unread = c:new();
+          read = c:new();
+          unread.score = 42;
+          unread.kept = 43;
+          read.score = 44;
+          read.kept = 45;
+          add_property(#0, "waif_replaced_holder", {c, unread, read}, {player, "rw"});
+          delete_property(c, ":score");
+          add_property(c, tostr(":", "score"), 7, {player, "rw"});
+          return read.score;
+        expect:
+          value: 7
+      - run: "return dump_database();"
+        expect:
+          value: 0
+      - restart_server:
+          checkpoint_timeout_ms: 10000
+      - run: |
+          {c, unread, read} = #0.waif_replaced_holder;
+          return {unread.score, unread.kept, read.score, read.kept};
+        expect:
+          value: [7, 43, 7, 45]
+    cleanup:
+      - run: |
+          c = #0.waif_replaced_holder[1];
+          delete_property(#0, "waif_replaced_holder");
+          recycle(c);
+          return 0;

@@ -27,6 +27,17 @@ func Fault(name string) bool {
 	return fault == name && ((name != "commit-exclusion" && name != "waif-exclusion") || commitExclusionPair.Load())
 }
 
+// StaleCut supplies the old cut for one member of a held reader's snapshot.
+var staleCut atomic.Uint64
+
+func SetStaleCut(ts uint64) { staleCut.Store(ts) }
+func StaleCut() uint64 {
+	if Fault("torn-image") || Fault("fractured-dependency") {
+		return staleCut.Load()
+	}
+	return 0
+}
+
 var commitExclusionPair atomic.Bool
 
 // SetCommitExclusionPair limits the selected exclusion fault to a

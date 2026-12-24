@@ -130,13 +130,43 @@ const secondsBudgetSkip = "a task hit the seconds budget, which depends on execu
 
 func checkpointResumeDifference(t *testing.T, source string, checkpoint checkpointFunc, ticks int64, wizard bool) (difference, skip string) {
 	t.Helper()
+	return compareCheckpointHistories(t, source, ticks, wizard, checkpoint)
+}
+
+func compareCheckpointHistories(t *testing.T, source string, ticks int64, wizard bool, checkpoints ...checkpointFunc) (difference, skip string) {
+	t.Helper()
 	registry := newCheckpointResumeRegistry(t)
 	program, diagnostics := registry.Compiler().CompileMOO(strings.Split(source, "\n"))
 	if len(diagnostics) != 0 {
 		t.Fatalf("program does not compile: %v\nsource:\n%s", diagnostics, source)
 	}
+	// Capture the restarted worlds before observing the uninterrupted one.
+	// A read after a class edit can reconcile a WAIF's stale overrides.
+	type history struct {
+		results  []types.Result
+		state    types.Value
+		suspends int
+	}
+	restarts := make([]history, len(checkpoints))
+	for i, checkpoint := range checkpoints {
+		h := &restarts[i]
+		h.results, h.state, h.suspends = runCheckpointResumeCase(t, registry, program, checkpoint, ticks, wizard)
+	}
 	plain, plainState, _ := runCheckpointResumeCase(t, registry, program, nil, ticks, wizard)
-	resumed, resumedState, suspends := runCheckpointResumeCase(t, registry, program, checkpoint, ticks, wizard)
+	for i, h := range restarts {
+		diff, skip := compareHistory(t, source, wizard, plain, h.results, plainState, h.state, h.suspends)
+		if diff != "" || skip != "" {
+			if len(restarts) > 1 && diff != "" {
+				diff = fmt.Sprintf("after %d saves: %s", i+1, diff)
+			}
+			return diff, skip
+		}
+	}
+	return "", ""
+}
+
+func compareHistory(t *testing.T, source string, wizard bool, plain, resumed []types.Result, plainState, resumedState types.Value, suspends int) (difference, skip string) {
+	t.Helper()
 	lanes := [][]types.Result{plain, resumed}
 	// A seconds abort can leave partial state that changes the outcome of later
 	// tasks. Skip the comparison if any task consumed its budget in either run.
@@ -563,7 +593,6 @@ func reloadCheckpoint(t *testing.T, machine *VM, store *dbstore.Store, forks []s
 	context.Programmer = machine.Context.Programmer
 	context.ThisObj = machine.Context.ThisObj
 	context.Verb = machine.Context.Verb
-	context.IsWizard = machine.Context.IsWizard
 	saved := reloaded.SuspendedTasks[0].Snapshot.VM
 	restored, err := RestoreVMSnapshot(saved, reloadedStore, machine.Builtins, context)
 	if err != nil {

@@ -227,6 +227,7 @@ func (tx *StoreTxn) SetObjectOwner(objID types.ObjID, owner types.ObjID) types.E
 		return types.E_INVIND
 	}
 	tx.markObjectScalarRead(objID, obj)
+	tx.store.owners.note(owner)
 	obj.owner = owner
 	st := tx.ensureStage()
 	write := st.scalarWrites[objID]
@@ -271,7 +272,8 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 // footprint), saves a detached base in createdObjects for publication, caches a
 // separate read-your-writes image, and stages a commutative children-add on each
 // parent. Commit applies this object's staged writes to the detached base.
-// A numbered create abandoned on retry wastes its id. Anonymous creation
+// A numbered create abandoned on retry gives its id back (ReturnCreatedIDs).
+// Anonymous creation
 // publishes immediately in the separate anonymous directory.
 func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anonymous ...bool) (types.ObjID, types.ErrorCode) {
 	if len(anonymous) > 0 && anonymous[0] {
@@ -304,7 +306,9 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 }
 
 func (tx *StoreTxn) stageNumberedObject(newID types.ObjID, parents []types.ObjID, owner types.ObjID) (types.ObjID, types.ErrorCode) {
+	tx.lastAncestors = nil
 	tx.clearLastPropWrite()
+	tx.store.owners.note(owner)
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.properties = tx.copyInheritedProperties(parents, owner)
@@ -418,7 +422,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	lazySet(&st.recycleWrites, id, true)
 	tx.invalidateWaifClasses()
 	m := tx.mutableObject(id)
-	m.contents = orderedEdges{}
+	m.contents = objectContents{}
 	m.location = types.ObjNothing
 	m.properties = newPropTable()
 	m.recycled = true

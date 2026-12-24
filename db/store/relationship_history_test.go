@@ -7,6 +7,56 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestAncestorsListReuse(t *testing.T) {
+	s, ids := immutFixture(t, 4)
+	child, parent, first, second := ids[0], ids[1], ids[2], ids[3]
+	mustOK(t, s.ChangeParents(child, []types.ObjID{parent}))
+	mustOK(t, s.ChangeParents(parent, []types.ObjID{first}))
+	snapshot := s.BeginSnapshot(0)
+	defer snapshot.Release()
+	direct := s.DirectTxn()
+	check := func(tx *StoreTxn, self bool, want ...types.ObjID) {
+		t.Helper()
+		a, ec := tx.AncestorsList(child, self, types.NewObj(child))
+		mustOK(t, ec)
+		b, ec := tx.AncestorsList(child, self, types.NewObj(child))
+		mustOK(t, ec)
+		if !a.Identical(types.NewObjectList(want)) || !a.SharesStorage(b) {
+			t.Fatalf("ancestors %v, want shared %v", a, want)
+		}
+	}
+	for _, tx := range []*StoreTxn{direct, snapshot} {
+		check(tx, true, child, parent, first)
+		check(tx, false, parent, first)
+	}
+	mustOK(t, s.ChangeParents(parent, []types.ObjID{second}))
+	check(direct, false, parent, second)
+	check(snapshot, false, parent, first)
+	if _, ok := snapshot.parentsReads.get(parent); !ok {
+		t.Fatal("lost parent dependency on cache hit")
+	}
+	mustOK(t, snapshot.AdoptLiveRelationships(parent))
+	check(snapshot, false, parent, second)
+	mustOK(t, snapshot.SetObjectFlag(parent, FlagInvalid, true))
+	check(snapshot, false, parent)
+}
+
+func BenchmarkAncestorsListReuse(b *testing.B) {
+	s, ids := immutFixture(b, 21)
+	for i, id := range ids[1:] {
+		if ec := s.ChangeParents(id, ids[i:i+1]); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	tx := s.DirectTxn()
+	for b.Loop() {
+		v, ec := tx.AncestorsList(ids[20], false, types.NewObj(ids[20]))
+		if ec != types.E_NONE || v.Len() != 20 {
+			b.Fatal(ec, v)
+		}
+	}
+}
+
 func TestChangeParentsRetainsOnlyPreOperationImage(t *testing.T) {
 	s, ids := immutFixture(t, 4)
 	child, shared, oldParent, newParent := ids[0], ids[1], ids[2], ids[3]

@@ -127,6 +127,21 @@ An unknown or repeated key stops startup.
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.
 
+Before tagging, run **Test release archives** in Actions on the candidate
+branch. It uses `make dist` without creating a tag or draft. Each native
+job checks its archive and uploads a `smoke-<platform>` log. A queued or
+unavailable runner leaves that target unverified. Check for all five passes.
+The same workflow runs on pull requests that change the packaging script,
+smoke test or workflow. To repeat a native job with its downloaded archives,
+check out the exact build revision and specify the sample database.
+
+```sh
+python3 scripts/smoke_release.py --dist dist --target linux-amd64 \
+    --db Test.db --version v0.0.0-preflight --revision "$(git rev-parse HEAD)"
+```
+
+The smoke test copies the supplied database to its own temporary directory.
+
 Barn can also inspect a database and exit without opening any ports:
 
 ```sh
@@ -228,6 +243,7 @@ the agents follow.
 - [`docs/operator-http.md`](docs/operator-http.md): Prometheus metrics, health probes, and the debug routes and counters
 - [`docs/workload-diagnostics.md`](docs/workload-diagnostics.md): diagnosing slow or failing workloads
 - [`docs/pgo.md`](docs/pgo.md): the profile-guided build and how to refresh it
+- [`docs/upgrading-a-running-server.md`](docs/upgrading-a-running-server.md): replacing a running server without disconnecting anyone
 - [`docs/bare-metal.md`](docs/bare-metal.md): building Barn for bare metal (TamaGo) and booting it under QEMU
 - [LambdaMOO Programmer's Manual](https://www.hayseed.net/MOO/manuals/ProgrammersManual.html)
 

@@ -195,7 +195,7 @@ func charSize(s string, p int) int {
 // equalFoldSingleByte compares two equal-length strings whose characters are
 // all one byte, as types.CharEqual with fold does per character: ASCII letters
 // fold, and every other byte (an invalid high byte included) only equals itself.
-func equalFoldSingleByte(a, b string) bool {
+func equalFoldSingleByte[S ~string | ~[]byte](a, b S) bool {
 	for i := 0; i < len(a); i++ {
 		if a[i] != b[i] && asciiLower(a[i]) != asciiLower(b[i]) {
 			return false
@@ -206,7 +206,7 @@ func equalFoldSingleByte(a, b string) bool {
 
 // indexFoldSingleByte is strings.Index under equalFoldSingleByte's folding;
 // both strings hold only one-byte characters and needle is non-empty.
-func indexFoldSingleByte(haystack, needle string) int {
+func indexFoldSingleByte[S ~string | ~[]byte](haystack, needle S) int {
 	first := asciiLower(needle[0])
 	starts := len(haystack) - len(needle) + 1
 	i := 0
@@ -276,7 +276,7 @@ func newFoldedSearchByte(lower byte) foldedSearchByte {
 
 // matchingEnds sets one high bit per candidate start where both ends of the
 // needle match. The caller has checked that all eight candidates fit.
-func matchingEnds(s string, lastOffset int, first, last foldedSearchByte) uint64 {
+func matchingEnds[S ~string | ~[]byte](s S, lastOffset int, first, last foldedSearchByte) uint64 {
 	const lowBits = 0x7f7f7f7f7f7f7f7f
 	const highBits = 0x8080808080808080
 	starts := binary.LittleEndian.Uint64([]byte(s))
@@ -978,6 +978,21 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		caseSensitive = args[2].Truthy()
 	}
 
+	// MOO treats braces, parentheses, pipes and backslashes literally.
+	// Keep Unicode folding and invalid bytes on the regexp path.
+	if pattern != "" && !strings.ContainsAny(pattern, "%.*+?[^$") && pcreIsASCII(pattern) && pcreIsASCII(subject) {
+		var pos int
+		if caseSensitive {
+			pos = strings.Index(subject, pattern)
+		} else {
+			pos = indexFoldSingleByte(subject, pattern)
+		}
+		if pos < 0 {
+			return types.Ok(types.NewEmptyList())
+		}
+		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), []int{pos, pos + len(pattern)}))
+	}
+
 	re, err := cachedMOOPattern(pattern, caseSensitive, false)
 	if err != nil {
 		return types.Err(types.E_INVARG)
@@ -1010,26 +1025,17 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		caseSensitive = args[2].Truthy()
 	}
 
-	re, requiresSuffixScan, err := cachedMOORightmostPattern(pattern, caseSensitive)
+	re, err := cachedMOORightmostPattern(pattern, caseSensitive)
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	var view types.CharView
-	if re.extended == nil {
-		view = types.NewCharView(text)
+	view := types.NewCharView(text)
+	if scan := re.anchored; scan != nil {
+		// Try cheap anchored starts before the greedy-prefix search. Only
+		// patterns independent of the preceding character have this scan.
 		singleByte := view.Len() == len(subject)
-		scan := re
-		if !requiresSuffixScan {
-			scan = re.anchored
-		}
-		// Patterns that see the start of each suffix as the start of the text
-		// scan every suffix, as do multibyte subjects (stepping by
-		// character). Otherwise the anchored match at the rightmost feasible
-		// start is what the greedy-prefix search finds, so try starts from
-		// the end until a budget runs out (unless the attempts left would
-		// cost less than that search), then run that search instead.
 		budget := -1
-		if !requiresSuffixScan && singleByte {
+		if singleByte {
 			budget = 4 + len(subject)/64
 		}
 		loc, finished := rmatchScan(subject, view, scan, singleByte, budget)
@@ -1049,7 +1055,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 	if re.extended != nil {
-		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), loc))
+		return types.Ok(buildMatchResult(args[0], view, loc))
 	}
 	// Drop the greedy-prefix match and promote its wrapper capture to the full
 	// match. The remaining captures are the original MOO pattern's captures.
@@ -1097,16 +1103,9 @@ func rmatchScan(subject string, view types.CharView, re *mooRegexp, singleByte b
 		if singleByte && re.maxLen >= 0 {
 			end = min(end, i+re.maxLen+1)
 		}
-		loc := re.FindStringSubmatchIndex(subject[i:end])
-		if loc == nil {
-			continue
+		if loc := re.findFrom(subject[:end], i); loc != nil {
+			return loc, true
 		}
-		for j, idx := range loc {
-			if idx >= 0 {
-				loc[j] += i
-			}
-		}
-		return loc, true
 	}
 	return nil, true
 }
@@ -1307,6 +1306,13 @@ const (
 // translateMOOPattern returns a pattern for RE2, or for the extended engine
 // when it needs word assertions or numbered backreferences.
 func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, error) {
+	return translateMOORegexp(pattern, caseSensitive, false)
+}
+
+// For the reverse search's first-byte map, word assertions consume nothing
+// and a reachable backreference admits the terminating zero byte. Project
+// these extended constructs to RE2 only for that analysis.
+func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (string, bool, error) {
 	result := make([]byte, 0, len(pattern))
 	extended := false
 	beginning := true // start of pattern, group, or alternative
@@ -1422,6 +1428,20 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 			// EVERY other one is the literal following character. In particular
 			// there are NO Perl-style %d/%s classes: "%d" matches a literal 'd'.
 			c := pattern[i+1]
+			if firstBytesOnly {
+				switch c {
+				case 'b', 'B', '<', '>':
+					result = append(result, "(?:)"...)
+					i += 2
+					beginning = false
+					continue
+				case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+					result = append(result, '\x00')
+					i += 2
+					beginning = false
+					continue
+				}
+			}
 			switch c {
 			case 'w': // word constituent
 				result = append(result, "(?-i:"+mooWord+")"...)
@@ -1561,21 +1581,21 @@ func appendMOORegexpClassMember(result []byte, member rune) []byte {
 func stringsDescriptors() []Descriptor {
 	return []Descriptor{
 		function("length", Pure, builtinLength, 1, 1, -1),
-		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1),
-		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1),
+		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1).repeatable(),
+		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1).repeatable(),
 		function("index", Pure, builtinIndex, 2, 4, 2, 2, -1, 0),
 		function("rindex", Pure, builtinRindex, 2, 4, 2, 2, -1, 0),
 		function("strcmp", Pure, builtinStrcmp, 2, 2, 2, 2),
 		function("upcase", Pure, builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("downcase", Pure, builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("capitalize", Pure, builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag),
+		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag).repeatable(),
 		function("implode", Ambient, builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("trim", Pure, builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("ltrim", Pure, builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("rtrim", Pure, builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("match", Pure, builtinMatch, 2, 3, 2, 2, -1),
 		function("rmatch", Pure, builtinRmatch, 2, 3, 2, 2, -1),
-		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4),
+		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4).repeatable(),
 	}
 }

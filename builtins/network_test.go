@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"crypto/tls"
 	"strings"
 	"sync"
 	"testing"
@@ -216,7 +217,7 @@ func TestNotifyReturnAndProgrammerPermissions(t *testing.T) {
 			ctx := ctxWithConnManager(manager)
 			ctx.Player = 7 // Authority must follow Programmer, even on this player's socket.
 			ctx.Programmer = tc.programmer
-			ctx.IsWizard = tc.wizard
+			setProgrammerWizard(ctx.Context, tc.wizard)
 			if tc.deferred {
 				ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 			}
@@ -345,7 +346,7 @@ func TestBufferedOutputLengthIncludesPendingNotifications(t *testing.T) {
 			conn := &stubConn{id: 7}
 			ctx := ctxWithConnManager(&stubConnManager{conn: conn})
 			ctx.Player = -8
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 			ctx.Session.setConnectionOption(conn.ConnectionID(), nil, "binary", types.NewInt(test.binary))
 			for i := int64(1); i <= 2; i++ {
@@ -481,7 +482,7 @@ func TestBootPlayerDefersUntilAfterNotifications(t *testing.T) {
 	ctx := ctxWithConnManager(manager)
 	ctx.Player = 7
 	ctx.Programmer = 7
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("notify", ctx, []types.Value{types.NewObj(7), types.NewStr("before")})
@@ -512,8 +513,9 @@ func TestSwitchPlayerDefersUntilTransactionFlush(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
 	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
+	addTxnObject(t, store, testWizardProgrammer, testWizardProgrammer, dbstore.FlagWizard)
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	ctx.Programmer = testWizardProgrammer
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8), types.NewInt(1)})
@@ -543,8 +545,9 @@ func TestDiscardPendingConnectionSwitchesDropsDeferredSwitch(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 	store := dbstore.NewStore()
 	addTxnObject(t, store, 8, 8, dbstore.FlagUser)
+	addTxnObject(t, store, testWizardProgrammer, testWizardProgrammer, dbstore.FlagWizard)
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	ctx.Programmer = testWizardProgrammer
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{types.NewObj(7), types.NewObj(8)})
@@ -567,7 +570,7 @@ func TestSwitchPlayerReturnsNoValueOnSuccess(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 7}}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 3, 3, dbstore.FlagUser)
 
 	res := admitTestBuiltin("switch_player", ctx, []types.Value{
@@ -714,7 +717,7 @@ func TestListenBuildsListenerSpecFromOptions(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -752,7 +755,7 @@ func TestRuntimeListenerZeroDescriptorFlowsThroughBuiltins(t *testing.T) {
 		}},
 	}
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	t.Run("listen returns requested descriptor", func(t *testing.T) {
@@ -801,7 +804,7 @@ func TestListenBuildsIPv6ListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -827,7 +830,7 @@ func TestListenBuildsTLSListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -862,7 +865,7 @@ func TestListenBuildsWebSocketListenerSpec(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	addTxnObject(t, ctx.Store, 42, 42)
 
 	res := builtinListen(ctx, []types.Value{
@@ -897,7 +900,7 @@ func TestUnlistenAcceptsListenerDescriptorMap(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinUnlisten(ctx, []types.Value{
 		types.NewMap([][2]types.Value{
@@ -919,7 +922,7 @@ func TestUnlistenSecondArgumentSelectsIPv6Descriptor(t *testing.T) {
 	manager := &stubConnManager{}
 
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinUnlisten(ctx, []types.Value{types.NewInt(8888), types.NewInt(1)})
 	if res.IsError() {
@@ -933,6 +936,38 @@ func TestUnlistenSecondArgumentSelectsIPv6Descriptor(t *testing.T) {
 
 // Toast gives an outbound handle the remote end as its destination and no
 // source: "" and port 0 (network.cc network_open_connection, new_nhandle).
+type tlsInfoConn struct {
+	*stubConn
+	version, cipher uint16
+}
+
+func (c tlsInfoConn) NegotiatedTLS() (uint16, uint16) { return c.version, c.cipher }
+
+func TestConnectionInfoTLS(t *testing.T) {
+	for _, tc := range []struct {
+		version, cipher uint16
+		protocol, suite string
+	}{
+		{tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "TLSv1.3", "TLS_AES_128_GCM_SHA256"},
+		{tls.VersionTLS12, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, "TLSv1.2", "ECDHE-RSA-AES256-GCM-SHA384"},
+		{tls.VersionTLS12, tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, "TLSv1.2", "ECDHE-ECDSA-CHACHA20-POLY1305"},
+		{tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "TLSv1.2", "AES128-SHA"},
+	} {
+		conn := tlsInfoConn{&stubConn{id: 7}, tc.version, tc.cipher}
+		ctx := ctxWithConnManager(&stubConnManager{conn: conn})
+		res := admitTestBuiltin("connection_info", ctx, []types.Value{types.NewObj(-1)})
+		info, ok := res.Val.MapGet(types.NewStr("TLS"))
+		want := types.NewMap([][2]types.Value{
+			{types.NewStr("active"), types.NewInt(1)},
+			{types.NewStr("version"), types.NewStr(tc.protocol)},
+			{types.NewStr("cyphersuite"), types.NewStr(tc.suite)},
+		})
+		if !ok || !info.Equal(want) {
+			t.Fatalf("TLS = %v, want %v", info, want)
+		}
+	}
+}
+
 func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{
 		conn: &stubConn{id: 7,
@@ -949,6 +984,9 @@ func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	}
 	info := res.Val
 	outbound, _ := info.MapGet(types.NewStr("outbound"))
+	if tlsInfo, ok := info.MapGet(types.NewStr("TLS")); !ok || !tlsInfo.Equal(types.NewMap([][2]types.Value{{types.NewStr("active"), types.NewInt(0)}})) {
+		t.Fatalf("plaintext TLS = %v", tlsInfo)
+	}
 	destinationPort, _ := info.MapGet(types.NewStr("destination_port"))
 	sourcePort, _ := info.MapGet(types.NewStr("source_port"))
 	sourceIP, _ := info.MapGet(types.NewStr("source_ip"))

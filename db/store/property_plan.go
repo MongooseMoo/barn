@@ -62,6 +62,8 @@ func (op *projection) capture(v types.Value) bool {
 		return v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT
 	case slotop.Append, slotop.SetAdd, slotop.SetRemove:
 		return v.Type() == types.TYPE_LIST
+	case slotop.Trim:
+		return op.trims(v)
 	default:
 		var ok bool
 		op.present, ok = op.predicate(v)
@@ -239,6 +241,11 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 		} else if found != 0 {
 			next = v.DeleteAt(found)
 		}
+	case slotop.Trim:
+		if !op.trims(v) {
+			return types.None, false
+		}
+		next = v.Slice(v.Len()-int(op.arg.Int())+1, v.Len())
 	case slotop.Delete:
 		var ok bool
 		if op.arg.Type() == types.TYPE_LIST {
@@ -272,6 +279,14 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 	}
 	return next, op.fits(next)
 }
+
+// trims reports whether v[($ - K) + 1..$] is the last K elements of v. A
+// longer K raises E_RANGE and a negative one is an empty reversed range.
+func (op projection) trims(v types.Value) bool {
+	return v.Type() == types.TYPE_LIST && op.arg.Type() == types.TYPE_INT &&
+		op.arg.Int() >= 0 && op.arg.Int() <= int64(v.Len())
+}
+
 func (op projection) fits(v types.Value) bool {
 	return op.limit <= 0 || (!v.MayHoldFinalizable() && types.ValueBytes(v) <= op.limit)
 }
@@ -322,7 +337,7 @@ func (st *mapKeyState) faultSkipReplay() bool {
 			if isolationprobe.Fault("map-key-delete-rebase") {
 				return true
 			}
-		case slotop.Append, slotop.SetAdd, slotop.SetRemove:
+		case slotop.Append, slotop.SetAdd, slotop.SetRemove, slotop.Trim:
 			if isolationprobe.Fault("list-delta-rebase") {
 				return true
 			}

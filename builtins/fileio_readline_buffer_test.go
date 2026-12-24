@@ -22,7 +22,7 @@ func readlineFixture(t testing.TB, data, mode string) (*Execution, types.Value) 
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	r := builtinFileOpen(ctx, []types.Value{types.NewStr("line"), types.NewStr(mode)})
 	if r.IsError() {
 		t.Fatal(r)
@@ -132,8 +132,40 @@ func TestFileGrepReadsLongMatchedLineWithoutConsumingTail(t *testing.T) {
 	requireFileString(t, builtinFileReadline(ctx, []types.Value{id}), "tail")
 }
 
+func TestFileGrepFoldedLines(t *testing.T) {
+	for _, mode := range []string{"r-tf", "r-bf"} {
+		ctx, id := readlineFixture(t, "Alpha\nalpha beta\nÉté\nGAMMA\n", mode)
+		for _, tc := range []struct {
+			query string
+			all   bool
+			want  []int
+		}{
+			{"ALPHA", false, []int{1}},
+			{"alpha", false, []int{1}},
+			{"ALPHA", true, []int{1, 2}},
+			{"gamma", true, []int{4}},
+		} {
+			args := []types.Value{id, types.NewStr(tc.query)}
+			if tc.all {
+				args = append(args, types.NewInt(1))
+			}
+			got := builtinFileGrep(ctx, args)
+			if !got.IsNormal() || got.Val.Len() != len(tc.want) {
+				t.Fatalf("%s %v = %+v, want lines %v", mode, tc, got, tc.want)
+			}
+			for i, n := range tc.want {
+				row := got.Val.Elements()[i].Elements()
+				want := []string{"Alpha", "alpha beta", "Été", "GAMMA"}[n-1]
+				if len(row) != 2 || row[0].Str() != want || row[1].Int() != int64(n) {
+					t.Fatalf("%s %v row %d = %v, want %q at %d", mode, tc, i, row, want, n)
+				}
+			}
+		}
+	}
+}
+
 func TestFileGrepReusesScratchAcrossLines(t *testing.T) {
-	one := strings.Repeat("a", 4094) + "needle"
+	one := strings.Repeat("a", 4094) + "NEedLE"
 	two := "second needle"
 	data := one + "\x00hidden\n" + strings.Repeat("b", 8192) + "\n" + two + "\nthird needle"
 	ctx, id := readlineFixture(t, data, "r-tf")
@@ -338,7 +370,7 @@ func TestReadlinePipeAndClose(t *testing.T) {
 	}
 	t.Cleanup(func() { r.Close(); w.Close() })
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	handle := &mooFileHandle{id: 1, file: r, mode: "r-tf"}
 	ctx.Session.runtime.files.handles[1] = handle
 	id := types.NewInt(1)

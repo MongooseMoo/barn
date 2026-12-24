@@ -1,8 +1,11 @@
 package vm
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	dbstore "github.com/MongooseMoo/barn/db/store"
 )
 
 // Toast pushes an indexed assignment's collection before it evaluates the
@@ -39,5 +42,42 @@ func TestCheckpointExportsIndexedAssignmentTargets(t *testing.T) {
 				t.Fatalf("difference %q, skip %q; want neither\nsource:\n%s", difference, skip, source)
 			}
 		})
+	}
+}
+
+// Toast unbinds n when it pushes it for the assignment, on every path. The
+// loop top also makes x unbound on the first pass only, so the compiler's
+// tables cannot say what is unbound at the call. The saved frame can.
+func TestCheckpointImportsTargetWhereClearsDependOnPath(t *testing.T) {
+	const source = "x = 1;\nm = x;\nn = {1,2};\nwhile ({n[1] = suspend(0), x = 5}[1])\nendwhile\nreturn {m, n, x};"
+	checkpoint := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
+		t.Helper()
+		compiler := machine.Builtins.Registry().Compiler()
+		snapshot := suspendedSnapshot(machine)
+		snapshot.CallStack = machine.Task.GetCallStack()
+		frame := snapshot.VM.Frames[0]
+		if _, ok := compiler.ClearedVariables(&frame.Program, frame.IP); ok {
+			t.Fatal("the call's clears do not depend on the path")
+		}
+		exported, err := ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, compiler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := &exported.Frames[0]
+		index := slices.Index(saved.Program.VarNames, "n")
+		if index < 0 {
+			t.Fatalf("exported variables %v, want n among them", saved.Program.VarNames)
+		}
+		saved.Program.VarNames = slices.Delete(saved.Program.VarNames, index, index+1)
+		saved.Locals = slices.Delete(saved.Locals, index, index+1)
+		saved.Program.NumLocals--
+		snapshot.VM = exported
+		restored, reloadedStore, restoredForks, _ := reloadCheckpoint(t, machine, store, forks, snapshot)
+		// A second checkpoint must still find the value for Toast.
+		return checkpointSuspendedVM(t, restored, reloadedStore, restoredForks)
+	}
+	difference, skip := checkpointResumeDifference(t, source, checkpoint, sourceFuzzTicks, true)
+	if difference != "" || skip != "" {
+		t.Fatalf("difference %q, skip %q; want neither", difference, skip)
 	}
 }

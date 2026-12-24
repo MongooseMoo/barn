@@ -305,6 +305,13 @@ func (s *Runtime) newTaskID() int64 {
 	}
 }
 
+// LastTaskID returns the number of the newest task.
+func (s *Runtime) LastTaskID() int64 { return atomic.LoadInt64(&s.nextTaskID) }
+
+// StartAfterTask numbers new tasks from the one after id. Call it before any
+// task is loaded.
+func (s *Runtime) StartAfterTask(id int64) { atomic.StoreInt64(&s.nextTaskID, id) }
+
 // TaskSummary identifies an unfinished task in diagnostic logs.
 type TaskSummary struct {
 	ID         int64       `json:"task_id"`
@@ -815,11 +822,7 @@ func (s *Runtime) collectAllGCRefs() (anonRefs map[types.ObjID]struct{}, waifRef
 		case task.TaskRunning:
 			return nil, nil, false
 		}
-		collectWakeRoots(t, anonRefs, waifSet)
-		if exec := t.VM(); exec != nil {
-			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
-			vm.CollectWaifsFromVMInto(exec, waifSet)
-		}
+		collectTaskRoots(t, anonRefs, waifSet)
 	}
 	return anonRefs, waifSet.Values, true
 }
@@ -849,10 +852,7 @@ func (s *Runtime) collectExplicitGlobalGCSiblingRefs(exclude *task.State) (anonR
 		case task.TaskRunning:
 			return nil, false
 		}
-		collectWakeRoots(sibling, anonRefs, nil)
-		if exec := sibling.VM(); exec != nil {
-			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
-		}
+		collectTaskRoots(sibling, anonRefs, nil)
 	}
 	return anonRefs, true
 }
@@ -892,21 +892,36 @@ func (s *Runtime) collectSiblingGCRefs(exclude *task.State) (anonRefs map[types.
 		if state == task.TaskRunning {
 			return nil, nil, false
 		}
-		collectWakeRoots(queued, anonRefs, waifSet)
-		if exec := queued.VM(); exec != nil {
-			vm.CollectAnonymousRefsFromVM(exec, anonRefs)
-			vm.CollectWaifsFromVMInto(exec, waifSet)
-		}
+		collectTaskRoots(queued, anonRefs, waifSet)
 	}
 	return anonRefs, waifSet.Values, true
 }
 
-// collectWakeRoots covers values kept in scheduler state until the VM resumes.
-func collectWakeRoots(t *Task, anonRefs map[types.ObjID]struct{}, waifs *types.WaifSet) {
-	value := t.PendingWakeValue()
-	types.CollectAnonymousRefs(value, anonRefs, true)
-	if waifs != nil {
-		waifs.AddReachable(value, true)
+// collectTaskRoots runs under the runtime lock with the task quiescent.
+// After a fork starts, its VM owns the current locals and may already
+// have dropped values from the initial environment.
+func collectTaskRoots(t *Task, anonRefs map[types.ObjID]struct{}, waifs *types.WaifSet) {
+	visit := func(value types.Value) {
+		types.CollectAnonymousRefs(value, anonRefs, true)
+		if waifs != nil {
+			waifs.AddReachable(value, true)
+		}
+	}
+	visit(t.PendingWakeValue())
+	if exec := t.VM(); exec != nil {
+		vm.CollectAnonymousRefsFromVM(exec, anonRefs)
+		if waifs != nil {
+			vm.CollectWaifsFromVMInto(exec, waifs)
+		}
+	} else if t.hasForkBody() {
+		visit(t.GetTaskLocal())
+		visit(t.ForkInfo.ThisValue)
+		for name, value := range t.ForkInfo.Variables {
+			// The named fork slot already holds the integer task ID.
+			if name != t.ForkInfo.VarName {
+				visit(value)
+			}
+		}
 	}
 }
 

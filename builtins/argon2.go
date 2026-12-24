@@ -18,14 +18,24 @@ const (
 	maxArgon2Iterations = 10
 )
 
-func validArgon2Costs(memory, iterations, lanes int64) bool {
-	return memory > 0 && memory <= maxArgon2Memory &&
-		iterations > 0 && iterations <= maxArgon2Iterations &&
-		lanes > 0 && lanes <= math.MaxUint8
+// Reject out-of-policy costs before narrowing them or multiplying by lanes.
+// A library validation error is a normal MOO error map, unlike a policy error.
+func argon2Costs(memory, iterations, lanes int64) (string, bool) {
+	switch {
+	case memory < 0 || memory > maxArgon2Memory || iterations < 0 || iterations > maxArgon2Iterations || lanes < 0 || lanes > math.MaxUint8:
+		return "", false
+	case memory < 8 || memory < 8*lanes:
+		return "Memory cost is too small", false
+	case iterations == 0:
+		return "Time cost is too small", false
+	case lanes == 0:
+		return "Too few lanes", false
+	}
+	return "", true
 }
 
 func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 5 {
@@ -40,9 +50,6 @@ func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	salt := []byte(s.Str())
-	if len(salt) < 8 {
-		return types.Err(types.E_INVARG)
-	}
 
 	t := int64(3)
 	m := int64(4 * 1024)
@@ -68,7 +75,13 @@ func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
 		}
 		p = parallelVal.Int()
 	}
-	if !validArgon2Costs(m, t, p) {
+	if len(salt) < 8 {
+		return errorMap(types.E_INVIND, "Salt is too short")
+	}
+	if message, ok := argon2Costs(m, t, p); !ok {
+		if message != "" {
+			return errorMap(types.E_INVIND, message)
+		}
 		return types.Err(types.E_INVARG)
 	}
 
@@ -108,12 +121,15 @@ func parseArgon2Hash(encoded string) (uint32, uint32, uint8, []byte, []byte, err
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
 	}
-	if !validArgon2Costs(int64(m64), int64(t64), int64(p64)) {
+	if _, ok := argon2Costs(int64(m64), int64(t64), int64(p64)); !ok {
 		return 0, 0, 0, nil, nil, fmt.Errorf("Argon2 costs out of range")
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
+	}
+	if len(salt) < 8 {
+		return 0, 0, 0, nil, nil, fmt.Errorf("invalid Argon2 salt length")
 	}
 	hash, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil {
@@ -126,7 +142,7 @@ func parseArgon2Hash(encoded string) (uint32, uint32, uint8, []byte, []byte, err
 }
 
 func builtinArgon2Verify(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {

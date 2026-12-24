@@ -39,7 +39,8 @@ func TestFrameSavedByMasterRestores(t *testing.T) {
 	session := newTestSessionWithTaskManager(registry)
 	t.Cleanup(func() { _ = session.Close() })
 	context := task.NewContext()
-	context.Programmer, context.IsWizard = 2, true
+	context.Programmer = 2
+	setTestWizardFlag(store, 2, true)
 	context.TicksRemaining = sourceFuzzTicks
 	restored, err := RestoreVMSnapshot(saved, store, session, context)
 	if err != nil {

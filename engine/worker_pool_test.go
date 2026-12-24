@@ -344,7 +344,7 @@ first = #0.snapshot_value;
 mutate_snapshot_value();
 return {first, #0.snapshot_value};
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -398,7 +398,7 @@ fork child (30)
 endfork
 return child;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -453,7 +453,7 @@ yin(0, 59999, 4);
 #0.yield_order = listappend(#0.yield_order, "main-after");
 return #0.yield_order;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	// yin() suspends (Toast bf_yield_if_needed), so the first slice ends at the
@@ -538,7 +538,7 @@ mutate_snapshot_value();
 stage_snapshot_value();
 return child;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	// First slice ends at the yin suspend, whose commit publishes the fork.
@@ -592,9 +592,9 @@ suspend(0);
 #0.yield_progress = "after-yield";
 return 0;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.IsForked = true
 	queued.Kind = task.TaskForked
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -662,7 +662,7 @@ mutate_snapshot_value();
 stage_snapshot_value();
 return child;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -721,7 +721,7 @@ mutate_snapshot_value_once();
 stage_snapshot_value();
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -776,7 +776,7 @@ mutate_read_value();
 #0.write_value = 1;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -810,7 +810,7 @@ boot_player(#7);
 notify(#7, "after boot");
 return 0;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -845,7 +845,7 @@ func TestRunTaskReleasesTerminalStoreTransaction(t *testing.T) {
 			defer s.Stop()
 			ticks, seconds := foregroundTaskLimits(nil)
 			queued := NewTaskFull(3007, 0, compileTestProgram(t, s.registry, test.code), ticks, seconds)
-			queued.Context.IsWizard = true
+			makeTestWizard(queued.Context, store)
 
 			if err := s.runTask(queued); err != nil {
 				t.Fatalf("runTask failed: %v", err)
@@ -880,7 +880,7 @@ func TestRunTaskDoesNotReplaceResultAfterDeferredEffectFailure(t *testing.T) {
 notify(#7, "deferred failure");
 return 42;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)

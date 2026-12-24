@@ -470,7 +470,7 @@ func builtinCrypt(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 
-	result, errCode := cryptPasswordWithPerm(password, salt, ctx.IsWizard)
+	result, errCode := cryptPasswordWithPerm(password, salt, ctx.IsWizard())
 	if errCode != 0 {
 		return types.Err(errCode)
 	}
@@ -1194,22 +1194,11 @@ func builtinValueHash(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[2].Truthy()
 	}
 
-	literal, fits := valueDigestLiteral(ctx, args[0])
-	if !fits {
-		return ctx.spaceResult()
+	literal := taskLiteral(ctx, args[0], ctx.Session.maxStringConcatFor(ctx.Context))
+	if !literal.IsNormal() {
+		return literal
 	}
-	return parseHashAlgorithm(algo).digest([]byte(literal), binaryOutput)
-}
-
-// Value digests use the same public spelling as toliteral. Bound the render
-// to one byte beyond the task quota to distinguish overflow from an exact fit.
-func valueDigestLiteral(ctx *Execution, value types.Value) (string, bool) {
-	limit := ctx.Session.maxStringConcatFor(ctx.Context)
-	if limit <= 0 || limit == math.MaxInt {
-		return PublicLiteral(value), true
-	}
-	literal := value.PublicLiteralPrefix(limit + 1)
-	return literal, len(literal) <= limit
+	return parseHashAlgorithm(algo).digest([]byte(literal.Val.Str()), binaryOutput)
 }
 
 // ============================================================================
@@ -1322,9 +1311,9 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		binaryOutput = args[3].Truthy()
 	}
 
-	literal, fits := valueDigestLiteral(ctx, args[0])
-	if !fits {
-		return ctx.spaceResult()
+	literal := taskLiteral(ctx, args[0], ctx.Session.maxStringConcatFor(ctx.Context))
+	if !literal.IsNormal() {
+		return literal
 	}
 	var keyScratch [hmacBlockSize]byte
 	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
@@ -1332,7 +1321,7 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	return hmacDigest(parseHashAlgorithm(algo), key, literal, binaryOutput)
+	return hmacDigest(parseHashAlgorithm(algo), key, literal.Val.Str(), binaryOutput)
 }
 
 // SHA-1 and SHA-256, the two HMAC algorithms, both use 64-byte blocks.
@@ -1632,10 +1621,10 @@ func bcryptBase64Encode(data []byte) string {
 
 func cryptoDescriptors() []Descriptor {
 	return []Descriptor{
-		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1),
-		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1),
-		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1),
-		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1),
+		function("encode_base64", Ambient, builtinEncodeBase64, 1, 2, 2, -1).repeatable(),
+		function("decode_base64", Ambient, builtinDecodeBase64, 1, 2, 2, -1).repeatable(),
+		function("encode_binary", Ambient, builtinEncodeBinary, 0, -1).repeatable(),
+		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1).repeatable(),
 		function("crypt", Ambient, builtinCrypt, 1, 2, 2, 2),
 		function("string_hash", Pure, builtinStringHash, 1, 3, 2, 2, -1),
 		function("binary_hash", Pure, builtinBinaryHash, 1, 3, 2, 2, -1),
