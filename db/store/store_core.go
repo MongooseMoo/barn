@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+	"weak"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -347,8 +348,10 @@ type Store struct {
 	playersChangeTS atomic.Uint64
 	// playerIDs stays sorted under the same locks as publishLocked. The
 	// immutable cached list owns its own copy for lock-free readers.
-	playerIDs  []types.ObjID
-	playerList atomic.Pointer[playerListSnapshot]
+	playerIDs    []types.ObjID
+	playerList   atomic.Pointer[playerListSnapshot]
+	childList    atomic.Pointer[enumerationList]
+	propertyList atomic.Pointer[enumerationList]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -706,6 +709,26 @@ func (s *Store) bumpClockLocked() uint64 {
 // new values cannot hold a finalizable (MayHoldFinalizable false) leaves the
 // epoch alone, which is what keeps the memo hot on ordinary workloads.
 func (s *Store) noteWaifRootsChanged() { s.waifRoots.epoch.Add(1) }
+
+// Keep one result per enumeration without pinning an obsolete object image.
+// Only published images are immutable. Callers check access and record reads
+// before looking here, including when another transaction populated the entry.
+type enumerationList struct {
+	image weak.Pointer[Object]
+	value types.Value
+}
+
+func (tx *StoreTxn) enumeration(obj *Object, last *atomic.Pointer[enumerationList], build func(*Object) types.Value) types.Value {
+	if tx.owned[obj.id] != 0 {
+		return build(obj)
+	}
+	if entry := last.Load(); entry != nil && entry.image.Value() == obj {
+		return entry.value
+	}
+	value := build(obj)
+	last.Store(&enumerationList{image: weak.Make(obj), value: value})
+	return value
+}
 
 // noteVerbShapeChanged records that verb resolution may now differ from any
 // memoized result. The caller holds store.mu.Lock, excluding snapshots until
