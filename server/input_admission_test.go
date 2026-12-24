@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -431,13 +432,17 @@ func TestCheckpointPublicationAllowsRuntimeCommit(t *testing.T) {
 }
 
 func TestCheckpointPublicationFailureRunsFailureHookAfterResume(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
 	store := dbstore.NewStore()
 	addTestObject(t, store, 0, dbstore.FlagWizard)
 	addTestObject(t, store, 2, dbstore.FlagWizard|dbstore.FlagProgrammer)
 	if code := store.DirectTxn().DefineProperty(0, "finished", dbstore.NewProperty(types.NewInt(-1), 2, dbstore.PropRead|dbstore.PropWrite, false, true)); code != types.E_NONE {
 		t.Fatal(code)
 	}
-	addTestVerb(store, 0, "checkpoint_finished", "#0.finished = args[1];")
+	addTestVerb(store, 0, "checkpoint_finished", `#0.finished = args[1]; server_log("failure hook ran");`)
 	rt := engine.NewRuntimeWithOptions(store, config.Options{AdmissionLimit: 1})
 	defer rt.Stop()
 	server := &Server{store: store, runtime: rt, connManager: NewConnectionManager(0), dbPath: filepath.Join(t.TempDir(), "failure.db")}
@@ -459,6 +464,11 @@ func TestCheckpointPublicationFailureRunsFailureHookAfterResume(t *testing.T) {
 	}), true, checkpointRunning)
 	if !errors.Is(err, publishErr) {
 		t.Fatalf("checkpoint error = %v, want %v", err, publishErr)
+	}
+	diagnostic := strings.Index(logs.String(), publishErr.Error())
+	hook := strings.Index(logs.String(), "failure hook ran")
+	if diagnostic < 0 || hook <= diagnostic {
+		t.Fatalf("expected failure diagnostic before checkpoint_finished: %s", logs.String())
 	}
 	value, code := store.DirectTxn().PropertyValue(0, "finished")
 	if code != types.E_NONE || value.Int() != 0 {
