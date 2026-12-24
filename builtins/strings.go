@@ -978,6 +978,21 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		caseSensitive = args[2].Truthy()
 	}
 
+	// MOO treats braces, parentheses, pipes and backslashes literally.
+	// Keep Unicode folding and invalid bytes on the regexp path.
+	if pattern != "" && !strings.ContainsAny(pattern, "%.*+?[^$") && pcreIsASCII(pattern) && pcreIsASCII(subject) {
+		var pos int
+		if caseSensitive {
+			pos = strings.Index(subject, pattern)
+		} else {
+			pos = indexFoldSingleByte(subject, pattern)
+		}
+		if pos < 0 {
+			return types.Ok(types.NewEmptyList())
+		}
+		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), []int{pos, pos + len(pattern)}))
+	}
+
 	re, err := cachedMOOPattern(pattern, caseSensitive, false)
 	if err != nil {
 		return types.Err(types.E_INVARG)
