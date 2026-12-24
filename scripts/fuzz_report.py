@@ -126,7 +126,7 @@ def report(log, package, target, commit, campaign_outcome="failure"):
         first_error = "\n".join(recovered_panics)
     else:
         first_error = check[0].strip() if setup and check else next((line.strip() for line in lines if re.search(
-            r"(?:error:|Error:|FAIL|build failed|setup failed|cannot |no required module)", line)),
+            r"(?:error:|Error:|FAIL|build failed|setup failed|cannot |no required module|[Nn]o space left on device)", line)),
             "The job failed outside the fuzz command; inspect the failed step.")
 
     frames = []
