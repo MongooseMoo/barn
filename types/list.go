@@ -196,20 +196,17 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	if i < 1 || i > len(s.elements) {
 		return s // Out of bounds - return unchanged
 	}
-	if len(s.elements) == 2 {
-		if i == 1 {
-			return newSliceList2(v, s.elements[1])
-		}
-		return newSliceList2(s.elements[0], v)
-	}
-	newElems := make([]Value, len(s.elements))
-	copy(newElems, s.elements)
-	newElems[i-1] = v
 	var out *sliceList
-	if size := int(s.byteSize.Load()); size > 0 {
-		out = newSliceListSized(newElems, size-cachedValueBytes(s.elements[i-1])+cachedValueBytes(v))
+	if len(s.elements) == 2 {
+		out = newSliceList2(s.elements[0], s.elements[1])
 	} else {
+		newElems := make([]Value, len(s.elements))
+		copy(newElems, s.elements)
 		out = newSliceList(newElems)
+	}
+	out.elements[i-1] = v
+	if size := s.byteSize.Load(); size > 0 {
+		out.byteSize.Store(size - int64(cachedValueBytes(s.elements[i-1])) + int64(cachedValueBytes(v)))
 	}
 	fin := s.finalizableState()
 	if fin == finalizableMaybe && s.elements[i-1].MayHoldFinalizable() {
