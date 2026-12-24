@@ -49,6 +49,9 @@ type taskSliceExecution struct {
 	rerunTicks, lostAttemptTicks int64
 	rerunVMWall                  time.Duration
 	suffixStart                  time.Time
+	// sliceEntryCPU is the CPU charged when the slice (or its suffix after
+	// external I/O) started. A rerun starts from it, as from sliceEntryTicks.
+	sliceEntryCPU time.Duration
 }
 
 var taskSlicePool = sync.Pool{New: func() any {
@@ -161,6 +164,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if attempt > 0 {
 		slice.returnAttempt()
 		slice.retryState.restore(t)
+		t.ReplayCPUSpent(slice.sliceEntryCPU)
 		// A failed attempt may have recorded a logical suspend before its
 		// transaction conflict was detected. The physical lease remains held,
 		// while the retry begins a fresh logical running slice.
@@ -273,6 +277,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	if savedVM := t.VM(); attempt == 0 && savedVM != nil {
 		slice.sliceEntryTicks = savedVM.Ticks
+	}
+	if attempt == 0 {
+		slice.sliceEntryCPU = t.CPUSpent()
 	}
 
 	var result types.Result

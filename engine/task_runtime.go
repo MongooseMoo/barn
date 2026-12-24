@@ -409,7 +409,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		if attempt > 0 {
 			bcVM.TickLimit = t.TicksLimit
 			// Failed attempts are unpublished. Replay the same logical instruction
-			// budget, while the seconds deadline remains anchored to this slice.
+			// budget; runSliceAttempt replays the CPU budget the same way.
 			bcVM.Ticks = sliceEntryTicks
 		}
 		gate.attach(bcVM)
