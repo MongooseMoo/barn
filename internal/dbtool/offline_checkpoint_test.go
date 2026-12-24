@@ -129,6 +129,30 @@ func TestOfflineCheckpointKeepsTasksWaifsAndIsStable(t *testing.T) {
 	}
 }
 
+func TestOfflineCheckpointRejectsFailedSetup(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "partial.db")
+	if err := dbformat.WriteCheckpoint(source, evalStore(t), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(dir, "partial.moo")
+	if err := os.WriteFile(program, []byte(`add_property(#0, "audit_phase", 1, {#3, "rw"});
+suspend(0);
+#0.audit_phase = 1 / 0;
+#0.audit_phase = 2;
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := WriteOfflineCheckpoint(&out, source+".new", config.DefaultOptions(), false, false, program)
+	if err == nil || !strings.Contains(err.Error(), "--run task ") || !strings.Contains(err.Error(), "E_DIV") {
+		t.Errorf("expected failed task and E_DIV, got %v, output %q", err, out.String())
+	}
+	if _, err := os.Stat(source + ".new.new"); !os.IsNotExist(err) {
+		t.Errorf("unexpected partial checkpoint: %v", err)
+	}
+}
+
 // With a program to run, every task due within a second runs (a suspend(0)
 // resumes) and the checkpoint holds what is still waiting.
 func TestOfflineCheckpointRunsProgramUntilNoTaskIsDue(t *testing.T) {
