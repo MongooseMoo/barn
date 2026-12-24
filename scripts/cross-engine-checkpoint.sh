@@ -137,12 +137,15 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, sys.argv[1])
-from fuzz_cross_engine import KNOWN_981, omissions
+from fuzz_cross_engine import CONVERTED_RE, KNOWN_981, omissions
 
-summary = omissions(Path(sys.argv[2]).read_text(encoding="utf-8"))
+log = Path(sys.argv[2]).read_text(encoding="utf-8")
+summary = omissions(log)
 print("Object continuation transfer:", summary)
 expected = {f"{op}: {KNOWN_981}": 1 for op in ("create", "recreate")}
-if summary != {"conversions": 2, "omitted": 2, "reasons": expected}:
+# The session-scoped restart_engine fixture probes a fresh Test.db before
+# the two actual restarts. Only those restarts should omit a task each.
+if CONVERTED_RE.findall(log) != ["0", "1", "1"] or summary["reasons"] != expected:
     sys.exit("unexpected checkpoint omissions")
 PY
         ;;

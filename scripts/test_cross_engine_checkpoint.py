@@ -21,6 +21,7 @@ for arg in "$@"; do
 done
 echo "$direction-$kind" >> "$(dirname "$0")/../sessions.log"
 if [ "$direction" = barn-first-toast-loadable ]; then
+    echo "wrote probe.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, ${PROBE_OMISSIONS:-0} tasks omitted for Toast" >> "$TOAST_LOADABLE_LOG"
     for op in create "${SECOND_OPERATION:-recreate}"; do
         echo "omitted task 18: #-1:, this #-1: frame 1 (#4:initialize): $op: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
         echo "wrote back.db.new: 0 queued, 1 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast"
@@ -76,6 +77,11 @@ class CrossEngineCheckpointTests(unittest.TestCase):
 
     def test_transfer_requires_both_expected_omissions(self):
         result, _ = self.run_script("--session", "barn-first-suite", env={**os.environ, "SECOND_OPERATION": "create"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unexpected checkpoint omissions", result.stderr)
+
+    def test_probe_must_keep_every_task(self):
+        result, _ = self.run_script("--session", "barn-first-suite", env={**os.environ, "PROBE_OMISSIONS": "1"})
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("unexpected checkpoint omissions", result.stderr)
 
