@@ -554,7 +554,13 @@ func (s *Runtime) TaskSnapshotsWithRefusals() (queued, suspended []task.Snapshot
 			continue
 		}
 		if snapshot.VM != nil {
-			exported, err := vm.ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, s.registry.Compiler())
+			var exported *task.VMSnapshot
+			var err error
+			if snapshot.WakeErrorAsValue {
+				err = errors.New("literal error from read_stdin requires Barn wake semantics")
+			} else {
+				exported, err = vm.ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, s.registry.Compiler())
+			}
 			if err == nil {
 				snapshot.VM = exported
 			} else {

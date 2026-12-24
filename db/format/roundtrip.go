@@ -334,7 +334,7 @@ func (c *roundTripComparison) suspendedTask(a, b task.Snapshot) string {
 		return "category"
 	case a.ID != b.ID || checkpointSuspendedStartSeconds(a) != checkpointSuspendedStartSeconds(b):
 		return "identity/time"
-	case (!interrupted && !c.value(a.WakeValue, b.WakeValue)) || !c.value(a.TaskLocal, b.TaskLocal):
+	case (!interrupted && (a.WakeErrorAsValue != b.WakeErrorAsValue || !c.value(a.WakeValue, b.WakeValue))) || !c.value(a.TaskLocal, b.TaskLocal):
 		return "wake/task-local value"
 	case a.Owner != b.Owner || a.Programmer != b.Programmer || a.VerbLoc != b.VerbLoc ||
 		a.VerbName != b.VerbName || a.This != b.This:
