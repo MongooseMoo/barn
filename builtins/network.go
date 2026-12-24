@@ -125,6 +125,8 @@ type queueInputObserver interface {
 
 type offlineInputObserver interface {
 	OfflineInputInfo(player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool)
+	// OfflineInputPlayers lists the players OfflineInputInfo has a queue for.
+	OfflineInputPlayers() []types.ObjID
 }
 
 // offlineInput describes the input queue of a player without a connection.

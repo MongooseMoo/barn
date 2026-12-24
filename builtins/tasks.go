@@ -660,6 +660,12 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 				add(p)
 			}
 		}
+		// So does an object without a connection that has input waiting.
+		if observer, ok := hostOf(ctx).InputForcer.(offlineInputObserver); ok {
+			for _, p := range observer.OfflineInputPlayers() {
+				add(p)
+			}
+		}
 		if mgr := taskManagerOf(ctx); mgr != nil {
 			defer ctx.StoreTxn.ObserveTaskQueue()()
 			connected := len(players)
@@ -705,7 +711,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		inputBytes, usage, lastInputTaskID, offline = offlineInput(ctx, target)
 	}
-	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 && !activeBackground && !offline {
+	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline {
 		return types.Ok(types.NewInt(0))
 	}
 	var handler types.ObjID
