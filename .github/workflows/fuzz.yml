@@ -652,8 +652,62 @@ jobs:
 
       - *failure-reporter
 
+  # The package tests under the race detector, in random order and on random
+  # processor counts. ci.yml race-tests three packages, once each.
+  races:
+    needs: route
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.route.outputs.campaign == 'native-and-toast' }}
+    name: RaceHunt
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    timeout-minutes: 60
+    env:
+      GOCACHE: ${{ github.workspace }}/.fuzz/go-cache/${{ github.run_id }}-RaceHunt
+      FUZZ_TARGET: RaceHunt
+      FUZZ_PACKAGE: ./scripts
+    steps:
+      - *check-null
+      - *comparison-checkout
+      - *comparison-go
+      - name: Hunt data races
+        id: campaign
+        run: |
+          export TMPDIR="/dev/shm/barn-fuzz-$GITHUB_RUN_ID-RaceHunt"
+          rm -rf "$RUNNER_TEMP/fuzz-logs"
+          mkdir -p "$TMPDIR"
+          python3 scripts/race_hunt.py --minutes 30 --seed "$GITHUB_RUN_ID" \
+            --jobs "$(( (${BARN_FUZZ_WORKERS:-4} + 3) / 4 ))" --logs "$RUNNER_TEMP/fuzz-logs" --out race-hunt
+
+      - name: Keep the finding logs with the evidence
+        if: always()
+        run: |
+          mkdir -p race-hunt
+          rm -rf race-hunt/bin
+          if [ -d "$RUNNER_TEMP/fuzz-logs" ]; then cp -r "$RUNNER_TEMP/fuzz-logs" race-hunt/logs; fi
+
+      - name: Upload race evidence
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failure-RaceHunt
+          path: race-hunt/
+          if-no-files-found: error
+          retention-days: 30
+
+      - *failure-reporter
+
+      - name: Remove this job's disposable build cache
+        if: always()
+        run: |
+          chmod -R u+w "$GOCACHE" && rm -rf -- "$GOCACHE"
+          rm -rf -- "/dev/shm/barn-fuzz-$GITHUB_RUN_ID-RaceHunt"
+
   accept:
-    needs: [route, fuzz, differential, worlds, cross-engine]
+    needs: [route, fuzz, differential, worlds, cross-engine, races]
     # Findings keep their jobs red. This job instead judges whether the cycle
     # completed measured work with its evidence kept; replenishment needs it.
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.route.result == 'success' }}
@@ -687,6 +741,11 @@ jobs:
         with:
           name: fuzz-failure-ToastCrossEngineCheckpoint
           path: fuzz-cross-engine
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.route.outputs.campaign == 'native-and-toast'
+        with:
+          name: fuzz-failure-RaceHunt
+          path: race-hunt
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           FUZZ_CAMPAIGN: ${{ needs.route.outputs.campaign }}

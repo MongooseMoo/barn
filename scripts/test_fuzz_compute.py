@@ -27,6 +27,8 @@ WORLDS = "Compare Barn-written worlds in Toast"
 # accept() writes the worlds comparison's results with the differ's unless told.
 SAME = object()
 CROSS_ENGINE = "ToastCrossEngineCheckpoint"
+RACES = "RaceHunt"
+HUNT = "Hunt data races"
 RESUME = "Resume retained suspended stacks on the other engine"
 CLEAN_BUILTIN_CENSUS = {"newly_zero": [], "newly_covered": []}
 
@@ -278,7 +280,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("    if: github.event_name == 'schedule' && vars.FUZZ_CONTINUOUS_ENABLED == 'true'", controller)
 
     def accept(self, jobs, lanes, outcome="success", campaign="native-and-toast", memories=None,
-               cross_engine="default", builtins=CLEAN_BUILTIN_CENSUS, worlds=SAME):
+               cross_engine="default", builtins=CLEAN_BUILTIN_CENSUS, worlds=SAME, races="default"):
         """Accept a cycle of jobs. The cross-engine comparison, unless jobs
         names it, is skipped with no results in a native-only cycle and passed
         otherwise; cross_engine is its results outcome (None: no file). The
@@ -290,8 +292,15 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
             jobs = jobs + [job(CROSS_ENGINE, "skipped" if campaign == "native-only" else "success")]
         if not any(entry["name"] == "ToastReadsBarnDatabase" for entry in jobs):
             jobs = jobs + [job("ToastReadsBarnDatabase", "skipped" if campaign == "native-only" else "success")]
+        if not any(entry["name"] == RACES for entry in jobs):
+            jobs = jobs + [job(RACES, "skipped" if campaign == "native-only" else "success")]
+        if races == "default":
+            races = None if campaign == "native-only" else "success"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if races is not None:
+                (root / "race-hunt").mkdir()
+                (root / "race-hunt/results.json").write_text(json.dumps({"summary": {"outcome": races}}))
             for target, census in lanes.items():
                 lane = root / ".fuzz/retained/vm" / target
                 lane.mkdir(parents=True)
@@ -401,6 +410,26 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
                                   campaign="native-only", cross_engine="success")
         self.assertIn(f"{CROSS_ENGINE}: native-only requires a skipped comparison", native_only["error"])
 
+    def test_race_finding_is_accepted_and_an_unfinished_hunt_is_not(self):
+        lanes = {"FuzzA": {"completed_executions": 5, "campaign": "clean"}}
+        base = [job("FuzzA"), job("ToastDifferential")]
+        self.assertNotIn("error", self.accept(base + [job(RACES, "failure", HUNT)], lanes, races="finding"))
+        for name, races, outcome in (("setup", job(RACES, "failure", HUNT), None),
+                                     ("no run finished", job(RACES, "failure", HUNT), "inconclusive"),
+                                     ("success with a finding", job(RACES), "finding")):
+            with self.subTest(name):
+                self.assertIn(RACES, self.accept(base + [races], lanes, races=outcome).get("error", ""))
+
+    def test_race_job_is_the_one_accept_judges(self):
+        fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        races = fuzz.split("\n  races:\n")[1].split("\n  accept:\n")[0]
+        self.assertIn(f"\n    name: {RACES}\n", races)
+        self.assertIn(f"- name: {HUNT}\n        id: campaign\n", races)
+        self.assertIn('--logs "$RUNNER_TEMP/fuzz-logs" --out race-hunt', races)
+        self.assertIn(f"name: fuzz-failure-{RACES}\n          path: race-hunt/", races)
+        self.assertIn("- *failure-reporter", races)
+        self.assertIn(f"name: fuzz-failure-{RACES}\n          path: race-hunt\n", fuzz.split("\n  accept:\n")[1])
+
     def test_builtin_census_change_rejects_the_cycle(self):
         jobs, lanes = [job("FuzzA"), job("ToastDifferential")], {"FuzzA": {"completed_executions": 5, "campaign": "clean"}}
         for builtins, message in (
@@ -508,7 +537,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
 
     def test_cross_engine_job_is_the_comparison_accept_judges(self):
         fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text()
-        cross = fuzz.split("\n  cross-engine:\n")[1].split("\n  accept:\n")[0]
+        cross = fuzz.split("\n  cross-engine:\n")[1].split("\n  races:\n")[0]
         accept = fuzz.split("\n  accept:\n")[1].split("\n  successor:\n")[0]
         self.assertIn(f"\n    name: {CROSS_ENGINE}\n", cross)
         self.assertNotIn("\n    strategy:", cross)
@@ -522,7 +551,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("- *failure-reporter", cross)
         self.assertIn("name: fuzz-corpus-FuzzSuspendedStackCheckpoint", cross)
         self.assertIn(".fuzz/retained/vm/FuzzSuspendedStackCheckpoint/inputs", cross)
-        self.assertIn("needs: [route, fuzz, differential, worlds, cross-engine]", accept)
+        self.assertIn("needs: [route, fuzz, differential, worlds, cross-engine, races]", accept)
         self.assertIn(f"name: fuzz-failure-{CROSS_ENGINE}\n          path: fuzz-cross-engine\n", accept)
         compute = (ROOT / "scripts/fuzz_compute.cjs").read_text()
         self.assertIn(f"{{name: '{CROSS_ENGINE}', step: '{RESUME}',\n   results: 'fuzz-cross-engine/results.json'}}",

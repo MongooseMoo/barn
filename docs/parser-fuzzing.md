@@ -187,6 +187,14 @@ dedicated campaign with:
 gh workflow run fuzz.yml --ref master -f compute-mode=dedicated-once -f campaign=native-only
 ```
 
+A `native-and-toast` cycle also runs `RaceHunt` (`scripts/race_hunt.py`): for
+thirty minutes, the package tests built with Go's race detector, in random
+package and test order and on two to eight processors. Each data race and crash
+becomes an issue naming both accesses and the command that ran it. A test that
+only fails is reported when it fails again alone; otherwise it is listed as
+`unconfirmed` in the `fuzz-failure-RaceHunt` artifact. Two tests that measure
+time or allocations are skipped, because the race detector changes both.
+
 Each native job starts with an isolated public-only fuzz cache and clears
 `BARN_FUZZ_CORPUS`. `scripts/fuzz_retention.py` restores retained records,
 captures successful interesting inputs as well as testdata findings, verifies
