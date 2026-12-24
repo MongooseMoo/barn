@@ -377,7 +377,6 @@ func (vm *VM) executeRange() error {
 	case types.TYPE_STR:
 		startIdx := start.Int()
 		endIdx := end.Int()
-		s := collection.Str()
 		length := int64(collection.StrCharLen())
 
 		if startIdx > endIdx {
@@ -391,11 +390,7 @@ func (vm *VM) executeRange() error {
 			return newMooError(types.E_RANGE, "string range end out of range")
 		}
 
-		if collection.StrIsSingleByte() {
-			vm.Push(types.NewStr(s[startIdx-1 : endIdx]))
-		} else {
-			vm.Push(types.NewStr(types.CharSlice(s, int(startIdx-1), int(endIdx))))
-		}
+		vm.Push(collection.StrSlice(int(startIdx-1), int(endIdx)))
 		return nil
 
 	case types.TYPE_MAP:

@@ -1375,6 +1375,61 @@ func TestBytecodeMapRangeIntegerEndpointsAreKeys(t *testing.T) {
 	}
 }
 
+func trimStringFront(machine *VM, s types.Value) (types.Value, error) {
+	machine.Push(s)
+	machine.Push(types.NewInt(2))
+	machine.Push(types.NewInt(int64(s.StrCharLen())))
+	err := machine.executeRange()
+	if err != nil {
+		return types.None, err
+	}
+	return machine.Pop(), nil
+}
+
+func TestStringFrontSlice(t *testing.T) {
+	m := NewVM(nil, nil)
+	for _, raw := range []string{strings.Repeat("abcd", 5000), strings.Repeat("\xff", 520), "aλ日", "x"} {
+		s := types.NewStr(raw)
+		got, err := trimStringFront(m, s)
+		if err != nil || got.Str() != raw[1:] || got.StrCharLen() != types.CharCount(raw[1:]) {
+			t.Fatalf("slice of %d bytes: length %d, err %v", len(raw), got.StrCharLen(), err)
+		}
+	}
+	source := types.NewStr(strings.Repeat("abcd", 5000))
+	allocs := testing.AllocsPerRun(3, func() {
+		s := source
+		for range 512 {
+			var err error
+			s, err = trimStringFront(m, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("512 single-byte slices allocated %.0f times", allocs)
+	}
+}
+
+func BenchmarkStringFrontSlice(b *testing.B) {
+	m := NewVM(nil, nil)
+	source := types.NewStr(strings.Repeat("abcd", 5000))
+	b.ReportAllocs()
+	for b.Loop() {
+		s := source
+		for range 20000 {
+			var err error
+			s, err = trimStringFront(m, s)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		if s.Str() != "" {
+			b.Fatal("nonempty remainder")
+		}
+	}
+}
+
 func TestBytecodeMapRangeAcceptsAnonymousKeyEndpoints(t *testing.T) {
 	anon := types.NewAnon(123)
 	mapping := types.NewMap([][2]types.Value{

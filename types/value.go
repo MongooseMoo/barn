@@ -49,6 +49,7 @@ type Value struct {
 	n            uint64
 	tag          int32
 	finalization uint8
+	singleByte   bool // An inline string slice known to have one byte per character.
 }
 
 // Internal tags, deliberately negative so they never collide with — and are
