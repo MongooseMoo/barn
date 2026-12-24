@@ -10,7 +10,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// registerLoop translates a straight-line range body on its first back edge.
+// registerLoop translates a range body on its first back edge.
 // The program stays immutable. Every exit maps to the canonical range check:
 // scratch results become visible together only after a complete iteration.
 // The dispatcher executes any declined iteration, including the first one
@@ -22,6 +22,7 @@ type registerLoop struct {
 	ticks              int64
 	next, end, visible byte
 	typeFailed         bool
+	branches           bool
 	inputs             []registerInput
 	ops                []registerOp
 	stores             []registerStore
@@ -57,6 +58,9 @@ const (
 	regStringPrepend
 	regIndexSet
 	regRequireFalse
+	regJump
+	regJumpFalse
+	regJumpTrue
 	registerCount    = 32
 	registerCallArgs = 4
 )
@@ -109,6 +113,8 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			ticks += bytecode.StaticTicks(bytecode.TickKind(op))
 		}
 		switch op {
+		case bytecode.OP_JUMP_IF_FALSE_WIDE, bytecode.OP_AND_WIDE, bytecode.OP_OR_WIDE, bytecode.OP_NOT:
+			return l.deriveBranches(frame, pc+18, stop)
 		case bytecode.OP_GET_VAR:
 			slot := code[at]
 			at++
@@ -376,10 +382,14 @@ func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 		if in.slot >= 0 {
 			v = locals[in.slot]
 		}
-		if v.IsUnbound() || v.MayHoldFinalizable() {
+		if (!l.branches && v.IsUnbound()) || v.MayHoldFinalizable() {
 			return
 		}
 		regs[in.reg] = v
+	}
+	if l.branches {
+		l.runBranches(vm, frame, &regs, first.Int(), last.Int(), budget)
+		return
 	}
 	if len(l.verbs) != 0 && !l.admitVerbs(vm, frame, &regs) {
 		return

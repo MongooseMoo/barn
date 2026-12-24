@@ -65,6 +65,14 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		quota        bool
 	}{
 		{"integer expressions", "x = 1; for i in [1..1500] y = x; x = (x * 3 + i) % 101; endfor return {x,y,i};", false},
+		{"branch register pressure", "c=0; for i in [1..100] if(i%2) c=" + strings.Repeat("i+(", 17) + "i" + strings.Repeat(")", 17) + "; endif c=c" + strings.Repeat("+1", 14) + "; endfor return c;", false},
+		{"branch count", "c=0; for i in [1..1500] if(i%2==0) c=c+1; endif endfor return c;", false},
+		{"branch maximum", "m=0; for i in [1..1500] x=i%1000; if(x>m) m=x; endif endfor return {m,x};", false},
+		{"branch updates", "a=1; b=2; for i in [1..1500] if(i%2) a=b; b=i; else b=a+1; endif x=a+b; endfor return {x,a,b};", false},
+		{"branch short circuit", "c=0; for i in [1..1500] if(i==5 || (i!=7 && 20/(i-5))) c=c+1; endif endfor return c;", false},
+		{"branch ternary", "c=0; for i in [1..1500] c=c+(i%3 ? 1 | 2); endfor return c;", false},
+		{"branch skipped store", "c=0; for i in [1..1500] if(!c) c=1; else if(i>1500) a=i; endif endif endfor return c;", false},
+		{"branch partial failure", "c=0; try for i in [1..1500] c=c+1; if(i>2) x=5/(i-50); endif endfor except e (E_DIV) return {c,x,i,e[1]}; endtry return 0;", false},
 		{"bitwise", "a=-6; for i in [1..1500] x=a &. i; y=a |. i; z=a ^. i; endfor return {x,y,z,i};", false},
 		{"bitwise type change", "a=1; b=2; try for i in [1..100] x=a &. i; a=b; b=1.0; endfor except (E_TYPE) return {x,i}; endtry return 0;", false},
 		{"comparisons", `a=#5; b=1.5; c=E_TYPE; d="ABC"; e={1,"A"}; f={1,"a"};
@@ -328,6 +336,33 @@ func benchmarkRegisterLoop(b *testing.B, name, source string) {
 func BenchmarkRegisterBitwise(b *testing.B) {
 	for _, op := range []string{"&.", "|.", "^.", "+"} {
 		benchmarkRegisterLoop(b, op, "a=-6; for i in [1..2000000] x=a "+op+" i; endfor return x;")
+	}
+}
+
+var conditionalBodies = []string{
+	"if(i%2==0) c=c+1; endif",
+	"x=i%1000; if(x>c) c=x; endif",
+	"if(#1==#2) c=c+1; endif",
+	"if(x>1.0) c=1; endif",
+	"if(!c) c=0; endif",
+	"c=c+(i>5 ? 1 | 2);",
+	"if(i==0 || i>5) c=c+1; endif",
+}
+
+func TestRegisterConditional(t *testing.T) {
+	for _, body := range conditionalBodies {
+		m, f := startRegisterLoop(t, "x=2.0; c=0; for i in [1..30] "+body+" endfor return c;")
+		var loop registerLoop
+		loop.run(m, f, f.IP)
+		if loop.ticks == 0 || f.Locals[loop.next].Int() != 31 {
+			t.Errorf("did not batch %s", body)
+		}
+	}
+}
+
+func BenchmarkRegisterConditional(b *testing.B) {
+	for _, body := range conditionalBodies {
+		benchmarkRegisterLoop(b, body, "x=2.0; c=0; for i in [1..300000] "+body+" endfor return c;")
 	}
 }
 
