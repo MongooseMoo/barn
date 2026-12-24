@@ -30,7 +30,18 @@ their world through `$porting_utils:export()`, and all three must match.
 - Barn must be built with `-tags aspell`; without it, calls to spellcheck() are
   rewritten to call_function() on load and the verbs differ.
 
+## Surprises
+
+- Barn's export slowed as it went. A CPU profile gave 71% to measuring call
+  arguments (`vm.checkArgList` to `StoreTxn.measureQuotaValue`) and 15% to
+  `beginIrreversible` at file writes. Both walked the exporter's one map of all
+  numbered WAIFs, again after every addition. Toast remembers a value's size
+  until it changes; Barn remembers it only within a transaction, so a task that
+  passes a large WAIF-holding value to a call walks it once per task. Measure
+  that under live load in the rehearsal.
+- The exporter now numbers values in tables of 1000 (`known_number`,
+  `add_number`) and writes 200 records at a time (`flush_lines`).
+
 ## Next step
 
-Make Barn's own export finish in reasonable time (it slows as it goes), then
-add the three-export command.
+Rerun Barn's export with the new exporter, then add the three-export command.
