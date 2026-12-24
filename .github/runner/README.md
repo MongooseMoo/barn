@@ -122,12 +122,13 @@ in the guest. A Windows CRLF token line is normalized before registration. An
 already configured listener cannot be overwritten by the installation script.
 
 The runner user cannot install packages. `user-data.example` installs the
-ToastDifferential job's Toast build dependencies through cloud-init. The first
-guest was provisioned before nettle-dev, libargon2-dev, libaspell-dev and
-libjemalloc-dev were in that list, so root installed them afterwards with:
+ToastDifferential job's Toast build dependencies and the ElleHunt job's Graphviz
+through cloud-init. The first guest was provisioned before nettle-dev,
+libargon2-dev, libaspell-dev, libjemalloc-dev and graphviz were in that list, so
+root installed them afterwards with:
 
 ```sh
-DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends nettle-dev libargon2-dev libaspell-dev libjemalloc-dev
+DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends nettle-dev libargon2-dev libaspell-dev libjemalloc-dev graphviz
 ```
 
 Read the group policy back from GitHub before assigning work. Prove both actual
