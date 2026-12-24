@@ -74,6 +74,11 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"branch skipped store", "c=0; for i in [1..1500] if(!c) c=1; else if(i>1500) a=i; endif endif endfor return c;", false},
 		{"branch partial failure", "c=0; try for i in [1..1500] c=c+1; if(i>2) x=5/(i-50); endif endfor except e (E_DIV) return {c,x,i,e[1]}; endtry return 0;", false},
 		{"bitwise", "a=-6; for i in [1..1500] x=a &. i; y=a |. i; z=a ^. i; endfor return {x,y,z,i};", false},
+		{"shift power complement", "for i in [1..1500] x=~i; y=x >> (i%65); z=i << (i%65); a=i^3; endfor return {x,y,z,a};", false},
+		{"shift overflow", "try for i in [1..70] x=i >> i; endfor except e (ANY) return {i,x,e[1..3]}; endtry return 0;", false},
+		{"shift negative", "try for i in [1..70] x=i << (5-i); endfor except e (E_INVARG) return {i,x,e[1..3]}; endtry return 0;", false},
+		{"negative exponent", "for i in [1..8] x=i ^ (5-i); endfor return x;", false},
+		{"complement type", "a=1; b=2; try for i in [1..10] x=~a; a=b; b=1.0; endfor except e (E_TYPE) return {i,x,e[1..3]}; endtry return 0;", false},
 		{"bitwise type change", "a=1; b=2; try for i in [1..100] x=a &. i; a=b; b=1.0; endfor except (E_TYPE) return {x,i}; endtry return 0;", false},
 		{"comparisons", `a=#5; b=1.5; c=E_TYPE; d="ABC"; e={1,"A"}; f={1,"a"};
 			for i in [1..1500]
@@ -258,6 +263,9 @@ func TestRegisterBitwise(t *testing.T) {
 		{"&.", 2},
 		{"|.", -2},
 		{"^.", -4},
+		{"<<", -384},
+		{">>", 288230376151711743},
+		{"^", 46656},
 	} {
 		t.Run(tc.op, func(t *testing.T) {
 			m, f := startRegisterLoop(t, "a=-6; for i in [1..6] x=a "+tc.op+" i; endfor return x;")
@@ -270,6 +278,34 @@ func TestRegisterBitwise(t *testing.T) {
 				t.Fatalf("got %v, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRegisterComplement(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..6] x=~i; endfor return x;")
+	var loop registerLoop
+	loop.run(m, f, f.IP)
+	if loop.ticks == 0 || f.Locals[loop.next].Int() != 7 || f.Locals[loop.stores[0].slot].Int() != -7 {
+		t.Fatal("complement did not batch correctly")
+	}
+}
+
+func TestScalarMembershipTypeAndPosition(t *testing.T) {
+	m := NewVM(nil, nil)
+	for _, value := range []types.Value{types.NewObj(2), types.NewErr(types.E_ARGS)} {
+		list := types.NewList([]types.Value{types.NewInt(value.Int()), value, value})
+		if m.listIndex(value, list) != 2 || m.listIndex(value, types.NewEmptyList()) != 0 {
+			t.Fatalf("wrong first match for %v", value)
+		}
+	}
+}
+
+func BenchmarkIntegerOperators(b *testing.B) {
+	for _, expr := range []string{"i >> 1", "i << 1", "~i", "i ^ 2"} {
+		benchmarkRegisterLoop(b, expr, "c=0; for i in [1..300000] c=c+("+expr+"); endfor return c;")
+	}
+	for _, expr := range []string{"#100", "E_ARGS"} {
+		benchmarkRegisterLoop(b, expr, "l={}; for i in [1..100] l={@l,toobj(i)}; endfor c=0; for i in [1..50000] c=c+("+expr+" in l); endfor return c;")
 	}
 }
 

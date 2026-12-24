@@ -263,16 +263,21 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			// The call checks its whole argument list. When that is over the
 			// limit the iteration declines, and this check runs in its place.
 			at++
-		case bytecode.OP_NEG:
+		case bytecode.OP_NEG, bytecode.OP_BITNOT:
 			if sp < 1 || next >= registerCount-1 {
 				return false
 			}
-			l.inputs = append(l.inputs, registerInput{slot: -1, value: types.NewInt(0), reg: next})
-			l.ops = append(l.ops, registerOp{fkSub, next, stack[sp-1], next + 1})
+			kind, left := uint8(fkSub), int64(0)
+			if op == bytecode.OP_BITNOT {
+				kind, left = fkBitXor, -1
+			}
+			l.inputs = append(l.inputs, registerInput{slot: -1, value: types.NewInt(left), reg: next})
+			l.ops = append(l.ops, registerOp{kind, next, stack[sp-1], next + 1})
 			stack[sp-1] = next + 1
 			next += 2
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD,
 			bytecode.OP_BITAND, bytecode.OP_BITOR, bytecode.OP_BITXOR,
+			bytecode.OP_SHL, bytecode.OP_SHR, bytecode.OP_POW,
 			bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_EQ, bytecode.OP_NE, bytecode.OP_LE, bytecode.OP_GE:
 			if sp < 2 {
 				return false
