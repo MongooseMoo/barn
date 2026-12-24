@@ -6,6 +6,7 @@ import (
 	"regexp/syntax"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MongooseMoo/barn/types"
@@ -191,11 +192,18 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 	ref := *re
 	ref.re2, ref.prefilter = nil, nil
 	sub := types.NewStr(subject)
-	got := pcreMatch(ctx, re, sub, findAll, time.Now().Add(pcreMatchTimeout))
-	want := pcreMatch(ctx, &ref, sub, findAll, time.Now().Add(pcreMatchTimeout))
+	// Compare match semantics, including PCRE2's work limits. With two
+	// independent wall clocks even identical PCRE2 searches can disagree
+	// under load. TestPcreSearchHonorsElapsedBudget covers real deadlines.
+	var got, want types.Result
+	synctest.Test(t, func(*testing.T) {
+		deadline := time.Now().Add(pcreMatchTimeout)
+		got = pcreMatch(ctx, re, sub, findAll, deadline)
+		want = pcreMatch(ctx, &ref, sub, findAll, deadline)
+	})
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
 		// PCRE2 can reach its match limit on an ASCII subject.
-		// The faster Go regexp path may finish within the same budget.
+		// The linear Go regexp path has no such backtracking limit.
 		return
 	}
 	if got.Error != want.Error || got.Val.String() != want.Val.String() {

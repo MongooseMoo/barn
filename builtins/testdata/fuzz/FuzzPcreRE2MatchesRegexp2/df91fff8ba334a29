@@ -1,0 +1,5 @@
+go test fuzz v1
+string("([\x01-\xf5z]+)*([0-9])")
+string("\xffhethe\xd4m$\x1e~\xb6r\x10thf\x87t\xb4\xb4\xb4")
+bool(true)
+bool(true)
