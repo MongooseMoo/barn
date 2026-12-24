@@ -108,7 +108,7 @@ jobs:
     name: Campaign run (${{ matrix.part }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && ((github.event.pull_request.head.repo.full_name == github.repository && vars.PR_RUNNER_LABELS) || '["ubuntu-latest"]')) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 180 || 20 }}
     strategy:
       fail-fast: false
@@ -238,7 +238,7 @@ jobs:
     name: Stage run (${{ matrix.part }})
     needs: tested
     if: needs.tested.outputs.hit != 'true'
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && ((github.event.pull_request.head.repo.full_name == github.repository && vars.PR_RUNNER_LABELS) || '["ubuntu-latest"]')) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.extended) && 180 || 20 }}
     strategy:
       fail-fast: false
