@@ -8,7 +8,7 @@ A task that the server started itself takes priority after one expensive lost
 commit, as a forked task already does.
 
 - [x] The new test fails on master and passes here | `go test ./engine -run ServerTaskEscalates` | Done when: ok | Evidence: ok; without the change 64 attempts instead of 2
-- [ ] The saved world's startup task loses at most a few attempts | the startup run on the saved world | Done when: its log shows them
+- [x] The saved world's startup task loses at most a few attempts | the startup run on the saved world | Done when: its log shows them | Evidence: 5 lost attempts instead of 11, slice 26 s instead of 50 s
 - [ ] CI is green | `gh pr checks --watch` | Done when: no failing check
 - [ ] Merged | `gh pr view --json state` | Done when: MERGED
 
@@ -25,6 +25,13 @@ Player commands and input keep their rule.
 - "Not from a player" replaces "forked": the forked-only limit was chosen to
   keep heavy player commands from serializing the server.
 
+## Surprises
+
+- It still loses 5: that slice reads the existence of a million object
+  numbers, so each retry can lose to a different new object. Taking the
+  exclusive gate instead would hold every other commit for 3 seconds. The game
+  verb now yields every 0.2 s, which removes the case.
+
 ## Next step
 
-Run the saved world, open the PR.
+Watch CI, merge.
