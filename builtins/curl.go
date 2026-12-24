@@ -161,14 +161,14 @@ func checkedCurlProxy(proxy *neturl.URL, err error) (*neturl.URL, error) {
 func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLimit int, client *http.Client) types.Result {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
-		return curlErrorMap(types.E_INVARG, err.Error())
+		return errorMap(types.E_INVARG, err.Error())
 	}
 	if !curlHTTPProtocol(parsed) {
-		return curlErrorMap(types.E_INVARG, "unsupported protocol")
+		return errorMap(types.E_INVARG, "unsupported protocol")
 	}
 	req, err := http.NewRequestWithContext(ctx, opts.method, rawURL, bytes.NewReader(opts.body))
 	if err != nil {
-		return curlErrorMap(types.E_INVARG, err.Error())
+		return errorMap(types.E_INVARG, err.Error())
 	}
 	req.Header = opts.headers.Clone()
 	var headers bytes.Buffer
@@ -222,7 +222,7 @@ func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLim
 			return curlQuota()
 		}
 		if parsed.IsError() {
-			return curlErrorMap(types.E_INVARG, "Response body is not valid JSON")
+			return errorMap(types.E_INVARG, "Response body is not valid JSON")
 		}
 		body = parsed.Val
 	} else {
@@ -300,10 +300,10 @@ func curlResponseQuota(limit, stringLimit int) types.Result {
 	if stringLimit > 0 && limit == stringLimit {
 		return curlQuota()
 	}
-	return curlErrorMap(types.E_QUOTA, "Response exceeded the maximum allowed size")
+	return errorMap(types.E_QUOTA, "Response exceeded the maximum allowed size")
 }
 
-func curlErrorMap(code types.ErrorCode, message string) types.Result {
+func errorMap(code types.ErrorCode, message string) types.Result {
 	return types.Ok(types.NewMap([][2]types.Value{
 		{types.NewStr("error"), types.NewErr(code)},
 		{types.NewStr("message"), types.NewStr(message)},
@@ -312,9 +312,9 @@ func curlErrorMap(code types.ErrorCode, message string) types.Result {
 
 func curlTransferError(ctx context.Context, err error) types.Result {
 	if ctx.Err() != nil {
-		return curlErrorMap(types.E_INTRPT, "Transfer aborted")
+		return errorMap(types.E_INTRPT, "Transfer aborted")
 	}
-	return curlErrorMap(types.E_INVARG, err.Error())
+	return errorMap(types.E_INVARG, err.Error())
 }
 
 func curlDescriptors() []Descriptor {
