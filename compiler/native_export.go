@@ -346,7 +346,9 @@ func nativeVariable(frame task.VMFrameSnapshot, name string) (types.Value, bool)
 		}
 		return types.NewObj(frame.Caller), true
 	case "verb":
-		return types.NewStr(frame.Verb), true
+		// The activation keeps a waif verb's ":"; its variable does not
+		// (execute.cc call_verb2).
+		return types.NewStr(strings.TrimPrefix(frame.Verb, ":")), true
 	case "args":
 		return types.NewList(append([]types.Value(nil), frame.Args...)), true
 	case "true":

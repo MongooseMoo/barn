@@ -773,3 +773,74 @@ func TestQueuedForkCheckpointsDefinerTypeWhereToastReadsDebug(t *testing.T) {
 		})
 	}
 }
+
+// A frame paused in a fork body holds its whole verb's variables, as Toast's
+// does: tid and x are not named in the body, and a task loaded from a
+// checkpoint and written again must still carry them.
+func TestReloadedForkBodyKeepsItsVerbsVariables(t *testing.T) {
+	store := newToastExportStore(t, nil)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	suspended := pauseBarnTask(t, rt, "x = {7};\nfork tid (0)\ny = 1;\nsuspend(100);\n#0.log = y;\nendfork\nreturn {tid, x};")
+	rt.Stop()
+	for range 2 {
+		if len(suspended) != 1 || len(suspended[0].VM.Frames) != 1 || suspended[0].VM.Frames[0].Native == nil {
+			t.Fatal("the fork was not written in Toast's form")
+		}
+		frame := suspended[0].VM.Frames[0]
+		for name, want := range map[string]types.Value{
+			"x": types.NewList([]types.Value{types.NewInt(7)}), "tid": types.NewInt(suspended[0].ID), "y": types.NewInt(1),
+		} {
+			index := slices.Index(frame.Program.VarNames, name)
+			if index < 0 || !frame.Locals[index].Equal(want) {
+				t.Fatalf("frame variables %v = %v, want %s = %s", frame.Program.VarNames, frame.Locals, name, want)
+			}
+		}
+		path := filepath.Join(t.TempDir(), "barn.db")
+		if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := dbformat.LoadDatabase(path + ".new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store, err = reloaded.NewStoreFromDatabase(); err != nil {
+			t.Fatal(err)
+		}
+		rt = newTestRuntimeWithBuiltins(t, store)
+		if err := rt.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+			t.Fatal(err)
+		}
+		_, suspended = rt.TaskSnapshots()
+		rt.Stop()
+	}
+}
+
+// Toast leaves the ":" of a waif verb's name out of the verb variable and
+// keeps it in the activation (execute.cc call_verb2).
+func TestExportedWaifVerbVariableHasNoColon(t *testing.T) {
+	store := newToastExportStore(t, nil)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	outcome := rt.Eval(2, []string{
+		`player.programmer = 1;`,
+		`c = create(#-1);`,
+		`add_verb(c, {player, "xd", "new"}, {"this", "none", "this"});`,
+		`set_verb_code(c, "new", {"return new_waif();"});`,
+		`add_verb(c, {player, "xd", ":nap"}, {"this", "none", "this"});`,
+		`set_verb_code(c, ":nap", {"suspend(100);"});`,
+		`#0.log = c:new();`,
+	})
+	if outcome.Panic != nil || outcome.Result.Flow != types.FlowReturn {
+		t.Fatalf("setup eval: %+v", outcome)
+	}
+	suspended := pauseBarnTask(t, rt, "#0.log:nap();")
+	rt.Stop()
+	frames := suspended[0].VM.Frames
+	frame := frames[len(frames)-1]
+	if frame.Native == nil || frame.Verb != ":nap" {
+		t.Fatalf("top frame is verb %q, native %v; want :nap in Toast's form", frame.Verb, frame.Native)
+	}
+	index := slices.Index(frame.Program.VarNames, "verb")
+	if index < 0 || !frame.Locals[index].Equal(types.NewStr("nap")) {
+		t.Fatalf("variables %v = %v, want verb = \"nap\"", frame.Program.VarNames, frame.Locals)
+	}
+}
