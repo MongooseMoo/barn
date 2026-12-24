@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/internal/app"
 	"github.com/MongooseMoo/barn/internal/buildinfo"
 	"github.com/MongooseMoo/barn/internal/cli"
 )
@@ -64,6 +65,28 @@ func TestNamedLogFlagWritesCommandLog(t *testing.T) {
 	log, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(log), "NAMED-CLI") {
 		t.Fatalf("named log = %q, %v", log, err)
+	}
+}
+
+func TestEmptyOfflineOperand(t *testing.T) {
+	for _, name := range []string{"eval", "dump", "verb-code", "list-verbs", "obj-info", "dump-obj-raw", "verb-lookup", "ancestry", "grep-verbs"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := app.DefaultConfig()
+			cfg.DatabasePath = filepath.Join(dir, "missing.db")
+			script := filepath.Join(dir, "serve-only.moo")
+			cfg.StartScript = &script // Stop accidental startup before listener reservation.
+			log := filepath.Join(dir, "command.log")
+			var out bytes.Buffer
+			args := []string{name, "--log-dir=", "--log-file", log, ""}
+			code := cli.Execute(rootWithConfig(cfg), args, &out, &out)
+			if code != cli.ExitUsage || !strings.Contains(out.String(), "empty") {
+				t.Errorf("exit %d, output %q, want usage error for empty argument", code, out.String())
+			}
+			if _, err := os.Stat(log); !os.IsNotExist(err) {
+				t.Errorf("command reached logging setup: %v", err)
+			}
+		})
 	}
 }
 
