@@ -203,6 +203,13 @@ only fails is reported when it fails again alone; otherwise it is listed as
 `unconfirmed` in the `fuzz-failure-RaceHunt` artifact. Two tests that measure
 time or allocations are skipped, because the race detector changes both.
 
+`ElleHunt` (`scripts/elle_hunt.py`) runs beside it for thirty minutes. Each run
+takes a seed no cycle used before, runs concurrent tasks on random reads, writes
+and object changes, and has Elle check that the committed history is
+serializable. Half the runs also use the race detector. A rejected history
+becomes an issue naming its anomalies and the command with its seed; the history
+itself is in the `fuzz-failure-ElleHunt` artifact.
+
 Each native job starts with an isolated public-only fuzz cache and clears
 `BARN_FUZZ_CORPUS`. `scripts/fuzz_retention.py` restores retained records,
 captures successful interesting inputs as well as testdata findings, verifies

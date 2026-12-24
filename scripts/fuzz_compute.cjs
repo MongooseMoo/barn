@@ -40,9 +40,9 @@ function configure({context, core}) {
 const ACCEPT = 'Accept discovery cycle';
 const DIFFERENTIAL = 'ToastDifferential';
 const SUCCESSOR = 'Submit continuous successor';
-// The jobs that compare Barn with Toast, and the race hunt: the one step that
+// The jobs that compare Barn with Toast, and the two hunts: the one step that
 // may fail, and the results file their artifact carries, whose summary.outcome
-// is success, inconclusive, or divergence (finding, for the race hunt).
+// is success, inconclusive, or divergence (finding, for the hunts).
 const COMPARISONS = [
   {name: DIFFERENTIAL, step: 'Compare retained public source on Barn and Toast',
    results: 'fuzz-differential/results.json'},
@@ -53,6 +53,8 @@ const COMPARISONS = [
    results: 'fuzz-cross-engine/results.json'},
   // The package tests under Go's race detector (scripts/race_hunt.py).
   {name: 'RaceHunt', step: 'Hunt data races', results: 'race-hunt/results.json', found: 'finding'},
+  // New random transaction histories under Elle (scripts/elle_hunt.py).
+  {name: 'ElleHunt', step: 'Hunt isolation anomalies', results: 'elle-hunt/results.json', found: 'finding'},
 ];
 const NOT_LANES = new Set(['Validate compute routing', ACCEPT, SUCCESSOR, ...COMPARISONS.map(c => c.name)]);
 
