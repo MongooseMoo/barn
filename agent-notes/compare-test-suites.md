@@ -8,14 +8,14 @@ Every suite the world declares runs on both servers from one save, and any test
 with another outcome on Barn is known by name.
 
 - [x] The scenario and comparison pass their tests | `python -m unittest test_mongoose_suites_scenario test_bench_players` | Done when: OK | Evidence: with the runner's own tests, 64 ran under Linux, OK
-- [ ] Two suites run on both servers | `python scripts/run_mongoose_gameplay.py --scenario suites --suites "#N,#N"` | Done when: both manifests say complete
+- [x] Two suites run on both servers | `python scripts/run_mongoose_gameplay.py --scenario suites --suites "#N,#N"` | Done when: both manifests say complete | Evidence: both complete, 80 tests each, 0 differ
 - [ ] All suites run, Toast twice | `python scripts/compare_suite_results.py` | Done when: it prints the differences
 - [ ] CI is green | `gh pr checks --watch` | Done when: every check passed
 - [ ] Merged | `gh pr view --json state` | Done when: MERGED
 
 ## State
 
-Scenario, comparison and tests are written. First run on two suites under way.
+Two suites match on both servers. All suites are running in four shares, Toast first.
 
 ## Decisions and why
 
@@ -37,4 +37,4 @@ Scenario, comparison and tests are written. First run on two suites under way.
 
 ## Next step
 
-Read the first run, then run everything.
+Compare the shares of the full run, then fix what differs.
