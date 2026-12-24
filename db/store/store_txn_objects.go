@@ -272,7 +272,8 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 // footprint), saves a detached base in createdObjects for publication, caches a
 // separate read-your-writes image, and stages a commutative children-add on each
 // parent. Commit applies this object's staged writes to the detached base.
-// A numbered create abandoned on retry wastes its id. Anonymous creation
+// A numbered create abandoned on retry gives its id back (ReturnCreatedIDs).
+// Anonymous creation
 // publishes immediately in the separate anonymous directory.
 func (tx *StoreTxn) CreateObject(parents []types.ObjID, owner types.ObjID, anonymous ...bool) (types.ObjID, types.ErrorCode) {
 	if len(anonymous) > 0 && anonymous[0] {

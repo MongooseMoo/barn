@@ -134,13 +134,17 @@ type idAllocator struct {
 	// max (highest non-anon id, for max_object()) and highWater (highest
 	// allocated numbered id, for NextID()) are atomic so a decentralized
 	// committer (holding only store.mu.RLock) can allocate an id and CAS-max them
-	// without the exclusive lock. After NewStore, allocateID(), casMaxID() and
-	// ResetMaxObject() are the only mutators (AddRecycledSlot uses casMaxID).
+	// without the exclusive lock. After NewStore, allocateID(), casMaxID(),
+	// ReturnCreatedIDs() and ResetMaxObject() are the only mutators
+	// (AddRecycledSlot uses casMaxID).
 	// anonHighWater is the highest anonymous identity handed out, at or above
 	// AnonymousIdentityBase-1; allocateAnonymousID and AddAnonymous move it.
 	max           atomic.Int64
 	highWater     atomic.Int64
 	anonHighWater atomic.Int64
+	// returned holds numbers that abandoned creates gave back while a later
+	// number was still allocated, guarded by store.mu.Lock (ReturnCreatedIDs).
+	returned map[types.ObjID]struct{}
 	// Sorted, disjoint ranges of issued anonymous IDs, guarded by issuedMu.
 	// A retired identity stays reserved without retaining an object image.
 	issuedMu        sync.RWMutex

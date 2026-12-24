@@ -72,6 +72,7 @@ func (slice *taskSliceExecution) returnAttempt() {
 	}
 	ctx := slice.executionCtx
 	ctx.StoreTxn.SetConflictSiteFunc(nil)
+	ctx.StoreTxn.ReturnCreatedIDs()
 	ctx.StoreTxn = slice.runtime.store.DirectTxn()
 	slice.startTxn.ReturnSliceSnapshot()
 	slice.startTxn = nil
