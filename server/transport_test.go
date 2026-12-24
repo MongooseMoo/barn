@@ -68,7 +68,7 @@ func TestBufferedTextPreservesModeBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			line, oob, complete, err := transport.ReadBufferedInput()
-			if err != nil || !complete || oob || line != "ab\t\x80" {
+			if err != nil || !complete || oob || line != "ab\t" {
 				t.Fatalf("read %q, oob=%v complete=%v err=%v", line, oob, complete, err)
 			}
 			if tc.next != "" {
@@ -144,6 +144,33 @@ func TestPipeTransportConcurrentSendAndClose(t *testing.T) {
 	}
 	if err := transport.WriteOutput("after close", true); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("WriteLine() after Close() error = %v, want %v", err, net.ErrClosed)
+	}
+}
+
+func TestTextErase(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"lookk\b here\x7f\x7f\x7f\x7fme\r\n", "look me"},
+		{"ab\b\b\bc\r\n", "c"},
+		{"\b\bx\r\n", "x"},
+		{"é界\b🌐\x7f!\n", "é!"},
+		{"a\x80\bb\n", "ab"},
+	} {
+		for _, chunks := range [][]byte{nil, {0}} {
+			transport := NewTCPTransport(&tcpFuzzConn{
+				fakeConn: &fakeConn{bytes.NewReader([]byte(tc.input))},
+				chunks:   chunks,
+			})
+			if got, err := transport.ReadLine(); err != nil || got != tc.want {
+				t.Errorf("input %q, chunks %v: got %q, %v, want %q", tc.input, chunks, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestBinaryPreservesEraseBytes(t *testing.T) {
+	transport := newTestTransport([]byte("a\bb\x7f"))
+	if got, err := transport.ReadChunk(); err != nil || got != "a~08b~7F" {
+		t.Fatalf("binary chunk = %q, %v", got, err)
 	}
 }
 

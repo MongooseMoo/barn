@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/task"
@@ -84,7 +86,7 @@ type TCPTransport struct {
 	closing   atomic.Bool
 	tState    telnetState
 	tCommand  []byte
-	lineBuf   strings.Builder
+	lineBuf   bytes.Buffer
 	lastWasCR bool
 
 	readDeadlineMu      sync.Mutex
@@ -129,9 +131,7 @@ func (t *TCPTransport) ReadBufferedInput() (string, bool, bool, error) {
 	if t.reader.Buffered() == 0 {
 		if err := t.WaitInput(); err != nil {
 			if err == io.EOF && t.lineBuf.Len() > 0 {
-				line := t.lineBuf.String()
-				t.lineBuf.Reset()
-				return line, false, true, nil
+				return t.takeLine(), false, true, nil
 			}
 			return "", false, false, err
 		}
@@ -170,9 +170,7 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 		if err != nil {
 			// If we have partial data and hit EOF, return what we have
 			if err == io.EOF && t.lineBuf.Len() > 0 {
-				line := t.lineBuf.String()
-				t.lineBuf.Reset()
-				return line, false, true, nil
+				return t.takeLine(), false, true, nil
 			}
 			return "", false, true, err
 		}
@@ -206,9 +204,7 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 						t.lastWasCR = false
 					}
 				}
-				line := t.lineBuf.String()
-				t.lineBuf.Reset()
-				return line, false, true, nil
+				return t.takeLine(), false, true, nil
 			} else if b == '\n' {
 				if t.lastWasCR {
 					// LF after CR - ignore (CR already delivered the line)
@@ -216,15 +212,17 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 					continue
 				}
 				// Bare LF also terminates a line
-				line := t.lineBuf.String()
-				t.lineBuf.Reset()
-				return line, false, true, nil
+				return t.takeLine(), false, true, nil
 			} else {
 				t.lastWasCR = false
-				if textByte(b) {
+				if b == '\b' || b == 0x7f {
+					// An empty line has width zero. A malformed trailing byte
+					// consumes just itself, leaving earlier characters intact.
+					_, width := utf8.DecodeLastRune(t.lineBuf.Bytes())
+					t.lineBuf.Truncate(t.lineBuf.Len() - width)
+				} else if textByte(b) {
 					t.lineBuf.WriteByte(b)
 				}
-				// Control characters other than CR/LF/TAB are silently dropped
 			}
 
 		case telnetStateIAC:
@@ -286,6 +284,17 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 	}
 }
 
+func (t *TCPTransport) takeLine() string {
+	line := t.lineBuf.String()
+	// Don't retain a multi-megabyte line for the life of the connection.
+	if t.lineBuf.Cap() > t.reader.Size() {
+		t.lineBuf = bytes.Buffer{}
+	} else {
+		t.lineBuf.Reset()
+	}
+	return line
+}
+
 // Text admits tabs, printable ASCII and high bytes below IAC.
 func textByte(b byte) bool {
 	return b == '\t' || b >= 32 && b != 127 && b != tnIAC
@@ -312,15 +321,16 @@ func (t *TCPTransport) ReadChunk() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	builtins.AppendRawToBinary(&t.lineBuf, data)
+	var chunk strings.Builder
+	chunk.Write(t.lineBuf.Bytes())
+	builtins.AppendRawToBinary(&chunk, data)
 	if _, err := t.reader.Discard(n); err != nil {
 		return "", err
 	}
-	chunk := t.lineBuf.String()
-	t.lineBuf.Reset()
+	t.lineBuf = bytes.Buffer{}
 	// A successful binary dispatch ends text-mode CRLF pairing.
 	t.lastWasCR = false
-	return chunk, nil
+	return chunk.String(), nil
 }
 
 // WriteOutput sends bytes with optional CRLF framing.
