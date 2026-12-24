@@ -74,6 +74,7 @@ func TestRetryCheckpointReplaysLoopsAndFinally(t *testing.T) {
 	for _, code := range []string{
 		`r = {}; for x in ({1, 2, 3}) r = {@r, x}; suspend(0); endfor return r;`,
 		`r = {}; for x, k in (["a" -> 1, "b" -> 2]) suspend(0); r = {@r, {k, x}}; endfor return r;`,
+		`m = []; r = {}; for i in [1..40] m[i] = -i; endfor for x, k in (m) if (k == 3) suspend(0); endif r = {@r, {k, x}}; endfor return r;`,
 		`try return 17; finally suspend(0); endtry`,
 		"try raise(E_INVARG); finally suspend(0); endtry",
 	} {
