@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -231,8 +232,18 @@ type Config struct {
 	LoopbackListeners                                                          bool
 }
 
+func defaultRegistry(executable string) string {
+	const path = "profiles/barn/profiles.json"
+	packaged := filepath.Join(filepath.Dir(executable), path)
+	if _, err := os.Stat(packaged); err == nil {
+		return packaged
+	}
+	return path // Development builds run from the checkout.
+}
+
 func DefaultConfig() Config {
-	return Config{DatabasePath: "Test.db", Port: 7777, ProfileRegistry: "profiles/barn/profiles.json", LogLevel: "info", LogDir: "logs", DebugAddr: "127.0.0.1:0", OperatorAddr: "127.0.0.1:0", CheckpointInterval: 3600, FlightRecorder: flightrecorder.DefaultConfig()}
+	executable, _ := os.Executable()
+	return Config{DatabasePath: "Test.db", Port: 7777, ProfileRegistry: defaultRegistry(executable), LogLevel: "info", LogDir: "logs", DebugAddr: "127.0.0.1:0", OperatorAddr: "127.0.0.1:0", CheckpointInterval: 3600, FlightRecorder: flightrecorder.DefaultConfig()}
 }
 
 // Run executes a configured Barn invocation. It never terminates the process;

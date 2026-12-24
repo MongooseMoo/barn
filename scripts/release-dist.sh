@@ -70,6 +70,8 @@ for platform in "${platforms[@]}"; do
 		GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$out/" "$command"
 	done
 	cp LICENSE README.md "$notices" "$out/"
+	mkdir -p "$out/profiles/barn"
+	cp profiles/barn/profiles.json profiles/barn/*.conf "$out/profiles/barn/"
 	if [ "$goos" = windows ]; then
 		(cd dist/stage && zip -qr "../$name.zip" "$name")
 	else
