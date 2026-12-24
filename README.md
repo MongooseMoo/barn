@@ -1,252 +1,245 @@
 # Barn
 
-Barn is a MOO server written in Go. It loads [ToastStunt](https://github.com/lisdude/toaststunt)
-databases and runs their MOO code, and the goal is for it to behave exactly
-like ToastStunt, so an existing MOO can change servers without touching its
-database.
+Barn is a MOO server written in Go. It loads
+[ToastStunt](https://github.com/lisdude/toaststunt) databases and runs their
+code the way ToastStunt does, so an existing MOO can switch servers without
+rewriting its world.
 
-What changes is underneath. ToastStunt runs MOO tasks one at a time. Barn
-runs them in parallel across CPU cores: each task reads a snapshot of the
-database, and if another task changed something it read before it finished,
-Barn discards that attempt and runs it again. MOO code still sees the world
-as if tasks ran one after another.
+Unlike ToastStunt, which runs one MOO task at a time, Barn runs tasks in parallel
+across your CPU cores. Each task works from a snapshot of the database. If
+something it read has changed by the time it commits, Barn throws that attempt
+away and runs it again. Your MOO code needs no locks and still sees the world as
+if tasks ran one after another.
 
-Barn is developed against Mongoose, a large, long-running MOO, as its real
-workload.
+You can also upgrade Barn without disconnecting players. Start the new version
+while the old one is running, and it takes over the world and the open
+connections, TLS and WebSocket included. Barn does this itself. There is no
+proxy or helper daemon to run.
+[More on upgrades](#upgrading-while-people-are-playing).
+
+Barn is developed against Mongoose, a large MOO that has been running for years.
 
 ## What's a MOO?
 
-A MOO is a multi-user text world where everything (rooms, players, objects)
-is an object with properties and verbs, and the world is programmed from
-inside itself in the MOO language. LambdaMOO made the idea popular, and
-ToastStunt is its actively maintained descendant.
+A text world that many people share and program from the inside. Rooms, players
+and things are all objects with properties and verbs, and the verbs are written
+in the MOO language by the people who live there. LambdaMOO made the idea
+popular. ToastStunt is its actively maintained descendant.
 
-## Status
+## Try it
 
-Barn is under active development. ToastStunt compatibility is tested, not
-assumed: CI runs the [moo-conformance-tests](https://github.com/MongooseMoo/moo-conformance-tests)
-suite against Barn on every change. The suite's expected results are
-ToastStunt's actual behaviour.
-
-One difference is deliberate: Barn strings are Unicode text, while ToastStunt
-strings are bytes. In Barn, `length("é")` is 1.
-
-## Quick start
-
-You need Go 1.27 or newer (see `go.mod`).
+There are no releases yet, so you need Go 1.27.4 or newer to build it.
 
 ```sh
+git clone https://github.com/MongooseMoo/barn
+cd barn
 go build -o bin/ ./cmd/barn
-bin/barn serve --db Test.db --port 7777
+bin/barn serve --db Test.db
 ```
 
-Connect any MOO client or telnet to `localhost:7777` and type
-`connect wizard`. `Test.db` is the small test database that ships in the
-repository.
+Point a MUD client or telnet at `localhost`, port 7777, and type
+`connect wizard`. `Test.db` is a small test world that comes with the source.
 
-To run MOO code without starting a server:
+To try the language without a server or a database:
 
 ```sh
 go build -o bin/ ./cmd/moo
 bin/moo -e 'return 1 + 2;'
 bin/moo program.moo
+bin/moo                      # reads one line at a time
 ```
 
-`make build` builds every tool into `bin/`. On Windows, Go adds `.exe`.
+## What it supports
 
-To enable `spellcheck()`, build with cgo and `go build -tags aspell ./cmd/barn`.
-This requires Aspell's headers and library at build time and the `en_US`
-dictionary at runtime (on Debian, install `libaspell-dev` and `aspell-en`).
-Barn registers the builtin only when the dictionary initializes successfully.
+- The ToastStunt language and builtins, including maps, WAIFs, anonymous
+  objects, multiple inheritance, file I/O, SQLite, JSON, `curl()`, Argon2 and
+  Perl-compatible regular expressions.
+- Plain TCP, TLS, and WebSocket listeners with or without TLS.
+- Builtins written in Rust or any other language that compiles to a WebAssembly
+  component. MOO code calls them with `wasm_call()`; see
+  [the authoring guide](docs/wasm-builtins.md).
+- Profiles of a running server in terms of MOO verbs, readable with
+  `go tool pprof`, and Prometheus metrics.
 
-On Windows, use a MinGW64 prefix with the MSYS2 packages
-`mingw-w64-x86_64-aspell` and `mingw-w64-x86_64-aspell-en` installed.
-With MinGW64 GCC on PATH, run
-`./scripts/build-windows-aspell.ps1 -Prefix C:\msys64\mingw64` from PowerShell.
-Keep the entire output directory together, including the dictionary under
-`lib` and the runtime DLLs beside `bin\barn.exe`. Use `-Output` for a fresh
-destination when rebuilding.
+Barn strings are Unicode text, where ToastStunt strings are bytes. This is
+deliberate: `length("é")` is 1 in Barn. If your MOO's code behaves differently in
+some other way, please [open an issue](https://github.com/MongooseMoo/barn/issues).
 
-## Running a server
+## Running your MOO on it
 
-By default the next line can run when a command suspends. To bound how
-long later input waits behind immediately requeued commands, set
-`ADMISSION_COMMAND_YIELD_MS` in the server configuration. For example,
-`ADMISSION_COMMAND_YIELD_MS = 10000` lets other tasks run while the
-connection waits up to ten seconds in total after a zero-second yield.
-The outbound-off Mongoose profile uses this setting. During the initial
-sequence of immediate yields, a command with enough budget runs through
-`yin()` without an extra commit. A read, timer, forced input, or disconnect
-dependency releases the connection.
-This can delay later input when a command repeatedly yields. To limit repeat
-work while input queues, this mode takes the exclusive commit gate after
-one million discarded command or input-hook ticks. The default value of
-zero advances input on suspension and keeps the four-million-tick threshold.
+```sh
+bin/barn serve --db game.db --listen tcp://:7777
+```
 
-Common `barn serve` flags:
+Barn never writes to the database file you give it. It saves to `game.db.new`
+every hour and at shutdown, along with a small `game.db.new.waifids` file. Keep
+those two together, and start from them next time.
+
+`--listen` can be repeated, one URL per listener:
+
+```sh
+bin/barn serve --db game.db \
+    --listen tcp://:7777 \
+    --listen 'tls://:7443?cert=cert.pem&key=key.pem' \
+    --listen 'wss://:8443/moo?cert=cert.pem&key=key.pem'
+```
+
+Other flags you are likely to want:
 
 | Flag | Purpose |
 |------|---------|
-| `--db <path>` | Database file (default `Test.db`) |
-| `-p`, `--port <n>` | TCP port (default `7777`) |
-| `--listen <url>` | Listener URL such as `tcp://:7777`; can be repeated |
-| `--config <path>` | Server options file (examples in `profiles/barn/`) |
-| `--checkpoint-interval <s>` | Seconds between checkpoints (default `3600`, `0` disables) |
-| `--wasm-dir <path>` | Load pure WIT builtin components from an operator directory; see [the authoring guide](docs/wasm-builtins.md) |
-| `-v`, `-q`, `-qq`, `--log-level` | Log debug records; only warnings; only errors; or name the level |
-| `--log-dir <dir>` | Where JSON logs go (default `logs/`, empty disables) |
-| `--log-file <file>` | Append text logs to this file instead of stderr. On POSIX, an unhandled SIGUSR1 reopens it after rotation. |
-| `--operator-addr <addr>` | Prometheus `/metrics`, `/livez` and `/readyz` (default `127.0.0.1:0`, an ephemeral port; `off` disables) |
-| `--debug-addr <addr>` | Profiles, counters and contention reports (default `127.0.0.1:0`; `off` disables); see [the listener guide](docs/operator-http.md) |
-| `--flight-recorder` | Keep a rolling Go execution trace, saved on slow checkpoints and panics |
-| `--replay-capture` | Save eligible failed commands for `barn replay`; see [the diagnostics guide](docs/workload-diagnostics.md#offline-replay-of-failed-commands) |
-| `--trace` | Trace calls, returns and connections to stderr; see [the tracing guide](docs/TRACING.md) |
+| `--config <file>` | Server options, [listed below](#server-options) |
+| `--checkpoint-interval <seconds>` | Time between saves (default 3600; 0 turns them off) |
+| `-O`, `--no-outbound` | Stop MOO code from opening outbound connections |
+| `--log-dir <dir>` | Where JSON logs go (default `logs`) |
+| `--operator-addr <addr>` | Prometheus `/metrics`, `/livez` and `/readyz`; picks a free local port unless you set it |
+| `--debug-addr <addr>` | Profiles, counters and contention reports, also on a free local port by default |
 
-The `--config` file holds one `KEY = VALUE` per line; `#` starts a comment line.
-An unknown or repeated key stops startup.
+`bin/barn serve --help` has the rest.
 
-| Option | Default | Purpose |
-|--------|---------|---------|
-| `OUTBOUND_NETWORK` | `1` | Allow `open_network_connection()` and `curl()` |
-| `OUTBOUND_ALLOWLIST` | empty | Private addresses `curl()` may still reach; see [the builtin guide](docs/builtin-descriptors.md#default-policy) |
-| `BUILTIN_CAPABILITIES` | all | Builtin families to register; same guide |
-| `PROMOTE_NUMBERS` | `0` | Mixed integer and float arithmetic, as Mongoose's ToastStunt build does |
-| `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)` from Mongoose's fork |
-| `PROTECT_WAIF_SLOTS` | `0` | Keep object numbers reserved while a WAIF's owner or class refers to them |
-| `WASM_DIRECTORY` | empty | Same as `--wasm-dir` |
-| `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
-| `WEBSOCKET_COMPRESSION` | `0` | Accept per-message compression on WebSocket listeners, about 1.2 MB per connection |
-| `CONFLICT_CENSUS` | `0` | Record the writer and reader behind each lost commit; costs time and memory |
-| `ADMISSION_LIMIT` | `GOMAXPROCS` | Task slices that run at once |
-| `ADMISSION_PRINCIPAL_LIMIT` | same as the limit | Slices one principal may hold at once |
-| `ADMISSION_INPUT_WEIGHT` | `3` | Share of service for input, against background work |
-| `ADMISSION_BACKGROUND_WEIGHT` | `1` | Share of service for background work |
-| `ADMISSION_ANONYMOUS_WEIGHT`, `ADMISSION_SYSTEM_WEIGHT` | `1` | Shares for connections not logged in and for system work |
-| `ADMISSION_COMMAND_YIELD_MS` | `0` | Described above |
+### Upgrading while people are playing
 
-`bin/barn help` lists every command and `bin/barn <command> --help` every flag.
-Every tool prints its version and git revision with `--version` or `-V`.
-
-Before tagging, run **Test release archives** in Actions on the candidate
-branch. It uses `make dist` without creating a tag or draft. Each native
-job checks its archive and uploads a `smoke-<platform>` log. A queued or
-unavailable runner leaves that target unverified. Check for all five passes.
-The same workflow runs on pull requests that change the packaging script,
-smoke test or workflow. To repeat a native job with its downloaded archives,
-check out the exact build revision and specify the sample database.
+Leave the old server running and start the new build with the same database and
+listeners:
 
 ```sh
-python3 scripts/smoke_release.py --dist dist --target linux-amd64 \
-    --db Test.db --version v0.0.0-preflight --revision "$(git rev-parse HEAD)"
+bin/barn serve --db game.db --listen tcp://:7777
 ```
 
-The smoke test copies the supplied database to its own temporary directory.
+The new process finds the running one through a private directory next to the
+database. The old server saves the world, the new one loads it, and then the
+listening ports and players' sockets are passed straight from one process to the
+other. The old process exits.
 
-Barn can also inspect a database and exit without opening any ports:
+Players see a pause while the database loads. Whatever they type during it is
+kept and runs afterwards. TLS sessions continue without a new handshake,
+suspended and forked tasks carry on, and a task waiting in `read()` is still
+waiting. If the new server can't load the world, it exits and the old one
+carries on.
+
+This works on Linux and Windows, and under systemd as `systemctl reload`. A few
+things can't be moved, such as open file handles and `curl()` calls in progress.
+[The upgrade guide](docs/upgrading-a-running-server.md) lists them and has a
+unit file.
+
+### When something goes wrong
+
+Every run writes a structured log. `barn_logs` prints the parts that matter,
+with MOO tracebacks:
 
 ```sh
-bin/barn eval --db Test.db 'return #0.name;'
-bin/barn verb-code --db Test.db '#0:do_login_command'
-bin/barn obj-info --db Test.db '#2'
-bin/barn dump --db Test.db copy.db     # write, reload and compare
+go build -o bin/ ./cmd/barn_logs
+bin/barn_logs --level error     # what failed in the last run
+bin/barn_logs --group           # repeated tracebacks, counted
 ```
 
-There are also `list-verbs`, `verb-lookup`, `ancestry`, `dump-obj-raw`,
-`grep-verbs`, `eval --file`, `memory-report` and `offline-checkpoint`.
-`barn replay <bundle>` reruns a command saved by `--replay-capture`.
+For a server that is slow, see [workload diagnostics](docs/workload-diagnostics.md)
+and [the debug listener](docs/operator-http.md).
 
-Before moving a database back to Toast, `bin/barn toast-check --db game.db
---builtins names.txt` names every verb that calls a builtin Barn registers and
-that Toast does not, or that does not parse; `names.txt` is that Toast's
-`function_info()` names, one per line (`scripts/toast-check.sh` asks a Toast
-binary for them). `bin/barn offline-checkpoint --db back.db --toast-loadable`
-writes `back.db.new` without the suspended tasks Toast cannot load, naming each
-one; the steps are in `docs/going-back-to-toast.md`.
+### Going back to ToastStunt
 
-## Tools
+Barn saves in ToastStunt's database format, so you can go back.
+[The guide](docs/going-back-to-toast.md) has the steps. They include finding
+verbs that call builtins only Barn has, and dropping suspended tasks that
+ToastStunt cannot load.
 
-| Command | What it does |
-|---------|--------------|
-| `barn` | The server (`serve`), plus the inspection commands above |
-| `moo` | Runs MOO code against a database with no network |
-| `moo_client` | Sends commands to a running server (`-c`/`--cmd`, `-f`/`--file`) |
-| `barn_logs` | Reads Barn's run logs; `barn_logs --level error` shows what failed, `--group` counts repeated tracebacks, `--runtime` and `--contention` summarize diagnostics |
-| `toast_oracle` | Runs an expression on a ToastStunt binary (`--bin`, `--db`) |
-| `moo-fuzz-source` | Prints the MOO program a structured fuzz target generates from its choice bytes |
-| `mongoose_tz` | Mongoose's timezone helper program, for Windows |
+## Looking inside a database
 
-## Development
+These commands read a database and exit. They don't open any ports.
 
 ```sh
+bin/barn eval --db game.db 'return #0.name;'
+bin/barn verb-code --db game.db '#0:do_login_command'
+bin/barn obj-info --db game.db '#2'
+bin/barn grep-verbs --db game.db 'notify\('
+```
+
+`bin/barn help` lists the others.
+
+## How we know it matches ToastStunt
+
+ToastStunt decides what is correct. The
+[conformance suite](https://github.com/MongooseMoo/moo-conformance-tests)
+records what ToastStunt does, and Barn has to pass it before a pull request
+merges. CI also:
+
+- passes one world back and forth between Barn and ToastStunt, restarting on
+  each other's saves
+- has ToastStunt load a Mongoose database that Barn saved, and compares the two
+  worlds
+- runs concurrent tasks and checks the results with
+  [Elle](https://github.com/jepsen-io/elle) to show that some one-at-a-time
+  order explains them
+- crashes and pauses the server under load with
+  [Jepsen](https://github.com/jepsen-io/jepsen) to test its saves
+
+Fuzzers run separately, some of them comparing Barn's answers with ToastStunt's.
+
+## Working on Barn
+
+```sh
+make build           # every tool, into bin/
 go test ./...
-make conformance     # Linux or WSL: the managed conformance suite
+make conformance     # on Linux or WSL
 ```
 
-`make conformance` needs a checkout of
+`make conformance` needs [uv](https://docs.astral.sh/uv/) and a checkout of
 [moo-conformance-tests](https://github.com/MongooseMoo/moo-conformance-tests)
-next to this one and [uv](https://docs.astral.sh/uv/). On Windows,
-`scripts/run-conformance.ps1` runs the packaged tests against a Windows Barn. It
-passes no server profile or Toast manifest, so it does not replace the managed run:
-
-```powershell
-.\scripts\run-conformance.ps1 -Build -Binary .\bin\barn.exe -SourceDb .\Test_conf.db -RunDb .\Test_run.db -Port 7788
-```
-
-When Barn and ToastStunt disagree, ToastStunt is right. A new behaviour is
-first written as a conformance test that passes on ToastStunt, then Barn is
-fixed to pass it. [AGENTS.md](AGENTS.md) has the full rules.
-
-Where things are:
+beside this one. To change behaviour, first write a conformance test that passes
+on ToastStunt, then make Barn pass it. [AGENTS.md](AGENTS.md) has the full rules.
+Before tagging a release, run the **Test release archives** workflow and check
+that all five platforms pass.
 
 | Path | Contents |
 |------|----------|
 | `parser/`, `compiler/`, `bytecode/`, `vm/` | MOO source to bytecode, and the interpreter |
 | `builtins/` | Builtin functions |
-| `engine/`, `task/` | Running verbs and tasks: fork, suspend, retry |
-| `db/store/` | The in-memory object store and its snapshots |
-| `db/format/` | Reading and writing ToastStunt database files |
-| `server/`, `internal/listener/` | Connections, login, TCP/TLS/WebSocket |
-| `types/` | MOO values |
-| `spec/` | How ToastStunt behaves, written down |
-| `docs/` | Design notes and operating guides |
+| `engine/`, `task/` | Running tasks: fork, suspend, retry |
+| `db/store/` | The object store and its snapshots |
+| `db/format/` | ToastStunt database files |
+| `server/`, `internal/listener/` | Connections, login, upgrades |
+| `spec/` | [How ToastStunt behaves](spec/README.md), written down |
+| `docs/` | [Guides](docs/index.md) |
 
-## Housekeeping
+Barn is written by AI coding agents, Claude Code and Codex, under one
+developer's direction. Their notes, plans and measurements are in `agent-notes/`,
+`plans/` and `experiments/`.
 
-Active plans live in `plans/`. See [completed plans](plans/done/README.md) for
-their delivery records. Agent task notes live in `agent-notes/`.
+## Server options
 
-Use PowerShell to report root scratch, delete untracked scratch on request, or
-move old root notes into `notes/archive/<year>/`. An existing note with the
-same archive name stops the operation before any files are changed.
+`--config` takes a file with one `KEY = VALUE` per line. Lines starting with `#`
+are comments. An unknown or repeated key stops startup. There are examples in
+`profiles/barn/`.
 
-```powershell
-.\scripts\clean-scratch.ps1
-.\scripts\clean-scratch.ps1 -Force
-.\scripts\clean-scratch.ps1 -ArchiveNotes
-```
+| Option | Default | Purpose |
+|--------|---------|---------|
+| `OUTBOUND_NETWORK` | `1` | Allow `open_network_connection()` and `curl()` |
+| `OUTBOUND_ALLOWLIST` | empty | Private addresses those two may reach; they are [refused by default](docs/builtin-descriptors.md#default-policy) |
+| `BUILTIN_CAPABILITIES` | all | [Families of builtins](docs/builtin-descriptors.md#default-policy) to include |
+| `PROMOTE_NUMBERS` | `0` | Allow arithmetic that mixes integers and floats |
+| `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)`, from Mongoose's ToastStunt fork |
+| `PROTECT_WAIF_SLOTS` | `0` | Don't reuse an object number while a WAIF's owner or class refers to it |
+| `WASM_DIRECTORY` | empty | Directory of WebAssembly builtins, same as `--wasm-dir` |
+| `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
+| `WEBSOCKET_COMPRESSION` | `0` | Compress WebSocket messages; costs about 1.2 MB per connection |
+| `CONFLICT_CENSUS` | `0` | Record which tasks made each other rerun; costs time and memory |
+| `ADMISSION_LIMIT` | `GOMAXPROCS` | How many tasks run at once |
+| `ADMISSION_PRINCIPAL_LIMIT` | same as the limit | How many of those one player may hold |
+| `ADMISSION_INPUT_WEIGHT` | `3` | Share of the server for player input |
+| `ADMISSION_BACKGROUND_WEIGHT` | `1` | Share for background tasks |
+| `ADMISSION_ANONYMOUS_WEIGHT` | `1` | Share for connections that haven't logged in |
+| `ADMISSION_SYSTEM_WEIGHT` | `1` | Share for system work |
+| `ADMISSION_COMMAND_YIELD_MS` | `0` | Longest time a player's next line waits behind a command that keeps yielding with `suspend(0)`. At 0 it can run as soon as the command suspends |
 
-## How Barn was built
+### Spell checking
 
-Barn was written by AI coding agents (Claude Code and Codex) working under one
-developer's direction, checked at every step against ToastStunt's real
-behaviour by the conformance suite, fuzzing against ToastStunt, and
-isolation checking. The agents' working records are kept in the repository:
-`agent-notes/` holds a note per task, `experiments/` and `reports/` hold
-measurements and investigations, `plans/` holds plans, and `prompts/` holds
-the instructions given to them. `CLAUDE.md` and `AGENTS.md` are the rules
-the agents follow.
-
-## Further reading
-
-- [`spec/`](spec/README.md): the MOO language and builtins as ToastStunt implements them
-- [`docs/TRACING.md`](docs/TRACING.md): execution tracing
-- [`docs/operator-http.md`](docs/operator-http.md): Prometheus metrics, health probes, and the debug routes and counters
-- [`docs/workload-diagnostics.md`](docs/workload-diagnostics.md): diagnosing slow or failing workloads
-- [`docs/pgo.md`](docs/pgo.md): the profile-guided build and how to refresh it
-- [`docs/upgrading-a-running-server.md`](docs/upgrading-a-running-server.md): replacing a running server without disconnecting anyone
-- [`docs/bare-metal.md`](docs/bare-metal.md): building Barn for bare metal (TamaGo) and booting it under QEMU
-- [LambdaMOO Programmer's Manual](https://www.hayseed.net/MOO/manuals/ProgrammersManual.html)
+`spellcheck()` needs Aspell and a cgo build. On Debian, install `libaspell-dev`
+and `aspell-en`, then run `go build -tags aspell -o bin/ ./cmd/barn`. On Windows,
+install the MSYS2 packages `mingw-w64-x86_64-aspell` and
+`mingw-w64-x86_64-aspell-en`, put MinGW64 GCC on your PATH, and run
+`./scripts/build-windows-aspell.ps1 -Prefix C:\msys64\mingw64`. Keep the whole
+output directory together, because it holds the dictionary and DLLs.
 
 ## License
 
-Barn is released under the [MIT License](LICENSE).
+[MIT](LICENSE)
