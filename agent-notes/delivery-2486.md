@@ -7,13 +7,13 @@
 Checkpoint suspended tasks before delivery, after delivery and after the next VM slice.
 
 ## State
-Investigating the reported case.
+The stage table reproduces both stdin defects. Connection read and disconnect cases pass using the input claim before the VM slice. PR #2401 merged and #2480 is closed.
 
 ## Decisions and why
 Keep this fix independent of other issue branches. No deployment.
 
 ## Surprises
-None recorded.
+Connection delivery claims the task synchronously. Capture that transition in the delivered case and drive the ordinary input path in the controls.
 
 ## Next step
-Exercise the issue case and check the change against its acceptance criteria.
+Check the one-worker effect order for finite deadlines. Recheck stdin after #2499 and #2500 land.

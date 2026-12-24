@@ -22,9 +22,11 @@ func TestRestoredSuspendedTasksKeepFileOrderForEqualTimes(t *testing.T) {
 	rt := newTestRuntimeWithBuiltins(t, store)
 	defer rt.Stop()
 	outcome := rt.Eval(3, []string{
+		`add_property(#0, "dispatches", {}, {#3, "rw"});`,
 		`for i in [1..4]`,
 		`  fork (0)`,
 		`    suspend();`,
+		`    #0.dispatches = {@#0.dispatches, task_id()};`,
 		`  endfork`,
 		`endfor`,
 		`return 1;`,
@@ -105,7 +107,11 @@ func TestRestoredSuspendedTasksKeepFileOrderForEqualTimes(t *testing.T) {
 				saved.Snapshot.StartTime = start.Add(time.Duration(i) * time.Second)
 			}
 		}
-		rt := newTestRuntimeWithWorkersAndBuiltins(t, reloadedStore, config.Options{}, 1)
+		fresh, err := database.NewStoreFromDatabase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := newTestRuntimeWithWorkersAndBuiltins(t, fresh, config.Options{}, 1)
 		defer rt.Stop()
 		if err := rt.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
 			t.Fatal(err)
@@ -116,11 +122,24 @@ func TestRestoredSuspendedTasksKeepFileOrderForEqualTimes(t *testing.T) {
 			resaved = append(resaved, s.ID)
 		}
 		now := start.Add(time.Minute)
-		for _, ready := range rt.scheduler.Ready(now, rt.taskManager.Awake(now)) {
+		batch := rt.scheduler.Ready(now, rt.taskManager.Awake(now))
+		for _, ready := range batch {
 			selected = append(selected, ready.ID)
 		}
 		if !slices.Equal(resaved, want) || !slices.Equal(selected, want) {
 			t.Fatalf("tied=%t file=%v resaved=%v selected=%v", tied, want, resaved, selected)
+		}
+		if ran := rt.runReadyTasks(batch); ran != len(want) {
+			t.Fatalf("tied=%t dispatched %d, want %d", tied, ran, len(want))
+		}
+		effects := rt.Eval(3, []string{`return #0.dispatches;`}).Result
+		if effects.Flow != types.FlowReturn || effects.Val.Len() != len(want) {
+			t.Fatalf("tied=%t effects=%v, want %v", tied, effects, want)
+		}
+		for i, id := range want {
+			if got := effects.Val.Get(i + 1).Int(); got != id {
+				t.Fatalf("tied=%t effect %d: got task %d, want %d", tied, i, got, id)
+			}
 		}
 	}
 }
