@@ -576,6 +576,7 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
                     "FUZZ_PACKAGE": "./vm", "FUZZ_TARGET": "FuzzT", "FUZZ_MINUTES": "30",
                     "CAMPAIGN_OUTCOME": "failure",
                     "ARTIFACT_URL": "https://artifact"}
+        self.env.pop("BARN_FUZZ_WORKERS", None)
         workflow = (ROOT / ".github/workflows/fuzz.yml").read_text()
         self.campaign = step_script(workflow, "Fuzz ${{ matrix.target }}")
         self.reporter = step_script(workflow, "Open failure issues")

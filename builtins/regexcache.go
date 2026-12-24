@@ -191,6 +191,11 @@ type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
 	rightmost bool
+	// Forward searches run directly on the first use. Only repeated
+	// patterns pay for parsing the program again to derive scan hints.
+	deferScan bool
+	used      atomic.Bool
+	scanOnce  sync.Once
 	// firstBytes marks possible starts for match and rmatch. It is nil for
 	// patterns that can match empty or use Go's own literal prefix search.
 	firstBytes *[256]bool
@@ -207,6 +212,13 @@ type mooRegexp struct {
 
 func (re *mooRegexp) find(subject string) ([]int, error) {
 	if re.extended == nil {
+		if re.deferScan {
+			if !re.used.Load() && !re.used.Swap(true) {
+				// Do not read the hints while another caller installs them.
+				return re.findFrom(subject, 0), nil
+			}
+			re.scanOnce.Do(func() { setScanFacts(re, re.String(), false) })
+		}
 		start := 0
 		if re.firstBytes != nil {
 			start = re.firstCandidate(subject)
@@ -401,8 +413,10 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 	}
 	entry := compileMOORegexp(pat, extended, false)
 	if !extended && entry.err == nil {
-		if prefix, _ := entry.moo.LiteralPrefix(); anchored || prefix == "" {
-			setScanFacts(entry.moo, pat, anchored)
+		if anchored {
+			setScanFacts(entry.moo, pat, true)
+		} else if prefix, _ := entry.moo.LiteralPrefix(); prefix == "" {
+			entry.moo.deferScan = true
 		}
 	}
 	return entry
