@@ -127,6 +127,21 @@ An unknown or repeated key stops startup.
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.
 
+Before tagging, run **Test release archives** in Actions on the candidate
+branch. It uses `make dist` without creating a tag or draft. Each native
+job checks its archive and uploads a `smoke-<platform>` log. A queued or
+unavailable runner leaves that target unverified. Check for all five passes.
+The same workflow runs on pull requests that change the packaging script,
+smoke test or workflow. To repeat a native job with its downloaded archives,
+check out the exact build revision and specify the sample database.
+
+```sh
+python3 scripts/smoke_release.py --dist dist --target linux-amd64 \
+    --db Test.db --version v0.0.0-preflight --revision "$(git rev-parse HEAD)"
+```
+
+The smoke test copies the supplied database to its own temporary directory.
+
 Barn can also inspect a database and exit without opening any ports:
 
 ```sh

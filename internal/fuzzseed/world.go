@@ -11,6 +11,41 @@ import (
 // bytes replay only through this renderer, not the raw-source corpus decoder.
 func WorldHistory(choices []byte) string { return worldHistory(choices, false) }
 
+// WaifHistory stops immediately after the class edit. Reading the instance
+// before this point would reconcile its overrides and mask a stale save.
+func WaifHistory(choices []byte) string {
+	g := generator{choices: choices}
+	var s strings.Builder
+	s.WriteString(`base = create(#2);
+add_property(base, ":score", 1, {#0, "rw"});
+`)
+	if g.choose(2) == 0 {
+		s.WriteString("class = base;\n")
+	} else {
+		s.WriteString("class = create(base);\n")
+	}
+	s.WriteString(`add_verb(class, {#0, "rxd", "make"}, {"this", "none", "this"});
+set_verb_code(class, "make", {"return new_waif();"});
+w = class:make();
+w.score = 42;
+add_property(#0, "holder", w, {#0, "rw"});
+`)
+	if g.choose(2) != 0 {
+		s.WriteString(`delete_property(base, ":score");
+add_property(base, tostr(":", "score"), 7, {#0, "rw"});
+`)
+	}
+	s.WriteString([]string{"", "w.score;\n", "w.score = 9;\n"}[g.choose(3)])
+	s.WriteString(`suspend();
+first = #0.holder.score;
+fork (0)
+  #0.p = #0.holder.score + 1;
+  #0.holder = #0.holder.score;
+endfork
+return {first, property_info(base, ":score"), property_info(#0, "holder")};`)
+	return s.String()
+}
+
 // ToastWorld is WorldHistory for a world Barn writes and Toast then loads
 // (scripts/toast_reads_barn_db.py). Its actions can also store a string with
 // characters above 127 in a property value, an object name and verb code,
