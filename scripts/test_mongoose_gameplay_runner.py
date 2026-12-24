@@ -331,7 +331,7 @@ class GameplayRunnerTests(unittest.TestCase):
                     (root / name).write_bytes(b"not executable; lifecycle must remain mocked")
                 digest = runner.offline.bench.sha256_file(root / "input.db")
                 options = SimpleNamespace(db=root / "input.db", db_sha256=digest, moo=root / "toast", moo_sha256=digest,
-                    barn=root / "barn", barn_sha256=digest, sound_db=root / "sound.sqlite", sound_db_sha256=digest,
+                    barn=root / "barn", barn_sha256=digest, sound_db=root / "sound.sqlite", sound_db_sha256=digest, world_files=None,
                     out=root / "owned-run", engine="barn", source_commit=None, scenario="flight", seed=1, iterations=1,
                     profile="off", native_mode="off", port=17778, warmup_seconds=0, go_cpu_seconds=1)
                 events = []
