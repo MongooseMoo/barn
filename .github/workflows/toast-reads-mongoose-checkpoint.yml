@@ -8,7 +8,7 @@ name: Toast reads Barn's Mongoose checkpoint
 # the file, when anything differs, or when Barn kept a task in its own frame
 # form, which Toast cannot load. Going back to Toast depends on this.
 #
-# The Toast is the build the live game runs (profiles/toast/mongoose-0ff6fd7-wsl-testdb.json;
+# The Toast is the build the live game runs (profiles/toast/mongoose-1a5957f-wsl-testdb.json;
 # docs/mongoose-conformance.md names that commit; PROMOTE_NUMBERS on), not
 # stock, the same pin toast-check.yml checks the dump's builtins against.
 #
@@ -42,7 +42,7 @@ jobs:
   # this exact tree with the same pins (see .github/actions/tested-tree); a
   # skipped job reports success. The pins are the fixture's path and SHA-256
   # (goodput-series.yml) and the Toast commit and options.h checksum
-  # (profiles/toast/mongoose-0ff6fd7-wsl-testdb.json), read the same way the
+  # (profiles/toast/mongoose-1a5957f-wsl-testdb.json), read the same way the
   # compare job reads them. The key holds their digest, since an artifact name
   # cannot contain the fixture path's slashes. A manual dispatch always runs.
   tested:
@@ -63,7 +63,7 @@ jobs:
           pins=$(
             echo "fixture=$(pin FIXTURE)"
             echo "fixture_sha256=$(pin FIXTURE_SHA256)"
-            python3 -c 'import json; m = json.load(open("profiles/toast/mongoose-0ff6fd7-wsl-testdb.json")); print("toast_ref=" + m["implementation_ref"]); print("toast_options=" + m["config_checksum"])'
+            python3 -c 'import json; m = json.load(open("profiles/toast/mongoose-1a5957f-wsl-testdb.json")); print("toast_ref=" + m["implementation_ref"]); print("toast_options=" + m["config_checksum"])'
           )
           echo "$pins"
           echo "digest=$(printf '%s\n' "$pins" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -133,7 +133,7 @@ jobs:
       - name: Read Mongoose Toast pin
         id: toast-pin
         run: |
-          python3 -c 'import json; m = json.load(open("profiles/toast/mongoose-0ff6fd7-wsl-testdb.json")); print("ref=" + m["implementation_ref"]); print("options=" + m["config_checksum"])' >> "$GITHUB_OUTPUT"
+          python3 -c 'import json; m = json.load(open("profiles/toast/mongoose-1a5957f-wsl-testdb.json")); print("ref=" + m["implementation_ref"]); print("options=" + m["config_checksum"])' >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

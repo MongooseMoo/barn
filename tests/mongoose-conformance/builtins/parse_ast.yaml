@@ -4,7 +4,7 @@ description: >
   compiled code as a list of statement maps. Each tree is compared through
   toliteral(), so node keys, their order and value types are all pinned.
   Expected values were taken from the fork build in
-  profiles/toast/mongoose-0ff6fd7-wsl-testdb.json.
+  profiles/toast/mongoose-1a5957f-wsl-testdb.json.
 requires:
   builtins: [parse_ast]
 tests:

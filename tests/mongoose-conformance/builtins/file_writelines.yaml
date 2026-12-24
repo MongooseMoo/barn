@@ -5,7 +5,7 @@ description: >
   writes nothing and checks nothing, not even the handle. A failing line stops
   the call with file_writeline's own error, naming file_writeline, after the
   earlier lines were written. Expected values were taken from the fork build in
-  profiles/toast/mongoose-0ff6fd7-wsl-testdb.json.
+  profiles/toast/mongoose-1a5957f-wsl-testdb.json.
 requires:
   builtins: [file_writelines, file_open, file_close, file_readlines, file_remove]
 tests:
