@@ -70,6 +70,7 @@ type Snapshot struct {
 	State               TaskState
 	StartTime           time.Time
 	WakeValue           types.Value
+	WakeErrorAsValue    bool
 	TaskLocal           types.Value
 	CallStack           []types.ActivationFrame
 	Fork                *ForkSnapshot
@@ -333,6 +334,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		State:               t.Status,
 		StartTime:           t.StartTime,
 		WakeValue:           t.WakeValue,
+		WakeErrorAsValue:    t.WakeErrorAsValue && t.Status == TaskQueued && t.WakeValue.Type() == types.TYPE_ERR,
 		TaskLocal:           t.TaskLocal,
 		CallStack:           callStack,
 		Programmer:          t.Programmer,

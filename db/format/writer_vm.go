@@ -21,6 +21,10 @@ const (
 	barnVMFrameMarkerV3 = "__barn_vm_frame_v3"
 )
 
+// A Barn VM uses the function ID field for delivery state. Older files
+// use 0 for waiting and 1 for ready with ordinary exception delivery.
+const readyWithLiteralError = 2
+
 func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	if snapshot.StartTime.IsZero() {
 		snapshot.StartTime = time.Now()
@@ -39,6 +43,12 @@ func (w *Writer) writeSuspendedTask(snapshot task.Snapshot) error {
 	ready := 0
 	if snapshot.State == task.TaskQueued {
 		ready = 1
+	}
+	if snapshot.WakeErrorAsValue {
+		if machine.Frames[0].Native != nil || snapshot.State != task.TaskQueued || snapshot.WakeValue.Type() != types.TYPE_ERR {
+			return fmt.Errorf("invalid literal error delivery for task %d", snapshot.ID)
+		}
+		ready = readyWithLiteralError
 	}
 	if err := w.writeVMHeader(machine, ready); err != nil {
 		return err

@@ -127,6 +127,7 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.StartTime = saved.StartTime
 	t.QueueTime = saved.StartTime
 	t.WakeValue = saved.WakeValue
+	t.WakeErrorAsValue = saved.WakeErrorAsValue
 	t.TaskLocal = saved.TaskLocal
 	t.Kind = task.TaskSuspendedTask
 	t.IsForked = true
