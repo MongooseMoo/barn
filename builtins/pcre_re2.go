@@ -89,6 +89,10 @@ func pcreRE2Translate(pattern string, dropLookaround bool) (form pcreRE2Form, ok
 			}
 			out.WriteByte(c)
 		case c == '{':
+			if pcreRE2LiteralBrace(pattern[i+1:]) {
+				out.WriteString(`\{`)
+				continue
+			}
 			end, ok := pcreRE2Repeat(pattern, i)
 			if !ok {
 				return form, false
@@ -188,6 +192,13 @@ func pcreRE2GroupEnd(pattern string, start int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// pcreRE2LiteralBrace reports whether a '{' followed by rest is literal text
+// in both engines: no quantifier begins with a count and then such a byte.
+func pcreRE2LiteralBrace(rest string) bool {
+	rest = strings.TrimLeft(rest, "0123456789")
+	return rest == "" || strings.IndexByte(" \t,}", rest[0]) < 0
 }
 
 // pcreRE2Repeat returns the index of the '}' ending a {n}, {n,} or {n,m}

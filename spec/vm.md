@@ -29,11 +29,13 @@ checkout:
 - `src/unparse.cc` renders parsed programs as source.
 
 These paths are relative to `/root/src/toaststunt` at the recorded source SHA.
-The stock oracle is now ToastStunt 2.8.0_7, commit
-`03af4fa2b53b418999f03566b646ee42bc7ea647`
-(`profiles/toast/stock-wsl-testdb.json`); `file:line` citations below are to
-upstream `origin/master`, which contains that commit, and every cited line is
-the same at both. Barn's similarly named operations do not imply bytecode or struct compatibility
+The stock oracle is now ToastStunt 2.8.0_7, upstream commit
+`03af4fa2b53b418999f03566b646ee42bc7ea647`, plus the fix for loading tasks suspended
+inside `create()`, `recycle()` and `move()` (lisdude/toaststunt#122): commit
+`8efc1fc4a86b1f2fea5267c98c3046a8cce85795` of MongooseMoo/toaststunt
+(`profiles/toast/stock-wsl-testdb.json`). `file:line` citations below are to
+upstream `origin/master`, which contains the upstream commit, and every cited
+line is the same at both. Barn's similarly named operations do not imply bytecode or struct compatibility
 with Toast.
 
 ## 1. Current Barn compilation path

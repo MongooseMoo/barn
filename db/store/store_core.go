@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+	"weak"
 )
 
 // objectSlot is the per-id storage cell in Store.dir. The published image
@@ -134,13 +135,17 @@ type idAllocator struct {
 	// max (highest non-anon id, for max_object()) and highWater (highest
 	// allocated numbered id, for NextID()) are atomic so a decentralized
 	// committer (holding only store.mu.RLock) can allocate an id and CAS-max them
-	// without the exclusive lock. After NewStore, allocateID(), casMaxID() and
-	// ResetMaxObject() are the only mutators (AddRecycledSlot uses casMaxID).
+	// without the exclusive lock. After NewStore, allocateID(), casMaxID(),
+	// ReturnCreatedIDs() and ResetMaxObject() are the only mutators
+	// (AddRecycledSlot uses casMaxID).
 	// anonHighWater is the highest anonymous identity handed out, at or above
 	// AnonymousIdentityBase-1; allocateAnonymousID and AddAnonymous move it.
 	max           atomic.Int64
 	highWater     atomic.Int64
 	anonHighWater atomic.Int64
+	// returned holds numbers that abandoned creates gave back while a later
+	// number was still allocated, guarded by store.mu.Lock (ReturnCreatedIDs).
+	returned map[types.ObjID]struct{}
 	// Sorted, disjoint ranges of issued anonymous IDs, guarded by issuedMu.
 	// A retired identity stays reserved without retaining an object image.
 	issuedMu        sync.RWMutex
@@ -335,8 +340,9 @@ type Store struct {
 	// transaction, but it reads what is published now and records nothing, and
 	// each write is staged on a private transaction and published at once
 	// (writeNow). It never accumulates transaction state.
-	directTxn   StoreTxn
-	taskOptions [7]atomic.Pointer[directOption]
+	directTxn       StoreTxn
+	directAncestors atomic.Pointer[ancestorListMemo]
+	taskOptions     [7]atomic.Pointer[directOption]
 	// writer is that private transaction: writeNow resets and uses it under
 	// mu.Lock, so one writer serves every direct write (lockedWriter).
 	writer StoreTxn
@@ -347,8 +353,10 @@ type Store struct {
 	playersChangeTS atomic.Uint64
 	// playerIDs stays sorted under the same locks as publishLocked. The
 	// immutable cached list owns its own copy for lock-free readers.
-	playerIDs  []types.ObjID
-	playerList atomic.Pointer[playerListSnapshot]
+	playerIDs    []types.ObjID
+	playerList   atomic.Pointer[playerListSnapshot]
+	childList    atomic.Pointer[enumerationList]
+	propertyList atomic.Pointer[enumerationList]
 	// history holds superseded object images (historyIndex).
 	history historyIndex
 	// waifs versions WAIF images (waifVersions).
@@ -706,6 +714,26 @@ func (s *Store) bumpClockLocked() uint64 {
 // new values cannot hold a finalizable (MayHoldFinalizable false) leaves the
 // epoch alone, which is what keeps the memo hot on ordinary workloads.
 func (s *Store) noteWaifRootsChanged() { s.waifRoots.epoch.Add(1) }
+
+// Keep one result per enumeration without pinning an obsolete object image.
+// Only published images are immutable. Callers check access and record reads
+// before looking here, including when another transaction populated the entry.
+type enumerationList struct {
+	image weak.Pointer[Object]
+	value types.Value
+}
+
+func (tx *StoreTxn) enumeration(obj *Object, last *atomic.Pointer[enumerationList], build func(*Object) types.Value) types.Value {
+	if tx.owned[obj.id] != 0 {
+		return build(obj)
+	}
+	if entry := last.Load(); entry != nil && entry.image.Value() == obj {
+		return entry.value
+	}
+	value := build(obj)
+	last.Store(&enumerationList{image: weak.Make(obj), value: value})
+	return value
+}
 
 // noteVerbShapeChanged records that verb resolution may now differ from any
 // memoized result. The caller holds store.mu.Lock, excluding snapshots until

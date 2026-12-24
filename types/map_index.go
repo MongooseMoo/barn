@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"hash/maphash"
 	"slices"
+	"sync/atomic"
 )
 
 var mapIndexSeed = maphash.MakeSeed()
@@ -15,6 +16,8 @@ var mapIndexSeed = maphash.MakeSeed()
 type mapIndex struct {
 	children *[16]*mapIndex
 	entries  []mapIndexEntry
+	// A cloned path starts without the old subtree's equality proofs.
+	selfEqual atomic.Uint32
 }
 
 // Only branches carry child storage. Keep it in the same allocation as the

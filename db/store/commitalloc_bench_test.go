@@ -85,6 +85,44 @@ func BenchmarkTxnPropertyWriteCommit(b *testing.B) {
 	}
 }
 
+func BenchmarkLocalPropertyEdit(b *testing.B) {
+	for _, size := range []int{500, 4000} {
+		for _, kind := range []string{"list", "map"} {
+			b.Run(fmt.Sprintf("%s/%d", kind, size), func(b *testing.B) {
+				s := buildBenchStore(b)
+				v := types.NewList(make([]types.Value, size))
+				if kind == "map" {
+					v = types.NewEmptyMap()
+					for i := 1; i <= size; i++ {
+						key := types.NewInt(int64(i))
+						v = v.MapSet(key, key)
+					}
+				}
+				if ec := s.DirectTxn().SetPropertyValue(0, "counter", v); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+				tx := s.BeginSnapshot(0)
+				defer tx.Release()
+				i := 0
+				for b.Loop() {
+					i++
+					pos := 1 + i%50
+					value := types.NewInt(-int64(i))
+					if kind == "map" {
+						v = v.MapSet(types.NewInt(int64(pos)), value)
+					} else {
+						v = v.Set(pos, value)
+					}
+					_, outcome, ec, err := tx.WriteLocalProperty(0, "counter", v, func(PropertyView) error { return nil })
+					if outcome != LocalWriteDone || ec != types.E_NONE || err != nil {
+						b.Fatal(outcome, ec, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkTxnReadOnlyCommit measures the common read-only task path: begin a
 // txn, read a property, and commit (a no-op commit, since no writes were
 // staged). With lazy write-staging maps this path allocates zero write maps.

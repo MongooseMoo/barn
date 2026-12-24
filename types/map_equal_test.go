@@ -223,6 +223,63 @@ func TestMapEqualEquivalentStringKeyRepresentations(t *testing.T) {
 	}
 }
 
+func TestSharedEquality(t *testing.T) {
+	row := NewList2(NewInt(1), NewStr("abc"))
+	if !row.Equal(row) || row.StrictSelfEqualProven() {
+		t.Fatal("ordinary equality changed the strict proof")
+	}
+	nan := NewList2(row, NewFloat(math.NaN()))
+	base := NewEmptyMap()
+	for i := range int64(2000) {
+		base = base.MapSet(NewInt(i), NewInt(i))
+	}
+	changed := base.MapSet(NewInt(1), NewInt(-1))
+	if base.Equal(changed) || base.mapHasToastRoot() || changed.mapHasToastRoot() {
+		t.Fatal("a value difference at integer key 1 should not require ordered maps")
+	}
+	for range 3 {
+		if !base.Equal(changed.MapSet(NewInt(1), NewInt(1))) {
+			t.Fatal("restoring a changed value did not restore equality")
+		}
+		withNaN := base.MapSet(NewInt(44), nan)
+		alias := withNaN.MapSet(NewInt(1), NewInt(1))
+		if nan.Equal(nan) || withNaN.Equal(alias) {
+			t.Fatal("shared storage masked a nested NaN")
+		}
+	}
+}
+
+func BenchmarkSharedEquality(b *testing.B) {
+	rows := make([]Value, 300)
+	for i := range rows {
+		n := NewInt(int64(i))
+		rows[i] = NewList3(n, NewList3(n, n, n), NewStr("abc"))
+	}
+	l := NewList(rows)
+	m := l.Set(300, NewList(slices.Clone(rows[299].Elements())))
+	b.Run("rows", func(b *testing.B) {
+		for b.Loop() {
+			if !l.Equal(m) {
+				b.Fatal("unequal lists")
+			}
+		}
+	})
+	base := NewEmptyMap()
+	for i := range int64(2000) {
+		base = base.MapSet(NewInt(i), NewInt(i))
+	}
+	for _, key := range []int64{1, 2} {
+		other := base.MapSet(NewInt(key), NewInt(-1))
+		b.Run(fmt.Sprint(key), func(b *testing.B) {
+			for b.Loop() {
+				if base.Equal(other) {
+					b.Fatal("equal maps")
+				}
+			}
+		})
+	}
+}
+
 func TestMapEqualNaNKey(t *testing.T) {
 	nan := NewFloat(math.NaN())
 	withNaN := NewMap([][2]Value{{NewFloat(2), NewInt(1)}, {nan, NewInt(1)}})

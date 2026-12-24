@@ -105,6 +105,9 @@ func copyRetryVM(source *VM) VM {
 			frame.RecycleContinuation = &continuation
 		}
 		frame.localsOnStack = false
+		// Its walk would share storage with the source frame. Empty, it finds
+		// its place from the cursor in Locals.
+		frame.mapIterator = types.MapIterator{}
 		copy.pushFrame(frame)
 	}
 	copy.PendingWaifs = slices.Clone(source.PendingWaifs)

@@ -20,6 +20,26 @@ var movableSuites = []uint16{
 	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
 }
 
+// NegotiatedTLS reports only the protocol and cipher of the live socket.
+func (c *Connection) NegotiatedTLS() (version, cipher uint16) {
+	transport, ok := c.transport.(*TCPTransport)
+	if !ok {
+		return 0, 0
+	}
+	switch conn := transport.conn.(type) {
+	case *turnover.Conn:
+		if info, ok := conn.TLS(); ok {
+			return info.Version, info.CipherSuite
+		}
+	case *tls.Conn:
+		state := conn.ConnectionState()
+		if state.HandshakeComplete {
+			return state.Version, state.CipherSuite
+		}
+	}
+	return 0, 0
+}
+
 // acceptTLS does the server's side of a TLS handshake. The connection can move
 // to another process, except that of an old client that has none of
 // movableSuites: it is served by crypto/tls. If the handshake fails the caller

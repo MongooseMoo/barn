@@ -9,7 +9,9 @@ import (
 )
 
 // executionCPU is process-local. A task retains spent CPU across interpreter
-// entries until its next execution slice, including after forks and retries.
+// entries until its next execution slice, including after forks. A slice rerun
+// after a lost commit goes back to what it had spent when it started
+// (ReplayCPUSpent), as it does for ticks.
 type executionCPU struct {
 	worker  *CPUWorker
 	clock   threadCPUClock
@@ -122,6 +124,28 @@ func (t *State) EndCPUExecution() {
 	if t.cpu.worker == nil {
 		releaseCPUClock(t.cpu.clock)
 	}
+}
+
+// CPUSpent returns the CPU charged to this slice so far.
+func (t *State) CPUSpent() time.Duration {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	if t.cpu.active {
+		if now, err := t.cpu.clock.read(); err == nil {
+			return t.cpu.spent + max(0, now-t.cpu.started)
+		}
+	}
+	return t.cpu.spent
+}
+
+// ReplayCPUSpent restores an earlier CPUSpent before a slice is rerun. The
+// program never sees a discarded attempt, so its CPU is not the program's to
+// pay for. The caller must not be between BeginCPUExecution and
+// EndCPUExecution.
+func (t *State) ReplayCPUSpent(spent time.Duration) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.cpu.spent = spent
 }
 
 // PauseCPUExecution releases the OS thread while a VM waits to be admitted.

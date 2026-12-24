@@ -195,7 +195,7 @@ func charSize(s string, p int) int {
 // equalFoldSingleByte compares two equal-length strings whose characters are
 // all one byte, as types.CharEqual with fold does per character: ASCII letters
 // fold, and every other byte (an invalid high byte included) only equals itself.
-func equalFoldSingleByte(a, b string) bool {
+func equalFoldSingleByte[S ~string | ~[]byte](a, b S) bool {
 	for i := 0; i < len(a); i++ {
 		if a[i] != b[i] && asciiLower(a[i]) != asciiLower(b[i]) {
 			return false
@@ -206,7 +206,7 @@ func equalFoldSingleByte(a, b string) bool {
 
 // indexFoldSingleByte is strings.Index under equalFoldSingleByte's folding;
 // both strings hold only one-byte characters and needle is non-empty.
-func indexFoldSingleByte(haystack, needle string) int {
+func indexFoldSingleByte[S ~string | ~[]byte](haystack, needle S) int {
 	first := asciiLower(needle[0])
 	starts := len(haystack) - len(needle) + 1
 	i := 0
@@ -276,7 +276,7 @@ func newFoldedSearchByte(lower byte) foldedSearchByte {
 
 // matchingEnds sets one high bit per candidate start where both ends of the
 // needle match. The caller has checked that all eight candidates fit.
-func matchingEnds(s string, lastOffset int, first, last foldedSearchByte) uint64 {
+func matchingEnds[S ~string | ~[]byte](s S, lastOffset int, first, last foldedSearchByte) uint64 {
 	const lowBits = 0x7f7f7f7f7f7f7f7f
 	const highBits = 0x8080808080808080
 	starts := binary.LittleEndian.Uint64([]byte(s))
@@ -976,6 +976,21 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 	caseSensitive := false
 	if len(args) > 2 {
 		caseSensitive = args[2].Truthy()
+	}
+
+	// MOO treats braces, parentheses, pipes and backslashes literally.
+	// Keep Unicode folding and invalid bytes on the regexp path.
+	if pattern != "" && !strings.ContainsAny(pattern, "%.*+?[^$") && pcreIsASCII(pattern) && pcreIsASCII(subject) {
+		var pos int
+		if caseSensitive {
+			pos = strings.Index(subject, pattern)
+		} else {
+			pos = indexFoldSingleByte(subject, pattern)
+		}
+		if pos < 0 {
+			return types.Ok(types.NewEmptyList())
+		}
+		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), []int{pos, pos + len(pattern)}))
 	}
 
 	re, err := cachedMOOPattern(pattern, caseSensitive, false)

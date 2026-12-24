@@ -126,9 +126,21 @@ func TestTraceAllocationsDoNotGrowPerArgument(t *testing.T) {
 	tracer := &Tracer{enabled: true, writer: io.Discard}
 	small := testing.AllocsPerRun(100, func() { tracer.VerbCall(2, "echo", 1, 2, 0) })
 	large := testing.AllocsPerRun(100, func() { tracer.VerbCall(2, "echo", 4096, 2, 0) })
-	// fmt may box the large integer count; it cannot allocate per argument.
-	if large > small+1 {
-		t.Fatalf("call allocations scaled with argument count: 1=%g 4096=%g", small, large)
+	if small != 0 || large != 0 {
+		t.Fatalf("short call records allocated: 1=%g 4096=%g", small, large)
+	}
+}
+
+func TestTraceCallLongQuotedName(t *testing.T) {
+	var output bytes.Buffer
+	tracer := &Tracer{enabled: true, writer: &output}
+	name := strings.Repeat("a", 256) + "\n\"\xff"
+	tracer.VerbCall(-1, name, 4096, 2, -3)
+	tracer.VerbCall(0, "short", 0, -1, -1)
+	want := "[TRACE] CALL #-1:" + strconv.Quote(name) + " argc=4096 player=#2 caller=#-3\n" +
+		"[TRACE] CALL #0:\"short\" argc=0 player=#-1 caller=#-1\n"
+	if output.String() != want {
+		t.Fatalf("call records = %q, want %q", output.String(), want)
 	}
 }
 

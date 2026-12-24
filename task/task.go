@@ -1017,8 +1017,8 @@ func (t *State) RestoreRetryState(saved RetrySnapshot) {
 	t.ExecCommandName = saved.ExecCommandName
 	t.SetOrder(saved.order)
 	t.CreatedForks = nil
-	// The runtime replays the instruction budget, but retains this slice's
-	// seconds deadline. Only a real wake starts a new background time budget.
+	// The runtime replays both budgets from where this slice started
+	// (sliceEntryTicks, sliceEntryCPU). Only a real wake starts new ones.
 	t.Context = saved.Context
 	t.noteReadWaiterLocked(previousReader)
 }

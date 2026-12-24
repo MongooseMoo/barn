@@ -444,6 +444,11 @@ func TestTLSListenerLoginAndEval(t *testing.T) {
 	if strings.TrimSpace(line) != "{1, 3}" {
 		t.Fatalf("eval response %q, want {1, 3}", line)
 	}
+	state := client.ConnectionState()
+	conn := cm.GetConnection(2).(*Connection)
+	if version, cipher := conn.NegotiatedTLS(); version != state.Version || cipher != state.CipherSuite {
+		t.Fatalf("listener TLS = %x/%x, want %x/%x", version, cipher, state.Version, state.CipherSuite)
+	}
 }
 
 func BenchmarkTLSListenerKeyPair(b *testing.B) {

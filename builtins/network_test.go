@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"crypto/tls"
 	"strings"
 	"sync"
 	"testing"
@@ -935,6 +936,38 @@ func TestUnlistenSecondArgumentSelectsIPv6Descriptor(t *testing.T) {
 
 // Toast gives an outbound handle the remote end as its destination and no
 // source: "" and port 0 (network.cc network_open_connection, new_nhandle).
+type tlsInfoConn struct {
+	*stubConn
+	version, cipher uint16
+}
+
+func (c tlsInfoConn) NegotiatedTLS() (uint16, uint16) { return c.version, c.cipher }
+
+func TestConnectionInfoTLS(t *testing.T) {
+	for _, tc := range []struct {
+		version, cipher uint16
+		protocol, suite string
+	}{
+		{tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256, "TLSv1.3", "TLS_AES_128_GCM_SHA256"},
+		{tls.VersionTLS12, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, "TLSv1.2", "ECDHE-RSA-AES256-GCM-SHA384"},
+		{tls.VersionTLS12, tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, "TLSv1.2", "ECDHE-ECDSA-CHACHA20-POLY1305"},
+		{tls.VersionTLS12, tls.TLS_RSA_WITH_AES_128_CBC_SHA, "TLSv1.2", "AES128-SHA"},
+	} {
+		conn := tlsInfoConn{&stubConn{id: 7}, tc.version, tc.cipher}
+		ctx := ctxWithConnManager(&stubConnManager{conn: conn})
+		res := admitTestBuiltin("connection_info", ctx, []types.Value{types.NewObj(-1)})
+		info, ok := res.Val.MapGet(types.NewStr("TLS"))
+		want := types.NewMap([][2]types.Value{
+			{types.NewStr("active"), types.NewInt(1)},
+			{types.NewStr("version"), types.NewStr(tc.protocol)},
+			{types.NewStr("cyphersuite"), types.NewStr(tc.suite)},
+		})
+		if !ok || !info.Equal(want) {
+			t.Fatalf("TLS = %v, want %v", info, want)
+		}
+	}
+}
+
 func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{
 		conn: &stubConn{id: 7,
@@ -951,6 +984,9 @@ func TestConnectionInfoUsesOutboundEndpointMetadata(t *testing.T) {
 	}
 	info := res.Val
 	outbound, _ := info.MapGet(types.NewStr("outbound"))
+	if tlsInfo, ok := info.MapGet(types.NewStr("TLS")); !ok || !tlsInfo.Equal(types.NewMap([][2]types.Value{{types.NewStr("active"), types.NewInt(0)}})) {
+		t.Fatalf("plaintext TLS = %v", tlsInfo)
+	}
 	destinationPort, _ := info.MapGet(types.NewStr("destination_port"))
 	sourcePort, _ := info.MapGet(types.NewStr("source_port"))
 	sourceIP, _ := info.MapGet(types.NewStr("source_ip"))

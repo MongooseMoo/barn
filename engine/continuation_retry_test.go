@@ -172,6 +172,35 @@ func TestContinuationRetriesDiscardEffectsAndTaskLocalChanges(t *testing.T) {
 	}
 }
 
+// Each attempt is well inside the seconds limit; together they are far past it.
+// Toast runs such a task once, so it must not run out of seconds here.
+func TestDiscardedAttemptsAreNotChargedSeconds(t *testing.T) {
+	const limit, work = 0.5, 300 * time.Millisecond
+	store := newConflictTestStore(t)
+	attempts := 0
+	conflict := builtins.BuiltinFunc(func(_ *builtins.Execution, _ []types.Value) types.Result {
+		attempts++
+		for start := time.Now(); time.Since(start) < work; {
+		}
+		if attempts <= 3 {
+			store.DirectTxn().SetPropertyValue(0, "v", types.NewInt(int64(attempts*10)))
+		}
+		return types.Ok(types.NewInt(0))
+	})
+	rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("conflict", 0, 0, nil, &conflict))
+	defer rt.Stop()
+	ticks, _ := foregroundTaskLimits(rt.store)
+	queued := NewTaskFull(8112, 0, compileTestProgram(t, rt.registry, `before = #0.v; conflict(); #0.v = before + 1; for i in [1..5000] endfor return 1;`), ticks, limit)
+	makeTestWizard(queued.Context, store)
+	runSQLiteTaskToCompletion(t, rt, queued)
+	if attempts != 4 || queued.Result.Flow != types.FlowReturn || readRootV(t, store) != 31 {
+		t.Fatalf("attempts=%d v=%d result=%+v", attempts, readRootV(t, store), queued.Result)
+	}
+	if spent := queued.CPUSpent(); spent <= 0 || spent > time.Duration(limit*float64(time.Second)) {
+		t.Fatalf("charged %v for one published attempt of about %v", spent, work)
+	}
+}
+
 func TestContinuationRetryPreservesErrorWakeMode(t *testing.T) {
 	for _, errorAsValue := range []bool{false, true} {
 		t.Run(map[bool]string{false: "raised", true: "value"}[errorAsValue], func(t *testing.T) {

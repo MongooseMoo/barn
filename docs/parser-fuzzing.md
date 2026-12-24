@@ -88,6 +88,14 @@ match; a commit that validated its reads must give every operation the result it
 gives at the commit point; a transaction with nothing staged must keep reading
 its snapshot; reads carried across a boundary must still hold at the final commit.
 
+`engine/FuzzForcedRetryEquivalence` runs one generated program twice through the
+task runtime. In the second run a rival commit between statements makes the
+program's task slices lose their commits and run again. Player output,
+tracebacks and the whole written database must equal the undisturbed run's.
+
+Every `Fuzz` function in the repository has a lane in `fuzz.yml`;
+`scripts/test_fuzz_compute.py` fails when one is missing.
+
 ## Import a larger local corpus
 
 Use the existing `lambdamoo-db-py` reader to extract verbs from additional
@@ -187,6 +195,22 @@ dedicated campaign with:
 gh workflow run fuzz.yml --ref master -f compute-mode=dedicated-once -f campaign=native-only
 ```
 
+A `native-and-toast` cycle also runs `RaceHunt` (`scripts/race_hunt.py`): for
+thirty minutes, the package tests built with Go's race detector, in random
+package and test order and on two to eight processors. Each data race and crash
+becomes an issue naming both accesses and the command that ran it. A test that
+only fails is reported when it fails again alone; otherwise it is listed as
+`unconfirmed` in the `fuzz-failure-RaceHunt` artifact. The race detector changes
+times and allocation counts, so two tests that measure them are skipped, and a
+failed test that counts allocations is always listed as `unconfirmed`.
+
+`ElleHunt` (`scripts/elle_hunt.py`) runs beside it for thirty minutes. Each run
+takes a seed no cycle used before, runs concurrent tasks on random reads, writes
+and object changes, and has Elle check that the committed history is
+serializable. Half the runs also use the race detector. A rejected history
+becomes an issue naming its anomalies and the command with its seed; the history
+itself is in the `fuzz-failure-ElleHunt` artifact.
+
 Each native job starts with an isolated public-only fuzz cache and clears
 `BARN_FUZZ_CORPUS`. `scripts/fuzz_retention.py` restores retained records,
 captures successful interesting inputs as well as testdata findings, verifies
@@ -210,6 +234,10 @@ ordering or a shared workstation cache. It consumes raw VM/compiler source and
 the existing structured source targets through their production renderer.
 World-history and task-history choices have their own replay producers and are
 not passed to that source decoder or the cross-engine lane.
+The suspended-stack lane saves its validated replay inputs before fuzzing.
+If the native runner disappears before publishing its corpus, the cross-engine
+comparison can use that run's starting inputs. A missing native census still
+fails cycle acceptance. If neither artifact exists the comparison fails too.
 Artifacts expire and GitHub can evict caches: preserve confirmed findings with
 their regression fixes before expiry. The helper does not determine privacy
 from arbitrary input bytes; do not feed local private corpora to public jobs.

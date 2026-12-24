@@ -43,6 +43,16 @@ func TestPcreConcurrentHits(t *testing.T) {
 
 func TestPcreReplaceFastPathText(t *testing.T) {
 	for _, tc := range []struct{ subject, spec, want string }{
+		{"foobar", "s/$/a/g", "foobaraa"},
+		{"abc", "s/ *$/-/g", "abc--"},
+		{"foo bar", `s/\b/|/g`, "|foo|| |bar||"},
+		{"abc", "s/(?=b)/-/g", "a--bc"},
+		{"abc", "s/a|$/-/g", "-bc--"},
+		{"abc", "s/^/a/g", "aabc"},
+		{"abc", "s/$/a/", "abca"},
+		{"foobar", "x/o/a/", "faobar"},
+		{"foobar", "m/o/a/g", "faabar"},
+		{"foobar", " /o/a/", "faobar"},
 		{"b ab", "s/(a)?b/[$0:$1]/g", "[b:] [ab:a]"},
 		{"ab ac", "s/a(b*)/[$1]/g", "[b] []c"},
 		{"ab ab", "s/(a)(b)/$2$1/g", "ba ba"},
@@ -75,6 +85,15 @@ func TestPcreReplaceFastPathText(t *testing.T) {
 		if !result.IsNormal() || result.Val.Str() != tc.want {
 			t.Errorf("pcre_replace(%q, %q) = %+v, want %q", tc.subject, tc.spec, result, tc.want)
 		}
+	}
+}
+
+func TestPcreReplaceExtraDelimiter(t *testing.T) {
+	result := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
+		types.NewStr("foobar"), types.NewStr("ssosasg"),
+	})
+	if !result.IsError() || result.Error != types.E_INVARG {
+		t.Fatalf("four delimiters returned %+v", result)
 	}
 }
 

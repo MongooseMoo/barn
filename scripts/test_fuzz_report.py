@@ -108,6 +108,15 @@ class FuzzReportTests(unittest.TestCase):
         self.assertEqual(result["barn_frames"][0]["function"],
                          "github.com/MongooseMoo/barn/internal/fuzzcrash_test.TestPanicOffTestGoroutineReachesCrashFile.gowrap1")
 
+    def test_parser_build_reports_storage_error_before_go_summary(self):
+        first = "iter: mkdir /work/_temp/go-tmp/go-build1106915950/b048/: no space left on device"
+        log = ("go version go1.27.4 linux/amd64\n" + first + "\n"
+               "weak: mkdir /work/_temp/go-tmp/go-build1106915950/b146/: no space left on device\n"
+               "FAIL\tgithub.com/MongooseMoo/barn/parser [build failed]\n")
+        result = report(log, "./parser", "FuzzParseFormatRoundTrip", "test-commit")[0]
+        self.assertEqual((result["kind"], result["first_error"]), ("infrastructure", first))
+        self.assertIsNone(result["input_path"])
+
     def test_real_sibling_signal_is_infrastructure(self):
         result = self.real_report(42009421620, "FuzzSourceExecution")
         self.assertEqual(result["kind"], "infrastructure")
@@ -576,6 +585,7 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
                     "FUZZ_PACKAGE": "./vm", "FUZZ_TARGET": "FuzzT", "FUZZ_MINUTES": "30",
                     "CAMPAIGN_OUTCOME": "failure",
                     "ARTIFACT_URL": "https://artifact"}
+        self.env.pop("BARN_FUZZ_WORKERS", None)
         workflow = (ROOT / ".github/workflows/fuzz.yml").read_text()
         self.campaign = step_script(workflow, "Fuzz ${{ matrix.target }}")
         self.reporter = step_script(workflow, "Open failure issues")
@@ -654,6 +664,22 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # Through bash: on Windows, Python's /dev/shm is not Git Bash's.
         self.assertEqual(self.run_step("test ! -e /dev/shm/barn-fuzz-1-FuzzT").returncode, 0)
+
+    def test_failed_replay_reports_storage_error_without_a_campaign(self):
+        workflow = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        self.addCleanup(self.run_step, step_script(workflow, "Remove this job's disposable build cache"))
+        error = "OSError: [Errno 28] No space left on device: '/work/barn/barn/.fuzz/go-cache/51561524018-FuzzStructuredCompileVerifiable/fuzz/github.com/MongooseMoo/barn/compiler/FuzzStructuredCompileVerifiable/42503ad24ff34f46bf168b8d5d5e313da0ab18a77a8f9dba5773944a24535f78'"
+        (self.work / "scripts/fuzz_retention.py").write_text(f"import sys\nsys.exit({error!r})\n")
+        self.env["REPLAY_LOG"] = "/dev/shm/barn-fuzz-1-FuzzT/replay-1.log"
+        replay = self.run_step(step_script(workflow, "Replay retained corpus into native cache"))
+        self.assertEqual(replay.returncode, 1, replay.stdout + replay.stderr)
+        self.assertIn(error, replay.stdout + replay.stderr)
+        self.env["CAMPAIGN_OUTCOME"] = "skipped"
+        result = self.run_step(self.reporter)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sequence(), ["GET /issues", "POST /issues"])
+        self.assertIn(error, self.api_calls[1][2]["body"])
+        self.assertEqual(self.api_calls[1][2]["labels"], [])
 
     def test_failed_report_is_visible_and_retried_when_the_job_ends(self):
         (self.work / "record").write_bytes(b'go test fuzz v1\nstring("x")\n')
