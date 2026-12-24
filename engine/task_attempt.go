@@ -98,7 +98,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// slice that cannot retry has exactly one defence against a lost commit —
 	// making the loss impossible — because the alternative is handing MOO code
 	// a frameless E_INVARG no serial execution produces (issue #296).
-	// An expensive lost fork first reserves the properties it lost.
+	// After one expensive loss, a fork or a server task such as a resumed
+	// #0:server_started first reserves the properties it lost.
 	// Commands keep retrying after individual losses, but a
 	// sustained sequence of losses spends a larger cumulative budget.
 	// Input hooks such as user_connected and do_command block the same
@@ -107,11 +108,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if s.options.AdmissionCommandYieldMS > 0 {
 		commandBudget = escalateAfterQueuedCommandTicks
 	}
-	commandExhausted := (t.FromCommand || scope.IsInput()) &&
+	fromPlayer := t.FromCommand || scope.IsInput()
+	commandExhausted := fromPlayer &&
 		(slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall)
 	protectResume := t.protectCommandResume
 	t.protectCommandResume = false
-	wastedWork := protectResume || commandExhausted || t.IsForked && slice.lostAttemptTicks >= escalateAfterWastedTicks
+	wastedWork := protectResume || commandExhausted || (t.IsForked || !fromPlayer) && slice.lostAttemptTicks >= escalateAfterWastedTicks
 	if tl != nil {
 		tl.beginAttempt(time.Now())
 	}
