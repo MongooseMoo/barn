@@ -157,10 +157,10 @@ func TestMovedConnectionReadsWhatAnUnmovedOneReads(t *testing.T) {
 					got = append(got, readInput{input.Line, input.IsOutOfBand})
 				}
 			}
-			for len(got) < len(want) && take(5*time.Second) {
+			for !sameInputStreams(got, want) && take(5*time.Second) {
 			}
 			take(2 * time.Millisecond) // nothing more may come
-			if !reflect.DeepEqual(got, want) {
+			if !sameInputStreams(got, want) {
 				t.Errorf("moved connection read\n%+v\nwant\n%+v", got, want)
 			}
 		})

@@ -332,6 +332,11 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		var isOutOfBand bool
 		var err error
 		binaryMode := p.runtime.Session().ConnectionOptionTruthy(conn.ID, "binary")
+		// A line can turn on binary mode while the same text read still
+		// owes a telnet callback. Drain it before waiting for binary data.
+		if pending, ok := conn.transport.(interface{ hasPendingTelnet() bool }); ok && pending.hasPendingTelnet() {
+			binaryMode = false
+		}
 		if binaryMode {
 			if binaryTransport, ok := conn.transport.(BinaryTransport); ok {
 				// Toast tests h->binary on bytes already read (network.cc

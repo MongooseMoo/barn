@@ -68,6 +68,49 @@ func TestTCPBinaryChunkEndsTextCRLFPairing(t *testing.T) {
 	}
 }
 
+func TestPendingTelnetBeforeBinaryRead(t *testing.T) {
+	rt, cm, processor := connectionOptionIdentityFixture(t)
+	transport := NewTCPTransport(&tcpFuzzConn{
+		fakeConn: &fakeConn{bytes.NewReader([]byte("\xff\xf1hi\n\x00"))},
+		chunks:   []byte{4, 0},
+	})
+	conn := cm.NewConnectionFromTransport(transport)
+	conn.noInitialInput = true
+	if line, oob, err := transport.ReadInput(); err != nil || oob || line != "hi" {
+		t.Fatalf("first line = %q, OOB=%v, err=%v", line, oob, err)
+	}
+	requireConnectionOptionEval(t, rt, fmt.Sprintf(`set_connection_option(#%d, "binary", 1); return 1;`, -conn.ID), "1")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		processor.HandleConnection(conn)
+	}()
+	for _, want := range []struct {
+		line                    string
+		oob, binary, disconnect bool
+	}{
+		{line: "~FF~F1", oob: true},
+		{line: "~00", binary: true},
+		{disconnect: true},
+	} {
+		select {
+		case input := <-processor.inputQueue:
+			input.Complete()
+			if input.Line != want.line || input.IsOutOfBand != want.oob ||
+				input.IsBinary != want.binary || input.IsDisconnect != want.disconnect {
+				t.Errorf("got %+v, want %+v", input, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing input %+v", want)
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader did not exit after disconnect")
+	}
+}
+
 func TestTCPReadChunkPreservesPendingText(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -79,8 +122,13 @@ func TestTCPReadChunkPreservesPendingText(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			data := append([]byte(test.prefix), tnIAC, tnWILL, 1)
+			// The binary bytes arrive in the read after negotiation.
+			firstRead := len(data)
 			data = append(data, "tbin"...)
-			transport := newTestTransport(data)
+			transport := NewTCPTransport(&tcpFuzzConn{
+				fakeConn: &fakeConn{bytes.NewReader(data)},
+				chunks:   []byte{byte(firstRead - 1), 3},
+			})
 			line, oob, err := transport.ReadInput()
 			if err != nil || !oob || line != "~FF~FB~01" {
 				t.Fatalf("ReadInput = %q, %v, %v; want OOB negotiation", line, oob, err)

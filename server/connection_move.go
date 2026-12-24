@@ -105,6 +105,7 @@ type tcpInputState struct {
 	Line      string
 	Telnet    telnetState
 	Command   []byte
+	TelnetOOB string
 	LastWasCR bool
 }
 
@@ -112,7 +113,7 @@ type tcpInputState struct {
 func (t *TCPTransport) inputState() tcpInputState {
 	unread, _ := t.reader.Peek(t.reader.Buffered())
 	return tcpInputState{Unread: bytes.Clone(unread), Line: t.lineBuf.String(),
-		Telnet: t.tState, Command: bytes.Clone(t.tCommand), LastWasCR: t.lastWasCR}
+		Telnet: t.tState, Command: bytes.Clone(t.tCommand), TelnetOOB: t.telnetOOB.String(), LastWasCR: t.lastWasCR}
 }
 
 // restoreTCPTransport continues reading where another transport of the same
@@ -131,6 +132,7 @@ func restoreTCPTransport(conn net.Conn, state tcpInputState) (*TCPTransport, err
 		}
 	}
 	t.lineBuf.WriteString(state.Line)
+	t.telnetOOB.WriteString(state.TelnetOOB)
 	t.tState, t.tCommand, t.lastWasCR = state.Telnet, state.Command, state.LastWasCR
 	return t, nil
 }

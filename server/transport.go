@@ -82,6 +82,7 @@ type TCPTransport struct {
 	closeOnce sync.Once
 	closeErr  error
 	closing   atomic.Bool
+	telnetOOB strings.Builder // completed commands from the current read
 	tState    telnetState
 	tCommand  []byte
 	lineBuf   strings.Builder
@@ -113,9 +114,8 @@ func (t *TCPTransport) ReadLine() (string, error) {
 	}
 }
 
-// ReadInput reads either a complete line or a complete telnet IAC command.
-// Telnet commands are returned as out-of-band input immediately, without
-// waiting for a CR/LF terminator.
+// ReadInput returns each text line followed by one out-of-band input for
+// all telnet commands completed in that socket read (Toast pull_input).
 func (t *TCPTransport) ReadInput() (string, bool, error) {
 	line, isOutOfBand, _, err := t.readInput(false)
 	return line, isOutOfBand, err
@@ -126,7 +126,7 @@ func (t *TCPTransport) ReadInput() (string, bool, error) {
 // pull_input); a text read that waited for more bytes here could return bytes
 // sent after set_connection_option(player, "binary", 1) and keep them as text.
 func (t *TCPTransport) ReadBufferedInput() (string, bool, bool, error) {
-	if t.reader.Buffered() == 0 {
+	if t.reader.Buffered() == 0 && !t.hasPendingTelnet() {
 		if err := t.WaitInput(); err != nil {
 			if err == io.EOF && t.lineBuf.Len() > 0 {
 				line := t.lineBuf.String()
@@ -145,6 +145,13 @@ func (t *TCPTransport) ReadBufferedInput() (string, bool, bool, error) {
 func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) {
 	for {
 		if buffered := t.reader.Buffered(); buffered == 0 {
+			// Flush before waiting for more bytes, even if the current
+			// line or the next telnet command is still incomplete.
+			if t.hasPendingTelnet() {
+				oob := t.telnetOOB.String()
+				t.telnetOOB.Reset()
+				return oob, true, true, nil
+			}
 			if bufferedOnly {
 				return "", false, false, nil
 			}
@@ -242,21 +249,14 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 				// Two-byte command (WILL/WONT/DO/DONT + option byte)
 				t.tState = telnetStateCommand
 			default:
-				// Unknown command byte - consume and return to normal
-				oob := formatTelnetCommand(t.tCommand)
-				t.tCommand = t.tCommand[:0]
-				t.tState = telnetStateNormal
-				return oob, true, true, nil
+				t.finishTelnetCommand()
 			}
 
 		case telnetStateCommand:
 			// This is the option byte after WILL/WONT/DO/DONT - consume it
 			// and return to normal state
 			t.tCommand = append(t.tCommand, b)
-			oob := formatTelnetCommand(t.tCommand)
-			t.tCommand = t.tCommand[:0]
-			t.tState = telnetStateNormal
-			return oob, true, true, nil
+			t.finishTelnetCommand()
 
 		case telnetStateSubneg:
 			t.tCommand = append(t.tCommand, b)
@@ -271,10 +271,7 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 			switch b {
 			case tnSE:
 				// End of subnegotiation
-				oob := formatTelnetCommand(t.tCommand)
-				t.tCommand = t.tCommand[:0]
-				t.tState = telnetStateNormal
-				return oob, true, true, nil
+				t.finishTelnetCommand()
 			case tnIAC:
 				// Escaped IAC within subnegotiation - stay in subneg
 				t.tState = telnetStateSubneg
@@ -291,11 +288,14 @@ func textByte(b byte) bool {
 	return b == '\t' || b >= 32 && b != 127 && b != tnIAC
 }
 
-// formatTelnetCommand renders a captured telnet IAC sequence as a MOO
-// binary string ("~FF~F1"), matching Toast: OOB command dispatch sees the
-// encoded text, never raw protocol bytes (gap_followups_toast_oracle pins).
-func formatTelnetCommand(command []byte) string {
-	return builtins.EncodeRawToBinary(command)
+func (t *TCPTransport) finishTelnetCommand() {
+	builtins.AppendRawToBinary(&t.telnetOOB, t.tCommand)
+	t.tCommand = t.tCommand[:0]
+	t.tState = telnetStateNormal
+}
+
+func (t *TCPTransport) hasPendingTelnet() bool {
+	return t.telnetOOB.Len() != 0
 }
 
 func (t *TCPTransport) WaitInput() error {
