@@ -340,8 +340,9 @@ type Store struct {
 	// transaction, but it reads what is published now and records nothing, and
 	// each write is staged on a private transaction and published at once
 	// (writeNow). It never accumulates transaction state.
-	directTxn   StoreTxn
-	taskOptions [7]atomic.Pointer[directOption]
+	directTxn       StoreTxn
+	directAncestors atomic.Pointer[ancestorListMemo]
+	taskOptions     [7]atomic.Pointer[directOption]
 	// writer is that private transaction: writeNow resets and uses it under
 	// mu.Lock, so one writer serves every direct write (lockedWriter).
 	writer StoreTxn

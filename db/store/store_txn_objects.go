@@ -306,6 +306,7 @@ func (tx *StoreTxn) CreateNumberedObject(parents []types.ObjID, owner types.ObjI
 }
 
 func (tx *StoreTxn) stageNumberedObject(newID types.ObjID, parents []types.ObjID, owner types.ObjID) (types.ObjID, types.ErrorCode) {
+	tx.lastAncestors = nil
 	tx.clearLastPropWrite()
 	tx.store.owners.note(owner)
 	obj := NewObject(newID, owner)
