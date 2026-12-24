@@ -270,8 +270,9 @@ func forkSources(elseIfArms map[*ir.IfStmt]bool, forks []*ir.ForkStmt) ([][]stri
 // LowerUnknownBuiltinCalls rewrites verb source read from a database the way
 // Toast's loader compiles it: each call to a builtin this registry lacks becomes
 // call_function("name", @args), with one warning per call carrying the text
-// set_verb_code rejects the same call with. The result is in Toast's
-// fully-parenthesized decompile form. Source that lowers nothing, or does not
+// set_verb_code rejects the same call with. The result is in the form Toast
+// writes a program to its database: fully parenthesized and unindented
+// (db_io.cc dbio_write_program). Source that lowers nothing, or does not
 // parse, returns nil lines and the caller keeps the original.
 func (c *Compiler) LowerUnknownBuiltinCalls(sourceLines []string) ([]string, []Diagnostic) {
 	var warnings []Diagnostic
@@ -288,6 +289,7 @@ func (c *Compiler) LowerUnknownBuiltinCalls(sourceLines []string) ([]string, []D
 	}
 	lowered, err := parser.FormatMOOWith(program, parser.FormatOptions{
 		FullyParenthesized: true,
+		Unindented:         true,
 		ElseIfArms:         parser.ElseIfArms(source, program),
 	})
 	if err != nil {

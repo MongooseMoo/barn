@@ -16,11 +16,13 @@ func TestLowerUnknownBuiltinCallsRewritesToCallFunction(t *testing.T) {
 	})
 	want := []string{
 		"try",
-		`  return {"called", call_function("Missing_One", 1, length(args))};`,
+		`return {"called", call_function("Missing_One", 1, length(args))};`,
 		"except e (ANY)",
-		"  return e;",
+		"return e;",
 		"endtry",
 	}
+	// Toast writes a program unindented (db_io.cc dbio_write_program:
+	// unparse_program(..., fully_parenthesize 1, indent_lines 0, ...)).
 	if !slices.Equal(lowered, want) {
 		t.Fatalf("lowered = %q, want %q", lowered, want)
 	}
