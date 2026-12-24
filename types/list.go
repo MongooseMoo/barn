@@ -98,10 +98,11 @@ func (s *sliceList) cachedFinalizableState() int8 {
 }
 
 // The finalizable word keeps the cached finalizable state in its low byte and
-// listStrictSelfEqual above it.
+// separate self-equality proofs above it.
 const (
 	listFinalizableMask int32 = 0xff
 	listStrictSelfEqual int32 = 1 << 8
+	listSelfEqual       int32 = 1 << 9
 )
 
 // StrictSelfEqualProven reports whether this list has already compared equal
@@ -289,6 +290,9 @@ func (s *sliceList) slice(start, end int) *sliceList {
 }
 
 func (s *sliceList) equal(other *sliceList) bool {
+	if s == other && s.finalizable.Load()&listSelfEqual != 0 {
+		return true
+	}
 	if len(s.elements) != len(other.elements) {
 		return false
 	}
@@ -300,6 +304,9 @@ func (s *sliceList) equal(other *sliceList) bool {
 		if !a.Equal(b) {
 			return false
 		}
+	}
+	if s == other {
+		s.finalizable.Or(listSelfEqual)
 	}
 	return true
 }
