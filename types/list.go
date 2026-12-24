@@ -196,6 +196,12 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	if i < 1 || i > len(s.elements) {
 		return s // Out of bounds - return unchanged
 	}
+	if len(s.elements) == 2 {
+		if i == 1 {
+			return newSliceList2(v, s.elements[1])
+		}
+		return newSliceList2(s.elements[0], v)
+	}
 	newElems := make([]Value, len(s.elements))
 	copy(newElems, s.elements)
 	newElems[i-1] = v
@@ -577,16 +583,19 @@ func (v Value) Get(index int) Value {
 // Set returns a new list with the 1-based element set (COW).
 func (v Value) Set(index int, value Value) Value {
 	length := v.listLength()
-	if length >= indexedListMinLength {
+	if length >= 8 {
 		if index < 1 || index > length {
 			return v
 		}
-		if value.Type() == TYPE_INT && !v.MayHoldFinalizable() {
+		if !value.MayHoldFinalizable() && !v.MayHoldFinalizable() {
 			previous := v.Get(index)
-			if previous.Type() == TYPE_INT {
-				if previous == value {
-					return v
-				}
+			if previous == value {
+				return v
+			}
+			if value.Type() != TYPE_INT || previous.Type() != TYPE_INT {
+				return v.setListSlot(index, value)
+			}
+			if length >= indexedListMinLength {
 				return v.setListInteger(index, value)
 			}
 		}
@@ -687,7 +696,7 @@ func (v Value) Reverse() Value {
 // WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
 func (v Value) ByteSize() int {
 	if v.n != 0 {
-		return v.indexedList().base.byteSizeOf()
+		return v.indexedList().byteSizeOf()
 	}
 	return v.denseList().byteSizeOf()
 }
