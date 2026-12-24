@@ -168,7 +168,8 @@ jobs:
           status=0
           python3 scripts/toast_reads_barn_db.py database "$RUNNER_TEMP/trbd/mongoose.db" \
             --exporter "$RUNNER_TEMP/trbd/mongoose.db" \
-            --toast "$PWD/toaststunt/build/moo" --barn-linux bin/barn --out "$RUNNER_TEMP/trbd/out" \
+            --toast "$PWD/toaststunt/build/moo" --promote-numbers \
+            --barn-linux bin/barn --out "$RUNNER_TEMP/trbd/out" \
             2> "$RUNNER_TEMP/trbd/stderr.txt" || status=$?
           # The script prints every failure's reason on stdout. Its error
           # output is shown too until an engine has read the database (it then

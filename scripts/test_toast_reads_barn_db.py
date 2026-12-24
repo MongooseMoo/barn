@@ -45,7 +45,7 @@ class WalkTest(unittest.TestCase):
             source = output / "fixture.db"
             source.write_text("synthetic fixture", encoding="utf-8")
             args = SimpleNamespace(path=source, out=output, toast=Path("toast"), toast_loadable=False,
-                                   exporter=None)
+                                   exporter=None, promote_numbers=False)
             for lane in ("barn", "toast"):
                 (output / f"{lane}_stdout.txt").write_text(
                     f'=> 0\n=> {{"M0", #0}}\n=> {{"P0", "synthetic {lane} property"}}\n', encoding="utf-8")
@@ -355,7 +355,7 @@ class DeadlineTest(unittest.TestCase):
     def test_no_world_starts_after_the_deadline_and_results_are_written(self):
         calls = []
 
-        def fake_case(name, *_, exporter):
+        def fake_case(name, *_, exporter, promote_numbers):
             calls.append(name)
             return {"findings": []}
 
@@ -365,7 +365,8 @@ class DeadlineTest(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 args = type("Args", (), {"corpus": [], "seed": "s", "minutes": 0.0, "out": Path(tmp),
-                                         "db": Path(__file__), "toast": "toast", "exporter": None})()
+                                         "db": Path(__file__), "toast": "toast", "exporter": None,
+                                         "promote_numbers": False})()
                 status = toast_reads_barn_db.worlds_main(args, Path("barn"), [])
                 summary = json.loads((Path(tmp) / "results.json").read_text(encoding="utf-8"))["summary"]
         finally:

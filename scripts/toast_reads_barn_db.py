@@ -391,12 +391,14 @@ def compare_walk(case: dict, work: Path, inputs: int, max_object: int, *, keep_d
 
 
 def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
-             *, toast_loadable: bool = False, exporter: list[str] | None = None) -> dict:
+             *, toast_loadable: bool = False, exporter: list[str] | None = None,
+             promote_numbers: bool = False) -> dict:
     """Compare the Barn-written file in both engines. For a Toast-loadable
     conversion, compare the input world in Barn with the converted world in
     Toast, and compare task counts after conversion. exporter is the inputs
     that install the exporter, none when the world has its own; without it
-    (None) no export is compared."""
+    (None) no export is compared. promote_numbers says the Toast build
+    promotes numbers, so Barn must too: equal(0, 0.0) is true then."""
     work.mkdir(parents=True, exist_ok=True)
     case: dict = {"name": name, "findings": []}
     written = work / "barn.db"
@@ -464,7 +466,8 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     write_inputs(work / "barn_in.txt", lines, "barn")
     write_inputs(work / "toast_in.txt", [";;" + line for line in lines], "toast")
     scripts = {lane: lane_scripts(work / f"{lane}-in.db", barn_bin, toast, work / "barn_in.txt",
-                                  work / "toast_in.txt", keep_file=keep_file)[lane] for lane in ("barn", "toast")}
+                                  work / "toast_in.txt", barn_promote_numbers=promote_numbers,
+                                  keep_file=keep_file)[lane] for lane in ("barn", "toast")}
     scripts["barn"] = f"export {BARN_MEMORY}; {scripts['barn']}"
     if exporter is not None and program is None:
         write_inputs(work / "original_in.txt", [";;" + line for line in (lines[0], *exporter, EXPORT_INPUT)], "toast")
@@ -647,6 +650,8 @@ def main() -> int:
                               help="compare the input world with its Toast-loadable conversion")
     for cmd in (worlds_cmd, database_cmd):
         cmd.add_argument("--toast", default=TOAST, help="Toast binary (path inside WSL on Windows)")
+        cmd.add_argument("--promote-numbers", action="store_true",
+                         help="the Toast build promotes numbers, as the one the live game runs does; start Barn that way")
         cmd.add_argument("--barn-linux", type=Path, help="prebuilt linux barn (default: cross-compile now)")
         cmd.add_argument("--exporter", type=Path, metavar="DB",
                          help="also compare the worlds' own exports, with the exporter this Mongoose save holds")
@@ -712,7 +717,8 @@ def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
             errors.append(f"{key} {world['origin']}: {world.get('error')}")
             continue
         print(f"==> {key} {world['origin']}", file=sys.stderr)
-        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"], exporter=exporter)
+        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"], exporter=exporter,
+                        promote_numbers=args.promote_numbers)
         case.update(world)
         cases.append(case)
         if case.get("error"):
@@ -753,7 +759,7 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
     if args.exporter:
         exporter = [] if args.exporter.samefile(args.path) else read_exporter(args.exporter, barn_bin)
     case = run_case("database", args.path, args.out / "case", barn_bin, args.toast, None,
-                    toast_loadable=args.toast_loadable, exporter=exporter)
+                    toast_loadable=args.toast_loadable, exporter=exporter, promote_numbers=args.promote_numbers)
     lines = ["# Toast reads the Barn-written checkpoint of one database", "",
              f"- input: {args.path.stat().st_size} bytes, sha256 `{sha256(args.path)}`"]
     if "file" in case:
