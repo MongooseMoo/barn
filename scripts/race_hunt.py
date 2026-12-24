@@ -19,7 +19,8 @@ import sys
 import threading
 import time
 
-# These measure time or allocations, which the race detector changes.
+# These measure time or allocations, which the race detector changes, and fail
+# on most runs. counts_allocations finds the ones that fail now and then.
 MEASURING = {
     "vm": "TestSplicedCallsAndOneCodeTryDoNotAllocate",
     "parser": "TestParseMillionDigitIntegerWithoutPathologicalCost",
@@ -44,6 +45,16 @@ def findings(output):
         if "race detected during execution of test" not in body:
             found.append((match[1], match[0] + "\n" + body))
     return found or [("exit", output[-4000:])]
+
+
+def counts_allocations(directory, test):
+    """Whether the body of a package's test counts allocations. The race
+    detector adds some, so such a test's failed count says nothing about Barn."""
+    for path in directory.glob("*_test.go"):
+        body = re.search(rf"^func {test}\(.*?^}}", path.read_text(encoding="utf-8"), re.M | re.S)
+        if body:
+            return bool(re.search(r"\bAllocsPerRun\(|\.TotalAlloc\b|\.Mallocs\b", body[0]))
+    return False
 
 
 def packages(root):
@@ -93,7 +104,9 @@ class Hunt:
         if status == 0:
             return
         for kind, text in findings(output):
-            if kind not in ("data race", "crash", "exit") and not self.repeats(binary, package, processors, kind):
+            if kind not in ("data race", "crash", "exit") and (
+                    counts_allocations(self.root / package, kind)
+                    or not self.repeats(binary, package, processors, kind)):
                 with self.lock:
                     self.unconfirmed.append({"package": package, "test": kind, "processors": processors, "seed": seed,
                                              "text": text[-4000:]})
@@ -147,7 +160,7 @@ def main():
     (args.out / "results.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     print(json.dumps(result["summary"]))
     for item in hunt.unconfirmed:
-        print(f"failed once, not again: {item['package']} {item['test']}")
+        print(f"failed, not counted: {item['package']} {item['test']}")
     return 0 if outcome == "success" else 1
 
 
