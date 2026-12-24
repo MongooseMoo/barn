@@ -120,6 +120,45 @@ func TestFormatMOOToastDecompileForms(t *testing.T) {
 	}
 }
 
+func TestFormatMOOPrintsConstantNamesAndBuiltinsAsToast(t *testing.T) {
+	// Toast src/unparse.cc unparse_name_expr and ok_identifier (issue #2413).
+	for _, tc := range []struct{ source, want string }{
+		{`return #0.("a");`, `return $a;`},
+		{`return #0:("a")();`, `return $a();`},
+		{`#0.("a") = 1;`, `$a = 1;`},
+		{`#0.("a")[1] = 1;`, `$a[1] = 1;`},
+		{`return #1.("a");`, `return #1.a;`},
+		{`return #1:("a")(2);`, `return #1:a(2);`},
+		{`#1.("a") = 1;`, `#1.a = 1;`},
+		{`return (1).("a");`, `return 1 .a;`},
+		{`return this.("A_b");`, `return this.A_b;`},
+		{`return this.("INT");`, `return this.INT;`},
+		{`return #0.("a b");`, `return #0.("a b");`},
+		{`return #0.("1a");`, `return #0.("1a");`},
+		{`return #0.("");`, `return #0.("");`},
+		{`return #0.("for");`, `return #0.("for");`},
+		{`return #0.("e_type");`, `return #0.("e_type");`},
+		{`return #0:("For")();`, `return #0:("For")();`},
+		{`return #0.(a);`, `return #0.(a);`},
+		{`return #0.("a" + "b");`, `return #0.("a" + "b");`},
+		{`x = Length(1);`, `x = length(1);`},
+		{`Pass(1);`, `pass(1);`},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			program, err := parser.NewParser(tc.source).ParseProgram()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range [][]string{parser.FormatMOO(program), parser.FormatMOOFullyParenthesized(program)} {
+				if strings.Join(got, "\n") != tc.want {
+					t.Errorf("formatted = %q, want %q", got, tc.want)
+				}
+			}
+			assertDirectProgramFormatRoundTrip(t, program)
+		})
+	}
+}
+
 func mooStringLiteral(value string) string {
 	var literal strings.Builder
 	literal.WriteByte('"')
@@ -273,7 +312,23 @@ func normalizeFormatIR(value reflect.Value, desugarElseIf bool) reflect.Value {
 				name.SetString(strings.ToUpper(name.String()))
 			}
 		}
+		// A constant identifier names the same property or verb as a static name.
+		static := func(nameField, exprField string) {
+			expr := copy.FieldByName(exprField)
+			if literal, ok := expr.Interface().(*ir.LiteralExpr); ok && literal.Kind == ir.LiteralString && parser.IsIdentifier(literal.StringValue) {
+				copy.FieldByName(nameField).SetString(literal.StringValue)
+				expr.SetZero()
+			}
+		}
 		switch value.Interface().(type) {
+		case ir.PropertyExpr:
+			static("Property", "PropertyExpr")
+		case ir.PropertyTarget:
+			static("Name", "NameExpr")
+		case ir.VerbCallExpr:
+			static("Verb", "VerbExpr")
+		case ir.BuiltinCallExpr:
+			fold("Name")
 		case ir.IdentifierExpr, ir.VariableTarget, ir.RequiredBinding, ir.OptionalBinding, ir.RestBinding:
 			fold("Name")
 		case ir.WhileStmt, ir.BreakStmt, ir.ContinueStmt:
