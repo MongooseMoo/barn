@@ -952,7 +952,6 @@ func TestRejectedVerbCallDoesNotLeakTaskActivationFrame(t *testing.T) {
 	machine.Context = task.NewContext()
 	machine.Context.ThisObj = 7
 	machine.Context.Programmer = 7
-	machine.Context.IsWizard = false
 	machine.Context.ThreadMode = false
 	machine.Task = taskValue
 
@@ -966,9 +965,9 @@ func TestRejectedVerbCallDoesNotLeakTaskActivationFrame(t *testing.T) {
 	// Toast's call_verb2 refuses the call before it changes any VM state, so
 	// the catching activation keeps its own this, permissions, and thread mode.
 	ctx := machine.Context
-	if ctx.ThisObj != 7 || ctx.Programmer != 7 || ctx.IsWizard || ctx.ThreadMode {
+	if ctx.ThisObj != 7 || ctx.Programmer != 7 || ctx.IsWizard() || ctx.ThreadMode {
 		t.Fatalf("context after rejected call = this %v programmer %v wizard %v thread mode %v; want #7, #7, false, false",
-			ctx.ThisObj, ctx.Programmer, ctx.IsWizard, ctx.ThreadMode)
+			ctx.ThisObj, ctx.Programmer, ctx.IsWizard(), ctx.ThreadMode)
 	}
 }
 

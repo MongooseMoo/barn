@@ -33,7 +33,7 @@ import (
 // Requires wizard permissions
 func builtinGetenv(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -90,7 +90,7 @@ func encodeEnvValue(value string, limit int) (string, bool) {
 // Requires wizard permissions
 func builtinTaskLocal(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -109,7 +109,7 @@ func builtinTaskLocal(ctx *Execution, args []types.Value) types.Result {
 // Requires wizard permissions
 func builtinSetTaskLocal(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -232,7 +232,7 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 	}
 	// The argument checks above use only caller input. Check authority before
 	// resolving the program so a denied call cannot observe filesystem state.
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	resolvedPath, failureMessage := resolveExecProgram(program)
@@ -671,7 +671,7 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -712,7 +712,7 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 // Requires wizard permissions.
 func builtinLoadServerOptions(ctx *Execution, args []types.Value) types.Result {
 	// Check wizard permissions
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -735,7 +735,7 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -765,7 +765,7 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -778,7 +778,7 @@ func builtinResetMaxObject(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinUsage(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -841,7 +841,7 @@ func builtinMemoryUsage(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	store, logger := ctx.Store, ctx.Logger()
@@ -868,7 +868,7 @@ func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {
 // request sent mid-task let the checkpoint_started hook commit before the
 // caller, whose commit then lost validation with an uncatchable E_INVARG.
 func builtinDumpDatabase(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	dump := hostOf(ctx).Checkpoint
@@ -948,7 +948,7 @@ func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 2 {
 		unclean = args[1].Truthy()
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if shutdown := hostOf(ctx).Shutdown; shutdown != nil {
@@ -989,13 +989,13 @@ func systemDescriptors() []Descriptor {
 		function("background_test", Ambient, builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
 		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
 		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
-		function("getenv", Ambient, builtinGetenv, 1, 1, 2),
+		function("getenv", Ambient, builtinGetenv, 1, 1, 2).repeatable(),
 		function("read_stdin", Ambient, builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
 		spellcheckDescriptor(),
 		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(ImplementationOwned),
 		function("task_local", Ambient, builtinTaskLocal, 0, 0),
 		function("set_task_local", Ambient, builtinSetTaskLocal, 1, 1, -1),
-		function("task_id", Ambient, builtinTaskID, 0, 0),
+		function("task_id", Ambient, builtinTaskID, 0, 0).repeatable(),
 		function("ticks_left", Ambient, builtinTicksLeft, 0, 0),
 		function("seconds_left", Ambient, builtinSecondsLeft, 0, 0),
 		function("usage", Ambient, builtinUsage, 0, 0),
@@ -1004,10 +1004,10 @@ func systemDescriptors() []Descriptor {
 		function("log_cache_stats", Ambient, builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
 		function("exec", Ambient, builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
 		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(ImplementationOwned),
-		function("server_version", Ambient, builtinServerVersion, 0, 1, -1),
-		function("time", Ambient, builtinTime, 0, 0),
-		function("ftime", Ambient, builtinFtime, 0, 1, 0),
-		function("ctime", Ambient, builtinCtime, 0, 1, 0),
+		function("server_version", Ambient, builtinServerVersion, 0, 1, -1).repeatable(),
+		function("time", Ambient, builtinTime, 0, 0).repeatable(),
+		function("ftime", Ambient, builtinFtime, 0, 1, 0).repeatable(),
+		function("ctime", Ambient, builtinCtime, 0, 1, 0).repeatable(),
 		function("load_server_options", Ambient, builtinLoadServerOptions, 0, 0),
 		function("verb_cache_stats", Ambient, builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
 		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).withEffect(ImplementationOwned),

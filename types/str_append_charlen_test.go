@@ -40,7 +40,7 @@ func TestStrAppendCharLenCache(t *testing.T) {
 			return NewStr(strings.Repeat("x", 16-len(s))).StrAppend(NewStr(s))
 		}, boxedLeft: true},
 		{name: "reuse buffer", newLeft: func(s string) Value {
-			return NewStr("x").StrAppend(NewStr(s))
+			return NewStr("x").StrAppend(NewStr("x")).StrAppend(NewStr(s))
 		}, boxedLeft: true, wantWatermark: true},
 	}
 	for _, path := range paths {
@@ -60,7 +60,7 @@ func TestStrAppendCharLenCache(t *testing.T) {
 					if (leftRep != nil) != path.boxedLeft {
 						t.Fatal("left operand did not exercise the expected representation")
 					}
-					if reused := leftRep != nil && joined.strRep().watermark == leftRep.watermark; reused != path.wantWatermark {
+					if reused := leftRep != nil && leftRep.watermark != nil && joined.strRep().watermark == leftRep.watermark; reused != path.wantWatermark {
 						t.Fatalf("reused backing buffer = %v, want %v", reused, path.wantWatermark)
 					}
 					wantText := leftText + tc.right

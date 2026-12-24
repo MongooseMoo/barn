@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"hash/maphash"
 	"math/bits"
-	"runtime"
 	"slices"
 	"sync/atomic"
 
@@ -33,8 +32,7 @@ func releaseValues(claims []slotClaim) {
 
 // Value commits share the structural barrier. Take object slots by ID,
 // then WAIF stripes, then task rows. Each dependency is acquired once at
-// its strongest mode. No timestamp is reserved until all locks are held,
-// so waiting for a busy slot cannot block its owner's publication.
+// its strongest mode. Publication follows validation and installation.
 func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 	if tx.staged != nil || len(tx.propertyWrites) == 0 && !tx.hasWaifWrites() {
 		return nil
@@ -138,29 +136,6 @@ func (w *waifVersions) releaseValues(all, writes uint64) {
 	}
 }
 
-// Coarse and structural publications may have advanced the visible clock
-// since the last parallel reservation. This counter never exposes a snapshot.
-func (s *Store) reservePublication(minimum uint64) uint64 {
-	for {
-		prev := s.reserved.Load()
-		ts := max(minimum, prev+1)
-		// Never overwrite a result until its visibility is established.
-		// Backpressure applies only to simultaneous publishers.
-		if ts > s.clock.Load()+uint64(len(s.ready)) {
-			runtime.Gosched()
-			continue
-		}
-		if s.reserved.CompareAndSwap(prev, ts) {
-			if ts > prev+1 {
-				// No slot leases cover the intervening structural operation.
-				// Only the first parallel writer after that gap sees it.
-				s.lastGap.Store(ts - 1)
-			}
-			return ts
-		}
-	}
-}
-
 func extendReadThrough(word *atomic.Uint64, ts uint64) {
 	for seen := word.Load(); seen < ts; seen = word.Load() {
 		if word.CompareAndSwap(seen, ts) {
@@ -225,7 +200,7 @@ func (tx *StoreTxn) tryEarlierCut() bool {
 }
 
 func (s *Store) canOrderAfter(cut uint64) bool {
-	if s.reserved.Load() != s.clock.Load() || s.lastGap.Load() > cut || s.directRead.Load() > cut {
+	if s.lastGap.Load() > cut || s.directRead.Load() > cut {
 		return false
 	}
 	for r := &s.readers; r != nil; r = r.next.Load() {
@@ -250,28 +225,13 @@ func (tx *StoreTxn) onlyLaterValueConflicts() bool {
 	return true
 }
 
-// Combine adjacent completions. If a writer was descheduled, its immediate
-// successor may already be ready too. Let any writer advance the whole
-// contiguous prefix instead of handing off one timestamp at a time.
-func (s *Store) completePublication(ts uint64) {
-	if s.clock.CompareAndSwap(ts-1, ts) {
-		return
+// Before visibility the ordinary pointer is still the current image.
+// After visibility, readers whose cuts include the new image can use the
+// pending pointer immediately, even before history has been linked.
+// An older reader uses ptr, or follows history if ptr already advanced.
+func (slot *objectSlot) imageAt(ts uint64) *Object {
+	if w := slot.pending.Load(); w != nil && w.publication.Visible() && w.img.propertyVersion <= ts {
+		return w.img
 	}
-	const mask = uint64(len(s.ready) - 1)
-	s.ready[ts&mask].Store(ts)
-	for {
-		before := s.clock.Load()
-		if before >= ts {
-			return
-		}
-		end := before
-		for end < ts && s.ready[(end+1)&mask].Load() == end+1 {
-			end++
-		}
-		if end == before {
-			runtime.Gosched()
-		} else {
-			s.clock.CompareAndSwap(before, end)
-		}
-	}
+	return slot.ptr.Load()
 }

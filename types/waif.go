@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/MongooseMoo/barn/internal/publication"
 )
 
 const waifIdentitySize = 16
@@ -38,9 +40,10 @@ type waifRep struct {
 	properties  map[string]Value  // property values
 	loadedNames map[string]string // restored definition identities until first attachment
 	domain      *WaifDomain
-	images      []*WaifImage // oldest to newest; each published image is immutable
-	recycled    atomic.Bool  // finalizer has started, including a suspended callback
-	tag         FinalizerTag // creating task and escape state (finalizer_tag.go)
+	pending     *publication.Record // visibility of the last image, while being installed
+	images      []*WaifImage        // oldest to newest; each published image is immutable
+	recycled    atomic.Bool         // finalizer has started, including a suspended callback
+	tag         FinalizerTag        // creating task and escape state (finalizer_tag.go)
 }
 
 // BeginWaifRecycle claims the one finalizer invocation for this identity.
@@ -106,7 +109,7 @@ func (v Value) GetProperty(name string) (Value, bool) {
 	w := v.waifRep()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	val, ok := w.properties[name]
+	val, ok := w.currentProperties()[name]
 	return val, ok
 }
 
@@ -212,8 +215,9 @@ func (v Value) PropertyNames() []string {
 	w := v.waifRep()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	names := make([]string, 0, len(w.properties))
-	for name := range w.properties {
+	properties := w.currentProperties()
+	names := make([]string, 0, len(properties))
+	for name := range properties {
 		names = append(names, name)
 	}
 	return names

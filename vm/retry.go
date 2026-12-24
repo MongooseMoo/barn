@@ -87,7 +87,7 @@ func copyRetryVM(source *VM) VM {
 	for i, original := range source.Frames {
 		frame := &frames[i]
 		*frame = *original
-		frame.Locals = slices.Clone(original.Locals)
+		frame.Locals = original.copyLocals()
 		frame.Args = slices.Clone(original.Args)
 		frame.argsOnStack = false
 		frame.activation = task.ActivationLink{}

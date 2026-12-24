@@ -91,7 +91,7 @@ func TestBuiltinExecPassesInputWithEnvironmentArgument(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			environment := []types.Value{types.NewStr("BARN_EXEC_INPUT_HELPER=1")}
 			if tc.name == "stderr" {
 				environment = append(environment, types.NewStr("BARN_EXEC_OUTPUT_STDERR=1"))
@@ -115,7 +115,7 @@ func TestBuiltinExecRejectsInvalidInputWithEnvironmentArgument(t *testing.T) {
 	program := installExecTestBinary(t)
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	for _, input := range []string{"invalid~input", "embedded~00nul"} {
 		result := admitTestBuiltin("exec", ctx, []types.Value{
 			types.NewList([]types.Value{types.NewStr(program)}),
@@ -201,7 +201,7 @@ func TestBuiltinExecCancelsOnRuntimeShutdown(t *testing.T) {
 func TestBuiltinExecWithoutManagerDoesNotSuspend(t *testing.T) {
 	program := installExecTestBinary(t)
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Task = task.NewState(1, ctx.Programmer, 1000, 1)
 	ctx.Task.SetState(task.TaskRunning)
 	ctx.BeforeIrreversibleEffect = func(string) bool {
@@ -246,7 +246,7 @@ func TestBuiltinExecPassesToastEnvironmentToChild(t *testing.T) {
 	program := installExecTestBinary(t)
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result := admitTestBuiltin("exec", ctx, []types.Value{
 		types.NewList([]types.Value{
 			types.NewStr(program),
@@ -270,7 +270,7 @@ func TestBuiltinExecRejectsNonStringEnvironmentEntries(t *testing.T) {
 	program := installExecTestBinary(t)
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result := admitTestBuiltin("exec", ctx, []types.Value{
 		types.NewList([]types.Value{types.NewStr(program)}),
 		types.NewStr(""),
@@ -310,7 +310,9 @@ func TestBuiltinExecFailedChecksDoNotCrossIrreversibleBoundary(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, taskValue := sqliteAsyncCtx()
-			ctx.IsWizard = tc.wizard
+			setProgrammerWizard(ctx.Context, tc.wizard)
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = ctx.Store.BeginSnapshot(0) // see the flag just set
 			crossings := 0
 			ctx.BeforeIrreversibleEffect = func(string) bool {
 				crossings++

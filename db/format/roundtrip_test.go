@@ -276,8 +276,8 @@ func TestCompareRoundTripStoresInvalidWaifClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Produce accepted native bytes with an existing but invalid numbered class.
-	// Reader resolution retains that class's override; writeWaif intentionally
-	// normalizes its class to NOTHING and emits none of its overrides.
+	// Reader resolution retains that class's override; a snapshot makes its
+	// class NOTHING and has none of its overrides.
 	header := []byte("#0\nClass\n0\n")
 	if bytes.Count(seed.Bytes(), header) != 1 {
 		t.Fatal("fixture class header is not unique")
@@ -291,19 +291,24 @@ func TestCompareRoundTripStoresInvalidWaifClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Snapshot().AnonymousObjects) != 2 {
-		t.Fatal("accepted fixture lost the override's sole anonymous root")
+	// The class is gone, so the snapshot has neither the override nor the
+	// anonymous object only the override reached.
+	seeded, before := s.Snapshot(), loaded.Snapshot()
+	if len(seeded.AnonymousObjects) != 2 || len(before.AnonymousObjects) != 1 {
+		t.Fatalf("anonymous objects with a valid, invalid class: %d, %d; want 2, 1",
+			len(seeded.AnonymousObjects), len(before.AnonymousObjects))
+	}
+	seededVisible, _ := seeded.Objects[1].Property("visible")
+	beforeVisible, _ := before.Objects[1].Property("visible")
+	if seededVisible.Value.Obj() == beforeVisible.Value.Obj() {
+		t.Fatal("fixture did not exercise the surviving identity's serialization-ID shift")
 	}
 	reloaded, err := dumpAndReload(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("accepted/reloaded snapshot anonymous objects: %d/%d", len(loaded.Snapshot().AnonymousObjects), len(reloaded.Snapshot().AnonymousObjects))
-	before, after := loaded.Snapshot(), reloaded.Snapshot()
-	beforeVisible, _ := before.Objects[1].Property("visible")
-	afterVisible, _ := after.Objects[1].Property("visible")
-	if len(after.AnonymousObjects) != 1 || beforeVisible.Value.Obj() == afterVisible.Value.Obj() {
-		t.Fatal("fixture did not exercise omission and the surviving identity's serialization-ID shift")
+	if after := reloaded.Snapshot(); len(after.AnonymousObjects) != 1 {
+		t.Fatalf("reloaded anonymous objects = %d, want 1", len(after.AnonymousObjects))
 	}
 	if err := CompareRoundTripStores(loaded, reloaded); err != nil {
 		t.Fatal(err)

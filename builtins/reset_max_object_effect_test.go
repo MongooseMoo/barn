@@ -36,7 +36,8 @@ func TestResetMaxObjectOwnsCoarseMutationBoundary(t *testing.T) {
 				store.AddRecycledSlot(7)
 			}
 			ctx := newTestExecution()
-			ctx.Store, ctx.IsWizard = store, tc.wizard
+			ctx.Store, ctx.Programmer = store, 0
+			setProgrammerWizard(ctx.Context, tc.wizard)
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			t.Cleanup(ctx.StoreTxn.Release)
 			if tc.stagedRecycle {

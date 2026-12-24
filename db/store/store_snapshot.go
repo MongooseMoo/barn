@@ -1,10 +1,14 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"slices"
 	"sort"
 	"strconv"
+	"weak"
 
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -25,6 +29,43 @@ type SnapshotObject struct {
 	PropDefsCount int
 	VerbList      []VerbView
 	properties    propTable
+	// image is the published image this copy was made from, or nil once the
+	// copy has been changed.
+	image *Object
+}
+
+// ObjectState identifies the state of a live numbered object together with its
+// ordered property names, which come from its ancestors. While two snapshots
+// of one store give equal states for an object, they hold the same object,
+// except that a WAIF in it may have changed and an anonymous object it refers
+// to may have another serialization id. It does not keep the image alive.
+type ObjectState struct {
+	image weak.Pointer[Object]
+	names [16]byte
+}
+
+// ObjectState returns the state of object id in a snapshot made for
+// serialization.
+func (s Snapshot) ObjectState(id types.ObjID) (ObjectState, bool) {
+	obj := s.Objects[id]
+	if s.nameDigests == nil || obj == nil || obj.image == nil || !validLiveObject(obj.image) || obj.Anonymous {
+		return ObjectState{}, false
+	}
+	state := ObjectState{image: weak.Make(obj.image)}
+	if names := s.serializedNames[id]; len(names) > 0 {
+		digest, ok := s.nameDigests[&names[0]]
+		if !ok {
+			return ObjectState{}, false
+		}
+		state.names = digest
+	}
+	return state, true
+}
+
+// Waif returns the snapshot's copy of a WAIF that a captured object holds.
+func (s Snapshot) Waif(identity types.WaifIdentity) (types.Value, bool) {
+	waif, ok := s.waifs[identity]
+	return waif, ok
 }
 
 // Property returns the captured slot, including its clear state and metadata.
@@ -39,6 +80,11 @@ func (o *SnapshotObject) Property(name string) (PropertyView, bool) {
 
 // SetProperty replaces a slot in this owned snapshot.
 func (o *SnapshotObject) SetProperty(name string, prop Property) {
+	o.image = nil
+	o.putProperty(name, prop)
+}
+
+func (o *SnapshotObject) putProperty(name string, prop Property) {
 	if o.properties.s == nil {
 		o.properties = newPropTable()
 	}
@@ -54,6 +100,10 @@ type Snapshot struct {
 	PropertyNames        map[types.ObjID][]string
 	PendingFinalizations []types.Value
 	serializedNames      map[types.ObjID][]string
+	// nameDigests holds a digest of each different list in serializedNames, by
+	// its first element.
+	nameDigests map[*string][16]byte
+	waifs       map[types.WaifIdentity]types.Value
 }
 
 // PropertyNameList is a read-only view of ordered snapshot names.
@@ -118,18 +168,25 @@ type anonSerializationPlan struct {
 	rewrite     map[types.ObjID]types.ObjID
 	order       []anonSerialID
 	waifRewrite map[types.WaifIdentity]types.Value
-	images      map[types.WaifIdentity]*types.WaifImage
-	domain      *types.WaifDomain
-	readTS      uint64
-	sealed      bool
-	err         error
+	// captured holds the images an ordinary snapshot froze at its cut. images
+	// holds each WAIF's image reconciled with its class.
+	captured map[types.WaifIdentity]*types.WaifImage
+	images   map[types.WaifIdentity]*types.WaifImage
+	// object returns the valid object an id named at the cut, or nil. WAIFs
+	// are reconciled with their classes through it; classes memoizes those.
+	object  func(types.ObjID) *Object
+	classes map[types.ObjID]*waifClassDefinitions
+	domain  *types.WaifDomain
+	readTS  uint64
+	sealed  bool
+	err     error
 }
 
 func newAnonSerializationPlan() *anonSerializationPlan {
 	return &anonSerializationPlan{
 		rewrite:     make(map[types.ObjID]types.ObjID),
 		waifRewrite: make(map[types.WaifIdentity]types.Value),
-		images:      make(map[types.WaifIdentity]*types.WaifImage),
+		captured:    make(map[types.WaifIdentity]*types.WaifImage),
 	}
 }
 
@@ -166,11 +223,11 @@ func (p *anonSerializationPlan) captureWaifValue(v types.Value) {
 }
 
 func (p *anonSerializationPlan) captureWaif(v types.Value) {
-	if v.Type() != types.TYPE_WAIF || p.images[v.WaifIdentity()] != nil {
+	if v.Type() != types.TYPE_WAIF || p.captured[v.WaifIdentity()] != nil {
 		return
 	}
 	image := v.LatestWaifImage()
-	p.images[v.WaifIdentity()] = image
+	p.captured[v.WaifIdentity()] = image
 	image.VisitValues(p.captureWaifValue)
 }
 
@@ -188,7 +245,7 @@ func (p *anonSerializationPlan) rewriteSnapshotObject(so *SnapshotObject) {
 	for name, prop := range so.properties.stored() {
 		if rewritten, changed := p.rewriteValue(prop.value); changed {
 			prop.value = rewritten
-			so.SetProperty(name, prop)
+			so.putProperty(name, prop)
 		}
 	}
 }
@@ -224,12 +281,12 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 		if image.InvalidClass() {
 			classID = types.ObjNothing
 		}
-		rewritten := types.NewWaifWithIdentity(classID, v.Owner(), identity)
+		rewritten := image.Detached(classID, v.Owner(), identity)
 		p.waifRewrite[identity] = rewritten
-		for name, property := range image.Properties() {
+		image.VisitFinalizable(func(name string, property types.Value) {
 			next, _ := p.rewriteValue(property)
 			rewritten.SetProperty(name, next)
-		}
+		})
 		return rewritten, true
 	case types.TYPE_LIST:
 		elems := v.Elements()
@@ -273,6 +330,20 @@ func (p *anonSerializationPlan) rewriteValue(v types.Value) (types.Value, bool) 
 	}
 }
 
+// mayHoldFinalizable reports whether a value stored on obj may refer to an
+// anonymous object or a WAIF.
+func mayHoldFinalizable(obj *Object) bool {
+	if obj.lastMove.MayHoldFinalizable() {
+		return true
+	}
+	for _, prop := range obj.properties.stored() {
+		if prop.value.MayHoldFinalizable() {
+			return true
+		}
+	}
+	return false
+}
+
 func snapshotObjectValue(obj *Object) *SnapshotObject {
 	so := &SnapshotObject{
 		ID:            obj.id,
@@ -289,6 +360,7 @@ func snapshotObjectValue(obj *Object) *SnapshotObject {
 		PropDefsCount: obj.propDefsCount,
 		VerbList:      make([]VerbView, len(obj.verbList)),
 		properties:    obj.properties.clone(),
+		image:         obj,
 	}
 	for i, verb := range obj.verbList {
 		if verb != nil {
@@ -315,10 +387,7 @@ func shadowedSlotPlaceholder(i int) string {
 // Map-only names with no ancestry position are still appended (sorted) as a
 // no-value-loss backstop; the reader keeps placeholder names for them.
 func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {
-	slots := obj.properties.s
-	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
-		slots.overCount == 0 && slots.gone == 0 {
-		key := inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}
+	if key, inherits := inheritedNamesOf(obj); inherits {
 		if names, found := scratch.inherited[key]; found {
 			if scratch.shareNames {
 				return names
@@ -333,6 +402,82 @@ func snapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent fun
 		return names
 	}
 	return collectSnapshotPropertyNames(obj, scratch, parent)
+}
+
+// inheritedNamesOf returns the key that every object with obj's name list
+// shares, if obj has only the names its one parent gives it.
+func inheritedNamesOf(obj *Object) (inheritedPropertyNames, bool) {
+	slots := obj.properties.s
+	if obj.propDefsCount == 0 && len(obj.parents) == 1 && slots != nil && slots.base != nil &&
+		slots.overCount == 0 && slots.gone == 0 {
+		return inheritedPropertyNames{parent: obj.parents[0], shape: slots.base.shape}, true
+	}
+	return inheritedPropertyNames{}, false
+}
+
+// snapshotNamesOf stores snapshotPropertyNames of every live image in names,
+// making the different lists on several processors. The scratch it returns
+// knows the shared lists.
+// digests, if not nil, receives the digest of every different list.
+func snapshotNamesOf(images []*Object, shareNames bool, parent func(types.ObjID) *Object, names map[types.ObjID][]string, digests map[*string][16]byte) *propertyNameScratch {
+	var own, firsts []*Object
+	inherited := make(map[inheritedPropertyNames][]string)
+	for _, obj := range images {
+		if !validLiveObject(obj) {
+			continue
+		}
+		key, inherits := inheritedNamesOf(obj)
+		if !inherits {
+			own = append(own, obj)
+		} else if _, found := inherited[key]; !found {
+			inherited[key] = nil
+			firsts = append(firsts, obj)
+		}
+	}
+	distinct := slices.Concat(own, firsts)
+	lists := make([][]string, len(distinct))
+	sums := make([][16]byte, len(distinct))
+	parallel.Each(len(distinct), func() func(int) {
+		var scratch propertyNameScratch
+		return func(i int) {
+			lists[i] = collectSnapshotPropertyNames(distinct[i], &scratch, parent)
+			if digests != nil {
+				sums[i] = nameListDigest(lists[i])
+			}
+		}
+	})
+	if digests != nil {
+		for i, list := range lists {
+			if len(list) > 0 {
+				digests[&list[0]] = sums[i]
+			}
+		}
+	}
+	for i, obj := range distinct {
+		names[obj.id] = lists[i]
+		if key, inherits := inheritedNamesOf(obj); inherits {
+			inherited[key] = lists[i]
+		}
+	}
+	shared := &propertyNameScratch{shareNames: shareNames, inherited: inherited}
+	for _, obj := range images {
+		if _, named := names[obj.id]; !named && validLiveObject(obj) {
+			names[obj.id] = snapshotPropertyNames(obj, shared, parent)
+		}
+	}
+	return shared
+}
+
+func nameListDigest(names []string) (digest [16]byte) {
+	h := sha256.New()
+	var length [8]byte
+	for _, name := range names {
+		binary.LittleEndian.PutUint64(length[:], uint64(len(name)))
+		h.Write(length[:])
+		h.Write([]byte(name))
+	}
+	copy(digest[:], h.Sum(nil))
+	return digest
 }
 
 func collectSnapshotPropertyNames(obj *Object, scratch *propertyNameScratch, parent func(types.ObjID) *Object) []string {

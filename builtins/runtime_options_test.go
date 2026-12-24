@@ -14,7 +14,7 @@ import (
 
 func runtimeOptionCtx(options config.Options) *Execution {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.RuntimeOptions = options
 	return ctx
 }
@@ -112,7 +112,6 @@ func TestOpenNetworkConnectionDisabledReturnsPerm(t *testing.T) {
 func TestOpenNetworkConnectionUsesServerTimeoutAndRaisesConnectionFailure(t *testing.T) {
 	cm := &stubConnManager{dialErr: syscall.ECONNREFUSED}
 	ctx := ctxWithConnManager(cm)
-	ctx.IsWizard = true
 	ctx.RuntimeOptions = config.Options{OutboundNetwork: true}
 	txn := ctx.Store.DirectTxn()
 	system, errCode := txn.CreateObject([]types.ObjID{types.ObjNothing}, types.ObjNothing, false)
@@ -126,6 +125,7 @@ func TestOpenNetworkConnectionUsesServerTimeoutAndRaisesConnectionFailure(t *tes
 	if errCode := txn.DefineProperty(system, "server_options", dbstore.NewProperty(types.NewObj(options), system, dbstore.PropRead, false, true)); errCode != types.E_NONE {
 		t.Fatalf("define server_options: %s", errCode)
 	}
+	setProgrammerWizard(ctx.Context, true) // after #0 and its options, which must be #0 and #1
 	want := types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Connection failure"), types.NewStr(syscall.ECONNREFUSED.Error())})
 	for i, tc := range []struct {
 		setting types.Value

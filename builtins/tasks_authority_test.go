@@ -30,7 +30,8 @@ func TestAnonymousFrameReceiverVisibility(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.Store, ctx.Programmer, ctx.IsWizard = store, test.programmer, test.wizard
+			ctx.Store, ctx.Programmer = store, test.programmer
+			setProgrammerWizard(ctx.Context, test.wizard)
 			frame := types.ActivationFrame{ThisValue: test.receiver}
 			redactAnonymousThis(ctx, &frame)
 			if !frame.ThisValue.Equal(test.want) {

@@ -76,6 +76,30 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"setadd", "#0.lst=setadd(#0.lst,3);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4,3})", false},
 		{"setremove", "#0.lst=setremove(#0.lst,2);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,4})", false},
 		{"append", "#0.lst={@#0.lst,3,4};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,3,4})", false},
+		{"trim", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{5})", false},
+		{"trim-literal", "#0.lst=#0.lst[($ - 1) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{5})", false},
+		{"trim-zero", "k=0; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{})", false},
+		{"trim-append", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "k=2; #0.lst={@#0.lst,4}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "equal(#0.lst,{4,3})", false},
+		{"trim-append-flip", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "#0.lst={};", "", true},
+		{"trim-too-short", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={};", "", true},
+		{"trim-negative", "k=-1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-type-changed", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst=\"abc\";", "", true},
+		{"trim-read-after", "k=1; #0.lst=#0.lst[($ - k) + 1..$]; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-inner-end", "k=1; #0.lst=#0.lst[($ - k) + 1..$ - 1];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-other-start", "k=1; #0.lst=#0.lst[($ - k) + 2..$];", "#0.lst={@#0.lst,5};", "", true},
+		{"trim-other-slot", "k=1; #0.lst=#0.notlst[($ - k) + 1..$];", "#0.notlst={@#0.notlst,5};", "", true},
+		{"waif-trim", "w=#0.self; k=1; w.items={@w.items,3}; if (length(w.items) > k) w.items=w.items[($ - k) + 1..$]; endif w.items={@w.items,4}; w.items=w.items[($ - k) + 1..$];", "w=#0.self; w.items={@w.items,2};", "equal(#0.self.items,{4})", true},
+		{"waif-trim-one", "w=#0.self; k=1; w.items={@w.items,3}; w.items=w.items[($ - k) + 1..$];", "w=#0.self; w.items={@w.items,2};", "equal(#0.self.items,{3})", false},
+		{"computed-append", "d=\"lst\"; #0.(d)={@#0.(d),3};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,3})", false},
+		{"computed-trim-append", "d=\"LST\"; k=2; #0.(d)={@#0.(d),3}; if (length(#0.(d)) > k) #0.(d)=#0.(d)[($ - k) + 1..$]; endif", "#0.lst={@#0.lst,4};", "equal(#0.lst,{4,3})", false},
+		{"computed-counter", "d=\"notmap\"; #0.(d)=#0.(d)+1;", "#0.notmap=#0.notmap+2;", "#0.notmap==8", false},
+		{"computed-flip", "d=\"lst\"; k=2; #0.(d)={@#0.(d),3}; if (length(#0.(d)) > k) #0.(d)=#0.(d)[($ - k) + 1..$]; endif", "#0.lst={};", "", true},
+		{"computed-read-after", "d=\"lst\"; #0.(d)={@#0.(d),3}; #0.notmap=length(#0.(d));", "#0.lst={@#0.lst,5};", "", true},
+		{"computed-name-rebound", "d=\"lst\"; #0.(d)={@#0.(d),(d=\"notmap\")};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,\"notmap\"}) && #0.notmap==5", false},
+		{"computed-other-name", "d=\"lst\"; e=\"self\"; #0.(e)={@#0.(d),3};", "#0.lst={@#0.lst,5};", "", true},
+		{"computed-call-name", "#0.(tostr(\"ls\",\"t\"))={@#0.(tostr(\"ls\",\"t\")),3};", "#0.lst={@#0.lst,5};", "", true},
+		{"computed-builtin", "d=\"name\"; if (#0.(d) == \"x\") #0.notmap=1; endif #0.lst={@#0.lst,3};", "#0.lst={@#0.lst,5};", "equal(#0.lst,{1,2,5,3})", false},
+		{"waif-computed", "w=#0.self; d=\"items\"; w.(d)={@w.(d),3};", "w=#0.self; w.items={@w.items,2};", "equal(#0.self.items,{2,3})", false},
 		{"after", "#0.lst={@#0.lst,3}; #0.notmap=length(#0.lst);", "#0.lst={@#0.lst,5};", "", true},
 		{"result", "#0.notmap=(#0.notmap=#0.notmap+3);", "#0.notmap=6;", "", true},
 		{"member", "if (2 in #0.lst) #0.notmap=1; endif", "#0.lst={2,1};", "#0.notmap==1", false},
@@ -97,6 +121,11 @@ func TestSemanticPropertyPair(t *testing.T) {
 			s := maphaskeyEquivalenceStore(t)
 			if c.name == "float" {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=2.0;")
+			}
+			if c.name == "trim-other-slot" {
+				if ec := s.DirectTxn().DefineProperty(0, "notlst", dbstore.NewProperty(types.NewList([]types.Value{types.NewInt(7), types.NewInt(8)}), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+					t.Fatal(ec)
+				}
 			}
 			if c.name == "string-length" || c.name == "string-length-flip" {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=\"a\";")
@@ -228,12 +257,13 @@ func TestSemanticPropertyProtectedBuiltin(t *testing.T) {
 		"maphaskey": "#0.notmap=maphaskey(#0.m,3,1);",
 	} {
 		s := maphaskeyEquivalenceStore(t)
+		setTestWizardFlag(s, testWizardProgrammer, true)
 		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
 		defer a.Release()
 		defer b.Release()
 		runOnThisWith(t, s, a, 1, code, func(ctx *task.Context) {
+			ctx.Programmer = testWizardProgrammer
 			ctx.ThisObj = 1
-			ctx.IsWizard = true
 			ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{name: true}}
 		})
 		runOn(t, s, b, "#0.lst={@#0.lst,3}; #0.m[7]=8;")

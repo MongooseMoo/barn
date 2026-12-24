@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/preposition"
@@ -17,27 +18,33 @@ func matchArgSpec(s string) bool {
 	return s == "this" || s == "none" || s == "any"
 }
 
-// canonicalVerbPrepSpec accepts named prepositions and unsigned decimal
-// table indices. Signs, whitespace, trailing text and overflowing indices are
-// invalid; MOO code can use the first out-of-range error to end enumeration.
+// canonicalVerbPrepSpec accepts none and any only as literal specs. Ordinary
+// prepositions can also be given as a table index or a phrase after one '#'.
 func canonicalVerbPrepSpec(s string) (string, bool) {
 	if prep, ok := preposition.Parse(s); ok {
 		return prep.Canonical()
 	}
-	if s == "" {
-		return "", false
+	s = strings.TrimPrefix(s, "#")
+	// Numbers must consume the entire input, including any slash suffix.
+	if len(s) > 0 && s[0] >= '0' && s[0] <= '9' {
+		code, err := strconv.Atoi(s)
+		if err != nil {
+			return "", false
+		}
+		return preposition.Spec(code).Canonical()
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
+
+	name, _, _ := strings.Cut(s, "/")
+	words := command.CommandWordList(name)
+	for _, word := range words {
+		// A quoted or escaped space belongs to one word and cannot
+		// separate the words of a multiword alias.
+		if strings.Contains(word, " ") {
 			return "", false
 		}
 	}
-	code, err := strconv.Atoi(s)
-	if err != nil {
-		return "", false
-	}
-	prep, ok := preposition.FromCode(code)
-	if !ok {
+	prep, ok := preposition.ParseAlias(strings.Join(words, " "))
+	if !ok || prep == preposition.None || prep == preposition.Any {
 		return "", false
 	}
 	return prep.Canonical()
@@ -117,7 +124,7 @@ func builtinVerbs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, isEffectiveWizard(ctx))
+	list, errCode := readTxn(ctx).ReadableVerbs(objID, ctx.Programmer, ctx.IsWizard())
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
@@ -142,7 +149,7 @@ func builtinVerbInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// A non-owner programmer cannot inspect a non-readable verb (Toast: E_PERM).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -174,7 +181,7 @@ func builtinVerbArgs(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// A non-owner programmer cannot inspect a non-readable verb (Toast: E_PERM).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -209,7 +216,7 @@ func readableDescribedVerb(ctx *Execution, objVal, desc types.Value) (dbstore.Ve
 	// code; everyone else needs the 'r' (VerbRead) bit. Matches ToastStunt
 	// db_verb_allows (db_verbs.cc:880): (flags & VF_READ) || progr == owner ||
 	// is_wizard(progr); denial returns E_PERM (verbs.cc:493-494).
-	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbRead) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return dbstore.VerbView{}, types.E_PERM
 	}
 	return verb, types.E_NONE
@@ -330,7 +337,7 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 	// here wrongly denied an owning programmer under lowered task perms.
 	// - Must have write permission on object (or own it / be wizard)
 	// - Must be the owner specified in verbinfo (or be wizard)
-	if !isEffectiveWizard(ctx) {
+	if !ctx.IsWizard() {
 		// Check write permission on object
 		hasWrite, errCode := hasObjectFlagForRead(ctx, objID, dbstore.FlagWrite)
 		if errCode != types.E_NONE {
@@ -418,7 +425,7 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_VERBNF)
 	}
-	if errCode := readTxn(ctx).DeleteResolvedVerbAuthorized(resolved, ctx.Programmer, isEffectiveWizard(ctx)); errCode != types.E_NONE {
+	if errCode := readTxn(ctx).DeleteResolvedVerbAuthorized(resolved, ctx.Programmer, ctx.IsWizard()); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 
@@ -467,7 +474,7 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 	// verb's w flag, its owner or a wizard (object writability does not count).
 	// Only a wizard may change the owner (src/verbs.cc:353-354).
 	if ((!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner) || ownerID != verb.Owner) &&
-		!isEffectiveWizard(ctx) {
+		!ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -529,7 +536,7 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 
 	// Toast db_verb_allows(h, progr, VF_WRITE) (src/db_verbs.cc:880-885): the
 	// verb's w flag, its owner or a wizard (object writability does not count).
-	if !verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx) {
+	if !verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -596,7 +603,7 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 	// verb's w flag, its owner or a wizard (db_verbs.cc:880-885).
 	isProgrammer, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagProgrammer)
 	if errCode != types.E_NONE || !isProgrammer ||
-		(!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !isEffectiveWizard(ctx)) {
+		(!verb.Perms.Has(dbstore.VerbWrite) && ctx.Programmer != verb.Owner && !ctx.IsWizard()) {
 		return types.Err(types.E_PERM)
 	}
 
@@ -790,7 +797,7 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 	// Using ctx.Player here mismatched lowered task perms.
 	hasRead := verb.Perms.Has(dbstore.VerbRead)
 	isOwner := verb.Owner == ctx.Programmer
-	if !isOwner && !hasRead && !isEffectiveWizard(ctx) {
+	if !isOwner && !hasRead && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -812,10 +819,10 @@ func builtinDisassemble(ctx *Execution, args []types.Value) types.Result {
 
 func verbsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2),
-		function("verbs", Ambient, builtinVerbs, 1, 1, -1),
-		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1),
-		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1),
+		function("respond_to", Ambient, builtinRespondTo, 2, 2, -1, 2).repeatable(),
+		function("verbs", Ambient, builtinVerbs, 1, 1, -1).repeatable(),
+		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1).repeatable(),
+		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1).repeatable(),
 		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
 		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
 		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),

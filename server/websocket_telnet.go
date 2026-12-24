@@ -16,42 +16,47 @@ type webSocketTelnetTransport struct {
 	stream *webSocketTelnetStream
 }
 
-func newWebSocketTelnetTransport(conn *websocket.Conn, messageLimit int64) *webSocketTelnetTransport {
-	tunnel := websocket.NetConn(context.Background(), conn, websocket.MessageBinary)
-	conn.SetReadLimit(messageLimit) // NetConn disables the limit when it is created.
+func newWebSocketTelnetTransport(conn wsConn, local, remote net.Addr) *webSocketTelnetTransport {
+	stream := newWebSocketTelnetStream(conn, local, remote)
+	return &webSocketTelnetTransport{TCPTransport: NewTCPTransport(stream), stream: stream}
+}
+
+func newWebSocketTelnetStream(conn wsConn, local, remote net.Addr) *webSocketTelnetStream {
 	reader, writer := net.Pipe()
 	stream := &webSocketTelnetStream{
-		Conn:   tunnel,
 		reader: reader,
 		done:   make(chan struct{}),
 		socket: conn,
+		local:  local,
+		remote: remote,
 	}
 	go func() {
 		defer close(stream.done)
 		defer func() { _ = writer.Close() }()
-		stream.readErr = readWebSocketTelnet(context.Background(), conn, writer)
+		stream.rest, stream.readErr = readWebSocketTelnet(context.Background(), conn, writer)
 	}()
-	return &webSocketTelnetTransport{TCPTransport: NewTCPTransport(stream), stream: stream}
+	return stream
 }
 
-func readWebSocketTelnet(ctx context.Context, conn *websocket.Conn, writer io.Writer) error {
+// readWebSocketTelnet returns what is left of a message when writer closes.
+func readWebSocketTelnet(ctx context.Context, conn wsConn, writer io.Writer) (rest []byte, err error) {
 	for {
 		kind, payload, err := conn.Read(ctx)
 		if err != nil {
 			switch websocket.CloseStatus(err) {
 			case websocket.StatusNormalClosure, websocket.StatusGoingAway:
-				return nil
+				return nil, nil
 			default:
-				return err
+				return nil, err
 			}
 		}
 		if kind == websocket.MessageText && !utf8.Valid(payload) {
 			_ = conn.Close(websocket.StatusInvalidFramePayloadData, "invalid UTF-8")
-			return errWebSocketInvalidInput
+			return nil, errWebSocketInvalidInput
 		}
 		if len(payload) != 0 {
-			if _, err := writer.Write(payload); err != nil {
-				return err
+			if n, err := writer.Write(payload); err != nil {
+				return payload[n:], err
 			}
 		}
 	}
@@ -61,16 +66,21 @@ func (t *webSocketTelnetTransport) CloseNow() error {
 	return t.stream.close(true)
 }
 
-// The pipe lets Barn interrupt or time out a read while the WebSocket read
-// stays active. A deadline on NetConn itself would close the WebSocket.
+// webSocketTelnetStream is a WebSocket connection as a stream of bytes. The
+// pipe lets Barn interrupt or time out a read while the WebSocket read stays
+// active: a WebSocket read that is interrupted closes the connection.
 type webSocketTelnetStream struct {
-	net.Conn
-	reader    net.Conn
-	done      chan struct{}
-	readErr   error
-	closeOnce sync.Once
-	closeErr  error
-	socket    *websocket.Conn
+	reader        net.Conn
+	done          chan struct{}
+	rest          []byte // set before done is closed, like readErr
+	readErr       error
+	closeOnce     sync.Once
+	closeErr      error
+	socket        wsConn
+	local, remote net.Addr
+
+	mu       sync.Mutex
+	writeEnd time.Time
 }
 
 func (s *webSocketTelnetStream) Read(data []byte) (int, error) {
@@ -84,8 +94,35 @@ func (s *webSocketTelnetStream) Read(data []byte) (int, error) {
 	return n, err
 }
 
+// Write sends one binary message. The connection closes at the write deadline.
+func (s *webSocketTelnetStream) Write(data []byte) (int, error) {
+	s.mu.Lock()
+	end := s.writeEnd
+	s.mu.Unlock()
+	ctx := context.Background()
+	if !end.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	if err := s.socket.Write(ctx, websocket.MessageBinary, data); err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+
+func (s *webSocketTelnetStream) LocalAddr() net.Addr  { return s.local }
+func (s *webSocketTelnetStream) RemoteAddr() net.Addr { return s.remote }
+
 func (s *webSocketTelnetStream) SetReadDeadline(deadline time.Time) error {
 	return s.reader.SetReadDeadline(deadline)
+}
+
+func (s *webSocketTelnetStream) SetWriteDeadline(deadline time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writeEnd = deadline
+	return nil
 }
 
 func (s *webSocketTelnetStream) SetDeadline(deadline time.Time) error {
@@ -93,6 +130,14 @@ func (s *webSocketTelnetStream) SetDeadline(deadline time.Time) error {
 		return err
 	}
 	return s.SetWriteDeadline(deadline)
+}
+
+// takeRest ends the stream after its WebSocket has moved, and returns what it
+// received before that and nobody has read.
+func (s *webSocketTelnetStream) takeRest() []byte {
+	_ = s.reader.Close()
+	<-s.done
+	return s.rest
 }
 
 func (s *webSocketTelnetStream) Close() error {
@@ -104,11 +149,16 @@ func (s *webSocketTelnetStream) close(immediate bool) error {
 		_ = s.reader.Close()
 		if immediate {
 			s.closeErr = s.socket.CloseNow()
-			_ = s.Conn.Close()
 		} else {
-			s.closeErr = s.Conn.Close()
+			s.closeErr = s.socket.Close(websocket.StatusNormalClosure, "")
 		}
 		<-s.done
 	})
 	return s.closeErr
 }
+
+// textAddr is the address of a client as the HTTP server gives it.
+type textAddr string
+
+func (textAddr) Network() string  { return "tcp" }
+func (a textAddr) String() string { return string(a) }

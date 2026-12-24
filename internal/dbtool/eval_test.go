@@ -60,7 +60,8 @@ func TestEvalSessionCloseReleasesBuiltinHandles(t *testing.T) {
 		{"SQLite", `return sqlite_open(":memory:");`, "sqlite_info"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			session, err := NewEvalSession(evalStore(t), config.DefaultOptions())
+			store := evalStore(t)
+			session, err := NewEvalSession(store, config.DefaultOptions())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,7 +81,7 @@ func TestEvalSessionCloseReleasesBuiltinHandles(t *testing.T) {
 				t.Fatalf("open handle through eval: outcome=%+v error=%v", outcome, err)
 			}
 			ctx := task.NewContext()
-			ctx.IsWizard = true
+			ctx.Programmer, ctx.Store = 3, store // #3 is the store's wizard
 			execution := builtinSession.NewExecution(ctx, nil)
 			handle := []types.Value{outcome.Result.Val}
 			if result, found := builtinSession.CallByNameWithExecution(test.inspect, execution, handle); !found || result.IsError() {

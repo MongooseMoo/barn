@@ -28,7 +28,7 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	// A command cannot resume until the first slice it readied has run.
 	// Charge that work to its programmer and preserve the command's priority
 	// until the scheduler releases the readier relation.
-	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || holdsCommand(t)}
+	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || t.backlogMark.hurried || holdsCommand(t)}
 }
 func (s *Runtime) enterInput(player types.ObjID, system bool) (*admission.Scope, error) {
 	ctx, key := s.inputAdmissionContext, inputAdmissionKey(player)
@@ -71,11 +71,28 @@ func observeSharedCommitWait(scope *admission.Scope, id metrics.Identity, waits 
 // objects and register the checkpoint's historical view before releasing the
 // barrier.
 func (s *Runtime) WithCheckpointBarrier(write func() error) error {
-	resume, err := s.admission.Pause(s.ctx)
+	return s.withPausedWorld(s.ctx, write, func(resume func(), _ error) { resume() })
+}
+
+// HandOver runs give while no task runs, as WithCheckpointBarrier does. If give
+// succeeds, another process has the world: no task runs here again, and the
+// caller must stop the runtime. If it fails, tasks carry on.
+func (s *Runtime) HandOver(ctx context.Context, give func() error) error {
+	return s.withPausedWorld(ctx, give, func(resume func(), err error) {
+		if err != nil {
+			resume()
+			return
+		}
+		s.cancel()
+	})
+}
+
+func (s *Runtime) withPausedWorld(ctx context.Context, write func() error, done func(resume func(), err error)) (err error) {
+	resume, err := s.admission.Pause(ctx)
 	if err != nil {
 		return err
 	}
-	defer resume()
+	defer func() { done(resume, err) }()
 	s.lifecycle.SweepMu.Lock()
 	defer s.lifecycle.SweepMu.Unlock()
 	s.lifecycle.VMStartMu.Lock()

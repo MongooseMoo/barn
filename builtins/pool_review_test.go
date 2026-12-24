@@ -91,7 +91,7 @@ func TestPoolReviewFileConcurrentOwnership(t *testing.T) {
 			}
 			defer file.Close()
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			h := &mooFileHandle{id: 1, file: file, mode: "r-tf", binary: worker%2 == 0}
 			ctx.Session.runtime.files.handles[1] = h
 			var held string

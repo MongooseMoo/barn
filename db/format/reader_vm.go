@@ -59,19 +59,20 @@ func (database *Database) readSuspendedTask(r *bufio.Reader) (*SuspendedTask, er
 	}
 	root := callStack[0]
 	return &SuspendedTask{Snapshot: task.Snapshot{
-		ID:            id,
-		Owner:         root.Player,
-		State:         state,
-		StartTime:     startTime,
-		WakeValue:     wakeValue,
-		TaskLocal:     taskLocal,
-		CallStack:     callStack,
-		Programmer:    root.Programmer,
-		VerbLoc:       root.VerbLoc,
-		VerbName:      root.Verb,
-		This:          root.This,
-		ReadingPlayer: types.ObjNothing,
-		VM:            vmSnapshot,
+		ID:               id,
+		Owner:            root.Player,
+		State:            state,
+		StartTime:        startTime,
+		WakeValue:        wakeValue,
+		WakeErrorAsValue: vmSnapshot.Frames[0].Native == nil && vmSnapshot.NativeFunctionID == readyWithLiteralError && wakeValue.Type() == types.TYPE_ERR,
+		TaskLocal:        taskLocal,
+		CallStack:        callStack,
+		Programmer:       root.Programmer,
+		VerbLoc:          root.VerbLoc,
+		VerbName:         root.Verb,
+		This:             root.This,
+		ReadingPlayer:    types.ObjNothing,
+		VM:               vmSnapshot,
 	}}, nil
 }
 
@@ -662,7 +663,6 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 	frame.DiscardReturn = flags.Get(2).Truthy()
 	frame.IsVerbCall = flags.Get(3).Truthy()
 	frame.IsEvalFrame = flags.Get(4).Truthy()
-	frame.SavedIsWizard = flags.Get(5).Truthy()
 	// Barn frames written before the activation's thread mode was recorded
 	// carry a constant 0 threaded flag; they ran in Toast's default mode.
 	frame.ThreadMode = flags.Len() < 6 || flags.Get(6).Truthy()

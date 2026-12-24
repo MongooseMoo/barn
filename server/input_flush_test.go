@@ -32,7 +32,6 @@ func TestFlushCommandReportsAndDiscardsPendingInput(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
 	execution := rt.Session().NewExecution(ctx, nil)
 
@@ -166,7 +165,6 @@ func TestSupersededConnectionDisconnectPreservesReplacementHeldInput(t *testing.
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
 	execution := rt.Session().NewExecution(ctx, nil)
 	for _, option := range []struct {

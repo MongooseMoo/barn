@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -99,34 +100,59 @@ type VerbView struct {
 	HasProgram bool
 }
 
-// verbIndex is the dispatch index over one verbList: exact (wildcard-free)
-// lowered aliases map to their earliest verbList index, executable maps to the
+// verbIndex is the dispatch index over one verbList. It is a chain of levels,
+// each indexing a contiguous run of the list, so that appending a verb leaves
+// the levels before it alone. Within a level, exact (wildcard-free) lowered
+// aliases map to their earliest verbList index, executable maps to the
 // earliest executable one, and wildcard holds the ascending indices of verbs
-// with at least one "*" alias. lookup reproduces
-// scanVerbList exactly — the earliest verb in definition order with any
-// matching alias wins, skipping non-executable verbs when requireExecute —
-// in O(1 + wildcards) instead of O(verbs × aliases) string compares.
+// with at least one "*" alias. lookup reproduces scanVerbList exactly: the
+// earliest verb in definition order with any matching alias wins, skipping
+// non-executable verbs when requireExecute.
 type verbIndex struct {
-	n          int
+	prev       *verbIndex // indexes list[:start]; nil when start is 0
+	start      int
+	n          int // this level indexes list[start:n]
 	exact      map[string]int32
 	executable map[string]int32
 	wildcard   []int32
-	// Contiguous runtime ids need no map: subtract the first id. Lists
+	// Contiguous runtime ids need no map: subtract the level's first id. Levels
 	// with gaps from concurrent builders or deletions keep positions here.
 	byID map[uint64]int32
 }
 
-func buildVerbIndex(list []*Verb) *verbIndex {
-	idx := &verbIndex{
-		n:          len(list),
-		exact:      make(map[string]int32, len(list)),
-		executable: make(map[string]int32, len(list)),
+func buildVerbIndex(list []*Verb) *verbIndex { return buildVerbIndexLevel(nil, list) }
+
+// appendVerbIndex returns the index of list, given the index of all but its last
+// verb. It merges the new verb with every trailing level no larger than the run
+// merged so far, so sizes strictly decrease along the chain: a list of n verbs
+// has at most about log2(n) levels, and each verb is indexed again only when its
+// level at least doubles.
+func appendVerbIndex(prev *verbIndex, list []*Verb) *verbIndex {
+	for start := len(list) - 1; prev != nil && prev.n-prev.start <= len(list)-start; prev = prev.prev {
+		start = prev.start
 	}
-	for i, verb := range list {
-		if idx.byID == nil && verb.id != list[0].id+uint64(i) {
-			idx.byID = make(map[uint64]int32, len(list))
-			for j, v := range list {
-				idx.byID[v.id] = int32(j)
+	return buildVerbIndexLevel(prev, list)
+}
+
+// buildVerbIndexLevel indexes the verbs of list that prev does not.
+func buildVerbIndexLevel(prev *verbIndex, list []*Verb) *verbIndex {
+	start := 0
+	if prev != nil {
+		start = prev.n
+	}
+	idx := &verbIndex{
+		prev:       prev,
+		start:      start,
+		n:          len(list),
+		exact:      make(map[string]int32, len(list)-start),
+		executable: make(map[string]int32, len(list)-start),
+	}
+	for i := start; i < len(list); i++ {
+		verb := list[i]
+		if idx.byID == nil && verb.id != list[start].id+uint64(i-start) {
+			idx.byID = make(map[uint64]int32, len(list)-start)
+			for j := start; j < len(list); j++ {
+				idx.byID[list[j].id] = int32(j)
 			}
 		}
 		wild := false
@@ -154,11 +180,28 @@ func buildVerbIndex(list []*Verb) *verbIndex {
 // rebuildVerbIndex must be called by every site that changes o.verbList or a
 // verb's names on an image it exclusively owns (builder, COW image builders,
 // coarse live mutation under the store lock, txn-private clones).
+// A site that only appends one verb calls extendVerbIndex instead.
 func (o *Object) rebuildVerbIndex() { o.verbIdx = buildVerbIndex(o.verbList) }
+
+// extendVerbIndex brings o's index up to date after one verb was appended to
+// o.verbList. The levels it keeps are shared with older images, never written.
+func (o *Object) extendVerbIndex() {
+	if idx := o.verbIdx; idx != nil && idx.n == len(o.verbList)-1 {
+		o.verbIdx = appendVerbIndex(idx, o.verbList)
+		return
+	}
+	o.rebuildVerbIndex()
+}
 
 // lookup returns what scanVerbList(list, searchLower, requireExecute) would.
 // list must be the verbList the index was built from (len checked by caller).
+// Earlier levels hold earlier verbs, so the first level that matches wins.
 func (idx *verbIndex) lookup(list []*Verb, searchLower string, requireExecute bool) *Verb {
+	if idx.prev != nil {
+		if verb := idx.prev.lookup(list, searchLower, requireExecute); verb != nil {
+			return verb
+		}
+	}
 	var best int32
 	var ok bool
 	if requireExecute {
@@ -220,21 +263,27 @@ var nextVerbID atomic.Uint64
 
 // verbByID returns the verb with the given runtime id, or nil.
 func (o *Object) verbByID(id uint64) *Verb {
-	if idx := o.verbIdx; idx != nil && idx.n == len(o.verbList) && idx.n > 0 {
-		pos := id - o.verbList[0].id
-		if idx.byID != nil {
-			pos = uint64(idx.byID[id])
-		}
-		if pos < uint64(idx.n) && o.verbList[pos].id == id {
-			return o.verbList[pos]
-		}
-	}
-	for _, verb := range o.verbList {
-		if verb.id == id {
-			return verb
-		}
+	if pos := o.verbPosition(id); pos >= 0 {
+		return o.verbList[pos]
 	}
 	return nil
+}
+
+// verbPosition returns the verbList position of the verb with the given runtime
+// id, or -1.
+func (o *Object) verbPosition(id uint64) int {
+	if idx := o.verbIdx; idx != nil && idx.n == len(o.verbList) {
+		for ; idx != nil && idx.n > idx.start; idx = idx.prev {
+			pos := uint64(idx.start) + id - o.verbList[idx.start].id
+			if idx.byID != nil {
+				pos = uint64(idx.byID[id])
+			}
+			if pos < uint64(idx.n) && o.verbList[pos].id == id {
+				return int(pos)
+			}
+		}
+	}
+	return slices.IndexFunc(o.verbList, func(verb *Verb) bool { return verb.id == id })
 }
 
 // NewVerb builds a Verb from an explicit list of aliases.

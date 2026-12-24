@@ -138,7 +138,7 @@ func TestTerminalExceptionDiagnostics(t *testing.T) {
 		program := compileTestProgram(t, rt.registry, `v=#0.read_value; bump_read_value_live_once(); #0.write_value=v+7; raise(E_DIV);`)
 		tk := NewTaskFull(94003, 0, program, 1000000, 30)
 		tk.IntrinsicEval = true
-		tk.Context.IsWizard = true
+		makeTestWizard(tk.Context, store)
 		if err := rt.runTask(tk); err != nil {
 			t.Fatal(err)
 		}

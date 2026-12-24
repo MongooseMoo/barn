@@ -35,10 +35,10 @@ func verbMetadataTxnTestContext(t testing.TB) (*Execution, *dbstore.Store) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
 	ctx.Player = 0
 	ctx.Programmer = 0
 	ctx.Store = store
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	return ctx, store
 }
@@ -171,7 +171,6 @@ func TestVerbSettersValidateBeforeLookupAndPermission(t *testing.T) {
 			ctx, store := verbMetadataTxnTestContext(t)
 			addTxnObject(t, store, 1, 1, dbstore.FlagProgrammer)
 			if tc.nonWizard {
-				ctx.IsWizard = false
 				ctx.Player = 1
 				ctx.Programmer = 1
 			}
@@ -248,7 +247,6 @@ func TestSetVerbAndPropertyInfoOwnerChangeRequiresWizard(t *testing.T) {
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			if !tc.wizard {
-				ctx.IsWizard = false
 				ctx.Player = 1
 				ctx.Programmer = 1
 			}
@@ -309,7 +307,7 @@ func TestVerbCodeReadPermissionRevocationConflictsBeforePublication(t *testing.T
 	reader.StoreTxn.Release()
 	reader.StoreTxn = store.BeginSnapshot(0)
 	defer reader.StoreTxn.Release()
-	reader.IsWizard, reader.Player, reader.Programmer = false, 1, 1
+	reader.Player, reader.Programmer = 1, 1
 	args := []types.Value{types.NewObj(0), types.NewStr("look")}
 	result := admitTestBuiltin("verb_code", reader, args)
 	if result.IsError() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 1 || result.Val.Get(1).Str() != "return 1;" {
@@ -320,7 +318,7 @@ func TestVerbCodeReadPermissionRevocationConflictsBeforePublication(t *testing.T
 	// and the marker stay untouched, so an unrelated stale read cannot mask
 	// omission of the selected verb's permission dependency.
 	revoker := newTestExecution()
-	revoker.Store, revoker.StoreTxn, revoker.IsWizard = store, store.DirectTxn(), true
+	revoker.Store, revoker.StoreTxn, revoker.Programmer = store, store.DirectTxn(), 0 // #0 is the fixture's wizard
 	result = admitTestBuiltin("set_verb_info", revoker, []types.Value{
 		types.NewObj(0), types.NewStr("look"),
 		types.NewList([]types.Value{types.NewObj(0), types.NewStr("wxd"), types.NewStr("look")}),
@@ -358,7 +356,7 @@ func TestVerbCodeReadPermissionRevocationConflictsBeforePublication(t *testing.T
 	retry := newTestExecution()
 	retry.Store, retry.StoreTxn = store, store.BeginSnapshot(0)
 	defer retry.StoreTxn.Release()
-	retry.IsWizard, retry.Player, retry.Programmer = false, 1, 1
+	retry.Player, retry.Programmer = 1, 1
 	result = admitTestBuiltin("verb_code", retry, args)
 	if !result.IsError() || result.Error != types.E_PERM {
 		t.Fatalf("serial nonowner retry = %+v; want E_PERM", result)
@@ -375,7 +373,6 @@ func TestDeleteVerbAuthorityRevocationConflictsBeforeMutation(t *testing.T) {
 		t.Fatalf("clear wizard flag: %v", ec)
 	}
 	ctx.StoreTxn = store.BeginSnapshot(0)
-	ctx.IsWizard = false
 
 	result := admitTestBuiltin("delete_verb", ctx, []types.Value{types.NewObj(0), types.NewStr("look")})
 	if result.IsError() {
@@ -596,10 +593,10 @@ func TestVerbMetadataSetupWithStagedPropertiesCommits(t *testing.T) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
 	ctx.Player = 10
 	ctx.Programmer = 10
 	ctx.Store = store
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 
 	for _, name := range []string{"audit_proxy_seen", "audit_proxy_login_saved", "audit_proxy_trusted_saved"} {

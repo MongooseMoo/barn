@@ -136,8 +136,8 @@ func TestWorldCheckpointDetectsChangedVerbCode(t *testing.T) {
 		// Toast unbinds a variable at its last push before the program ends
 		// (code_gen.cc stmt_to_code), so the exported frame leaves it unbound.
 		probe := newSourceFuzzVM(reloaded, machine.Builtins, 99, 30000)
-		probe.Context.IsWizard = true
 		probe.Context.Programmer = 0
+		setTestWizardFlag(reloaded, 0, true)
 		frame := probe.PrepareVerbFrame(program, 0, 0, 0, "", 0, nil)
 		original := machine.CurrentFrame()
 		for i, name := range original.Program.VarNames {

@@ -17,8 +17,8 @@ func newReviewCtx(t *testing.T) (*Execution, *dbstore.Store) {
 	registry := NewRegistry()
 	ctx := newTestExecutionForSession(NewSession(registry, NoHost()))
 	ctx.Store = store
-	ctx.IsWizard = true
 	ctx.Programmer = 0
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Player = 0
 	return ctx, store
 }
@@ -144,13 +144,12 @@ func TestReview_SetVerbInfoMutatesAncestorVerb(t *testing.T) {
 // ============================================================================
 // BUG: verb_code() denies the verb owner if the 'r' bit is not set.
 //
-// Barn's check: `if !verb.Perms.Has(VerbRead) && !ctx.IsWizard → E_PERM`
+// Barn's check: `if !verb.Perms.Has(VerbRead) && !ctx.IsWizard() → E_PERM`
 // Missing: owner should bypass the 'r' bit check (as in Toast).
 // Toast: owner can always read their own verb code regardless of 'r' perm.
 // ============================================================================
 func TestReview_VerbCodeAllowsOwnerWithoutReadBit(t *testing.T) {
 	ctx, store := newReviewCtx(t)
-	ctx.IsWizard = false
 
 	// Object #0 with programmer #0
 	obj := mustCreate(t, store, []types.ObjID{types.ObjNothing}, 0)
@@ -204,7 +203,6 @@ func TestReview_VerbCodeAllowsOwnerWithoutReadBit(t *testing.T) {
 // ============================================================================
 func TestReview_AddVerbUsesProgNotPlayerForPerm(t *testing.T) {
 	ctx, store := newReviewCtx(t)
-	ctx.IsWizard = false
 
 	// Object owned by programmer #0
 	obj := mustCreate(t, store, []types.ObjID{types.ObjNothing}, 0)
@@ -268,7 +266,6 @@ func TestReview_AddVerbUsesProgNotPlayerForPerm(t *testing.T) {
 // ============================================================================
 func TestReview_DisassembleUsesProgNotPlayerForPerm(t *testing.T) {
 	ctx, store := newReviewCtx(t)
-	ctx.IsWizard = false
 
 	// Object and a non-readable verb both owned by programmer #0.
 	obj := mustCreate(t, store, []types.ObjID{types.ObjNothing}, 0)

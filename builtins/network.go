@@ -335,7 +335,8 @@ func normalizeKeepAlive(previous, requested types.Value) (types.Value, bool) {
 	return keepAliveOption(requested.Truthy(), settings[0], settings[1], settings[2]), true
 }
 
-func keepAliveConfig(option types.Value) net.KeepAliveConfig {
+// KeepAliveConfig returns the socket setting for a value of the keep-alive option.
+func KeepAliveConfig(option types.Value) net.KeepAliveConfig {
 	enabled, _ := option.MapGet(types.NewStr("enabled"))
 	idle, _ := option.MapGet(types.NewStr("idle"))
 	interval, _ := option.MapGet(types.NewStr("interval"))
@@ -1468,7 +1469,7 @@ func builtinNotify(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	message := args[1].Str()
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1664,7 +1665,7 @@ func builtinConnectionName(ctx *Execution, args []types.Value) types.Result {
 		method = args[1].Int()
 		hasMethod = true
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1707,7 +1708,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_TYPE)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1732,7 +1733,7 @@ func builtinBootPlayer(ctx *Execution, args []types.Value) types.Result {
 
 // switch_player(old_player, new_player [, silent]) -> none.
 func builtinSwitchPlayer(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1834,7 +1835,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -1887,7 +1888,7 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 
 	// Toast bf_name_lookup checks permission first, then treats
 	// `!h || h->disconnect_me` as E_INVARG.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	cm := hostOf(ctx).ConnManager
@@ -1937,7 +1938,7 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 		return types.Err(types.E_TYPE)
 	}
 	// Toast bf_set_connection_option checks permission before the connection.
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveLiveConnection(ctx, player)
@@ -1982,9 +1983,9 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 				return abortedAttempt()
 			}
 			ctx.IrreversibleSideEffect = true
-			if err := tcp.SetKeepAliveConfig(keepAliveConfig(value)); err != nil {
+			if err := tcp.SetKeepAliveConfig(KeepAliveConfig(value)); err != nil {
 				// A kernel can fail after applying part of a multi-option update.
-				_ = tcp.SetKeepAliveConfig(keepAliveConfig(previous))
+				_ = tcp.SetKeepAliveConfig(KeepAliveConfig(previous))
 				return types.Err(types.E_INVARG)
 			}
 		}
@@ -2042,7 +2043,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if !ctx.IsWizard && player != ctx.Programmer {
+	if !ctx.IsWizard() && player != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
@@ -2099,7 +2100,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	// bf_read_http -> make_parsing_http_*_task).
 	if len(args) > 1 {
 		// With explicit connection: require wizard or owner of connection.
-		if !ctx.IsWizard {
+		if !ctx.IsWizard() {
 			owner, errCode := objectOwnerForRead(ctx, connection)
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				return types.Err(types.E_PERM)
@@ -2110,7 +2111,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		// connection's most recent input event.
 		rawConn := resolveConnection(ctx, connection)
 		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
-		if !ctx.IsWizard || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		if !ctx.IsWizard() || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
 	}
@@ -2149,7 +2150,7 @@ func networkDescriptors() []Descriptor {
 	return []Descriptor{
 		function("notify", Ambient, builtinNotify, 2, 4, 1, 2, -1, -1),
 		function("listeners", Ambient, builtinListeners, 0, 1, -1).withCapability(config.Network),
-		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1),
+		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1).repeatable(),
 		function("connection_name", Ambient, builtinConnectionName, 1, 2, 1, 0),
 		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
 		function("boot_player", Ambient, builtinBootPlayer, 1, 1, 1),

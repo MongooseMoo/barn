@@ -21,7 +21,18 @@ func TestBuiltinRmatchReturnsRightmostMatch(t *testing.T) {
 		{name: "overlapping matches", subject: "aaa", pattern: "aa", wantStart: 2, wantEnd: 3},
 		{name: "capture offsets", subject: "ababa", pattern: "%(a.%)", wantStart: 3, wantEnd: 4, wantSubStart: 3, wantSubEnd: 4},
 		{name: "empty match", subject: "abc", pattern: "", wantStart: 4, wantEnd: 3},
-		{name: "suffix relative beginning", subject: "abc", pattern: "^.", wantStart: 3, wantEnd: 3},
+		{name: "subject beginning", subject: "abc", pattern: "^.", wantStart: 1, wantEnd: 1},
+		{name: "midline caret", subject: "foo bar", pattern: "^bar"},
+		{name: "anchored alternative", subject: "foo bar", pattern: "foo%|^bar", wantStart: 1, wantEnd: 3},
+		{name: "unanchored alternative", subject: "foo bar", pattern: "^foo%|bar", wantStart: 5, wantEnd: 7},
+		{name: "line beginning", subject: "a\nab ab", pattern: "%(^ab%)", wantStart: 3, wantEnd: 4, wantSubStart: 3, wantSubEnd: 4},
+		{name: "end after last letter", subject: "abc", pattern: "[a-z]*$", wantStart: 3, wantEnd: 3},
+		{name: "end before newline", subject: "a\nb", pattern: "$", wantStart: 2, wantEnd: 1},
+		{name: "end admits zero byte", subject: "abc", pattern: ".*$", wantStart: 4, wantEnd: 3},
+		{name: "end excludes zero byte", subject: "abc", pattern: "x?$"},
+		{name: "end after word assertion", subject: "abc", pattern: "%>$"},
+		{name: "end after backreference", subject: "abc", pattern: "%(x*%)%1$", wantStart: 4, wantEnd: 3},
+		{name: "end on empty input", subject: "", pattern: "$", wantStart: 1, wantEnd: 0},
 		{name: "word boundary uses the full subject", subject: "aa", pattern: "%ba", wantStart: 1, wantEnd: 1},
 		{name: "end anchor", subject: "aba", pattern: "a$", wantStart: 3, wantEnd: 3},
 		{name: "alternation", subject: "ab", pattern: "ab%|b", wantStart: 2, wantEnd: 2},
@@ -33,6 +44,12 @@ func TestBuiltinRmatchReturnsRightmostMatch(t *testing.T) {
 			result := admitTestBuiltin("rmatch", ctx, []types.Value{types.NewStr(tc.subject), types.NewStr(tc.pattern)})
 			if result.Flow != types.FlowNormal {
 				t.Fatalf("rmatch(%q, %q) flow = %v, error = %v", tc.subject, tc.pattern, result.Flow, result.Error)
+			}
+			if tc.wantStart == 0 {
+				if result.Val.Len() != 0 {
+					t.Errorf("rmatch(%q, %q) = %s, want no match", tc.subject, tc.pattern, result.Val)
+				}
+				return
 			}
 			if got := result.Val.Get(1).Int(); got != tc.wantStart {
 				t.Errorf("rmatch(%q, %q) start = %d, want %d", tc.subject, tc.pattern, got, tc.wantStart)
@@ -62,7 +79,7 @@ func TestBuiltinRmatchMatchesLegacySuffixSemantics(t *testing.T) {
 		{subject: "ababa", pattern: "%(a.%)"},
 		{subject: "abc", pattern: ""},
 		{subject: "ab", pattern: "ab%|b"},
-		{subject: "abc", pattern: "^."},
+		{subject: "abc", pattern: "a."},
 		{subject: "a\nb", pattern: "."},
 		{subject: "foobar", pattern: ".*"},
 		{subject: "aaaa", pattern: "a+"},

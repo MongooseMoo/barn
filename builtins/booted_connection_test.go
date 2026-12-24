@@ -66,7 +66,6 @@ func TestConnectionQueryPermissionOrderWithoutConnection(t *testing.T) {
 			ctx := ctxWithConnManager(host.manager)
 			ctx.Player = target.ID()
 			ctx.Programmer = 8
-			ctx.IsWizard = false
 			for _, test := range tests {
 				if got := admitTestBuiltin(test.name, ctx, test.args); !got.IsError() || got.Error != test.want {
 					t.Errorf("%s = %+v, want %s", test.name, got, test.want)
@@ -84,7 +83,7 @@ func bootedConnectionContext() (*Execution, types.Value) {
 		done:     done,
 	}
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn, listen: 7777})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	return ctx, types.NewObj(-1)
 }
 
@@ -112,7 +111,7 @@ func TestConnectionNameLookupChecksPermissionFirst(t *testing.T) {
 func TestConnectionNameLookupRewriteCrossesEffectBoundary(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 1}}
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	crossings := 0
 	ctx.BeforeIrreversibleEffect = func(name string) bool {
 		crossings++
@@ -137,7 +136,7 @@ func TestConnectionNameLookupRewriteCrossesEffectBoundary(t *testing.T) {
 func TestConnectionNameLookupSkipsRewriteOnRetry(t *testing.T) {
 	manager := &stubConnManager{conn: &stubConn{id: 1}}
 	ctx := ctxWithConnManager(manager)
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.BeforeIrreversibleEffect = func(string) bool { return true }
 	result := admitTestBuiltin("connection_name_lookup", ctx, []types.Value{types.NewObj(7), types.NewInt(1)})
 	if result.Flow != types.FlowAbortAttempt || manager.nameLookups != 0 {
@@ -233,7 +232,7 @@ func TestThreadedConnectionNameLookupCancelledByShutdown(t *testing.T) {
 func TestBootingTaskSeesItsPendingBoot(t *testing.T) {
 	conn := &stubConn{id: 1, remote: "127.0.0.1:4000"}
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn, listen: 7777})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
 	t.Cleanup(ctx.StoreTxn.Release)
 	target := types.NewObj(7)
@@ -257,14 +256,13 @@ func TestBootingTaskSeesItsPendingBoot(t *testing.T) {
 // raises E_PERM when a non-wizard names another player.
 func TestBootPlayerWithoutHostReturnsZero(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	for _, id := range []int64{9223372036854775807, -1, 2} {
 		res := admitTestBuiltin("boot_player", ctx, []types.Value{types.NewObj(types.ObjID(id))})
 		if res.IsError() || res.Val.Type() != types.TYPE_INT || res.Val.Int() != 0 {
 			t.Errorf("boot_player(#%d) without a host = %+v, want 0", id, res)
 		}
 	}
-	ctx.IsWizard = false
 	ctx.Programmer = 5
 	if res := admitTestBuiltin("boot_player", ctx, []types.Value{types.NewObj(6)}); res.Flow != types.FlowException || res.Error != types.E_PERM {
 		t.Errorf("non-wizard boot_player(#6) without a host = %+v, want E_PERM", res)

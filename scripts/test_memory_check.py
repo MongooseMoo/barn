@@ -165,6 +165,32 @@ class MemoryEvidenceTests(unittest.TestCase):
             result = mc.replay_attempt(self.root / "test", self.root / "input", self.root / "attempt", 1)
         self.assertEqual(result["verdict"], "incomplete")
 
+    def test_replay_budget_starts_after_a_slow_build(self):
+        cache = self.root / "cache"
+        corpus = mc.native_corpus(cache, "./vm", "FuzzSourceExecution")
+        corpus.mkdir(parents=True)
+        (corpus / "input").write_bytes(b'go test fuzz v1\nstring("return 1;")\n')
+        clock = [0.0]
+        builds = []
+
+        def build(command, **kwargs):
+            builds.append(kwargs["timeout"])
+            clock[0] += 70
+            return SimpleNamespace(returncode=0)
+
+        args = SimpleNamespace(cache=cache, target="FuzzSourceExecution",
+                               output=self.root / "evidence", seconds=60)
+        with patch.object(mc.subprocess, "run", side_effect=build), \
+                patch.object(mc.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(mc, "runner_context", return_value={}), \
+                patch.object(mc, "replay_attempt", return_value={"verdict": "healthy"}):
+            code = mc.replay(args)
+        self.assertEqual(builds, [mc.BUILD_TIMEOUT_SECONDS])
+        self.assertEqual(code, 0)
+        result = json.loads((self.root / "evidence/results.json").read_text())
+        self.assertEqual(result["verdict"], "healthy")
+        self.assertEqual(result["build_seconds"], 70)
+
     def test_real_driver_replays_a_public_input_in_its_own_process(self):
         cache = self.root / "cache"
         target = "FuzzSourceExecution"

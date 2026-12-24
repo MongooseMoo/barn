@@ -273,7 +273,7 @@ jobs:
         if: matrix.part == 'checkpoint-controls'
         run: |
           set -euo pipefail
-          go test -tags elle ./internal/isolationprobe ./db/format -run 'Checkpoint' -count=1
+          go test -tags elle ./internal/isolationprobe ./db/format -run 'Checkpoint|SavedText' -count=1
           for fault in checkpoint-mixed-pair checkpoint-drop-append checkpoint-duplicate-append; do
             BARN_ELLE_FAULT="$fault" go test -tags elle ./db/format -run 'TestCheckpoint(RowFaults|MixedPairFault)' -count=1 -v
           done

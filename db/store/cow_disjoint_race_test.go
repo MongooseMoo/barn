@@ -236,30 +236,31 @@ func checkDisjointPublications(t *testing.T, finish bool) {
 	mustSet(t, a, 0, "n", 1)
 	mustSet(t, b, id, "n", 1)
 	start := a.readTS
-	// Stall the first writer between reserving a timestamp and publishing
-	// its image. The second can install its image, but no snapshot may see
-	// that result until both writes are visible.
-	q := s.history.queue(0)
+	// Hold both writers after visibility, before the old images move to
+	// history. Read the same cut across the handoff from ptr to history.
+	reader := s.BeginSnapshot(0)
+	q, r := s.history.queue(0), s.history.queue(id)
 	q.mu.Lock()
+	r.mu.Lock()
+	unlock := func() { r.mu.Unlock(); q.mu.Unlock() }
 	done := make(chan types.ErrorCode, 2)
 	wait := func(ready func() bool) {
 		t.Helper()
 		until := time.Now().Add(5 * time.Second)
 		for !ready() {
 			if time.Now().After(until) {
-				q.mu.Unlock()
+				unlock()
 				t.Fatal("independent publications failed to overlap")
 			}
 			runtime.Gosched()
 		}
 	}
 	go func() { done <- a.Commit() }()
-	wait(func() bool { return s.reserved.Load() == start+1 })
+	wait(func() bool { return s.clock.Load() == start+1 })
 	go func() { done <- b.Commit() }()
 	wait(func() bool { return s.load(id).propertyVersion == start+2 })
-	reader := s.BeginSnapshot(0)
 	before, ec := reader.PropertyValue(id, "n")
-	q.mu.Unlock()
+	unlock()
 	defer reader.Release()
 	requireNone(t, "first commit", <-done)
 	requireNone(t, "second commit", <-done)

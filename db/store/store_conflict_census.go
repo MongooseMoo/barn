@@ -143,6 +143,8 @@ type ReadConflict struct {
 	Read    uint64
 	Live    uint64
 	Missing bool
+	// retryPart identifies a failed map entry or WAIF field without enabling diagnostics.
+	retryPart *types.Value
 	// staleAtRead: the slot had been rewritten before the transaction read it.
 	staleAtRead     bool
 	readTimingKnown bool
@@ -529,7 +531,13 @@ func (tx *StoreTxn) Conflicts() []ReadConflict {
 	if tx == nil || tx.meta == nil {
 		return nil
 	}
-	return slices.Clone(tx.meta.conflicts)
+	out := slices.Clone(tx.meta.conflicts)
+	// Retry hints belong to the failed attempt. Exposing a pointer into its
+	// keyed reads would retain captured values and change conflict equality.
+	for i := range out {
+		out[i].retryPart = nil
+	}
+	return out
 }
 
 // SetConflictLabel names the task tx runs for, for the census.

@@ -35,7 +35,6 @@ func TestForceInputUnderHoldInputIsReadUnquotedAndNeverFlushes(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
 	execution := rt.Session().NewExecution(ctx, nil)
 	call := func(name string, args ...types.Value) types.Result {
@@ -91,7 +90,6 @@ func TestForcedFlushCommandIsNotAFlush(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
 	execution := rt.Session().NewExecution(ctx, nil)
 	if result, ok := rt.Session().CallByNameWithExecution("set_connection_option", execution, []types.Value{

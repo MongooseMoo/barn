@@ -30,7 +30,7 @@ func TestThreadPoolRaisesToastMessages(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			result := admitTestBuiltin("thread_pool", ctx, tc.args)
 			if !result.IsError() || result.Error != types.E_INVARG {
 				t.Fatalf("thread_pool%v = %+v, want E_INVARG", tc.args, result)
@@ -45,7 +45,7 @@ func TestThreadPoolRaisesToastMessages(t *testing.T) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result := admitTestBuiltin("thread_pool", ctx, []types.Value{str("INIT"), str("MAIN"), types.NewInt(4294967298)})
 	if result.IsError() || !result.Val.Equal(types.NewInt(1)) {
 		t.Fatalf("thread_pool(\"INIT\", \"MAIN\", 4294967298) = %+v, want 1", result)

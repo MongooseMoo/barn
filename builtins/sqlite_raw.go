@@ -408,10 +408,7 @@ func sqliteRegexp(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 		resultError(err.Error())
 		return
 	}
-	matched := false
-	if mapped, ok := pcreSubjectRunes(libc.GoString(subject)); ok {
-		matched = re.MatchString(mapped)
-	}
+	matched := re.MatchString(libc.GoString(subject))
 	var result int32
 	if matched {
 		result = 1

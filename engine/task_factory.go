@@ -78,7 +78,6 @@ func (s *Runtime) CreateForegroundTask(player types.ObjID, program *bytecode.Pro
 	t.StartTime = time.Now()
 	t.ForkCreator = s // Give the task access to the runtime for forks.
 	// Set wizard flag based on player
-	t.Context.IsWizard = s.isWizard(player)
 	return s.QueueTask(t)
 }
 
@@ -235,7 +234,6 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.StartTime = time.Now()
 	t.Programmer = verb.Owner
 	t.Context.Programmer = verb.Owner
-	t.Context.IsWizard = s.isWizard(verb.Owner)
 	t.Context.ServerInitiated = true
 	t.VerbName = verbName
 	t.launchVerb = launchMetadataFor(verb)
@@ -243,6 +241,9 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.This = objID
 	t.Caller = types.ObjNothing
 	t.Argstr = argstr
+	if !options.system && player != types.ObjNothing {
+		t.SetOrder(task.ConnectionOrder(player))
+	}
 	t.VerbArgsValues = append([]types.Value(nil), args...)
 	t.ForkCreator = s
 
@@ -276,7 +277,6 @@ func (s *Runtime) CreateBackgroundTask(player types.ObjID, program *bytecode.Pro
 	t.StartTime = time.Now().Add(delay)
 	t.ForkCreator = s // Give the task access to the runtime for forks.
 	// Set wizard flag based on player
-	t.Context.IsWizard = s.isWizard(player)
 	return s.QueueTask(t)
 }
 
@@ -343,6 +343,8 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	t.ForkCreator = s
 	t.TaskLocal = types.NewEmptyMap()
 	t.JoinForkFamily(parent)
+	order, _ := parent.Readied()
+	t.SetOrder(order.After(delay))
 
 	// Set up child's context
 	t.Context.ThisObj = forkInfo.ThisObj
@@ -350,7 +352,6 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	t.Context.Player = forkInfo.Player
 	t.Context.Programmer = programmer
 	t.Context.Verb = forkInfo.Verb
-	t.Context.IsWizard = s.isWizard(programmer)
 	if childVM := t.VM(); childVM != nil {
 		childVM.Task = &t.State
 	}
@@ -553,7 +554,13 @@ func (s *Runtime) TaskSnapshotsWithRefusals() (queued, suspended []task.Snapshot
 			continue
 		}
 		if snapshot.VM != nil {
-			exported, err := vm.ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, s.registry.Compiler())
+			var exported *task.VMSnapshot
+			var err error
+			if snapshot.WakeErrorAsValue {
+				err = errors.New("literal error from read_stdin requires Barn wake semantics")
+			} else {
+				exported, err = vm.ExportNativeSnapshot(snapshot.VM, snapshot.CallStack, s.registry.Compiler())
+			}
 			if err == nil {
 				snapshot.VM = exported
 			} else {

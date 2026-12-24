@@ -3,6 +3,7 @@ package store
 import (
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -14,6 +15,42 @@ import (
 type orderedEdges struct {
 	flat []types.ObjID
 	wide *edgeDirectory
+}
+
+// Object images are shallow-copied. Keep the once and its result together
+// behind a pointer so every reader of the same contents shares one MOO list.
+type objectContents struct {
+	orderedEdges
+	list *contentsList
+}
+
+type contentsList struct {
+	once  sync.Once
+	value types.Value
+}
+
+func newContents(edges orderedEdges) objectContents {
+	c := objectContents{orderedEdges: edges}
+	if edges.len() != 0 {
+		c.list = new(contentsList)
+	}
+	return c
+}
+
+func (c *objectContents) value() types.Value {
+	if c.list == nil {
+		return types.NewEmptyList()
+	}
+	c.list.once.Do(func() { c.list.value = types.NewObjectList(c.ids()) })
+	return c.list.value
+}
+
+func (c *objectContents) replace(oldID, newID types.ObjID) bool {
+	if !c.orderedEdges.replace(oldID, newID) {
+		return false
+	}
+	*c = newContents(c.orderedEdges)
+	return true
 }
 
 const wideEdgeThreshold = 1024

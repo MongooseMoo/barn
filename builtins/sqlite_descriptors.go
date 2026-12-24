@@ -10,7 +10,7 @@ func sqliteDescriptors() []Descriptor {
 	descriptors := []Descriptor{
 		function("sqlite_open", Ambient, builtinSqliteOpen, 1, 2, 2, 0).withEffect(Irreversible).withCapability(config.SQLite),
 		function("sqlite_close", Ambient, builtinSqliteClose, 1, 1, 0).withEffect(ImplementationOwned).withCapability(config.SQLite),
-		function("sqlite_handles", Ambient, builtinSqliteHandles, 0, 0).withCapability(config.SQLite),
+		function("sqlite_handles", Ambient, builtinSqliteHandles, 0, 0).withCapability(config.SQLite).repeatable(),
 		function("sqlite_info", Ambient, builtinSqliteInfo, 1, 1, 0).withCapability(config.SQLite),
 		function("sqlite_query", Ambient, builtinSqliteQuery, 2, 3, 0, 2, -1).withEffect(ImplementationOwned).withCapability(config.SQLite),
 		function("sqlite_execute", Ambient, builtinSqliteExecute, 3, 3, 0, 2, 4).withEffect(ImplementationOwned).withCapability(config.SQLite),

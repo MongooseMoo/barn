@@ -137,12 +137,8 @@ func hasObjectFlagForRead(ctx *Execution, objID types.ObjID, flag dbstore.Object
 	return readTxn(ctx).HasObjectFlag(objID, flag)
 }
 
-func isEffectiveWizard(ctx *Execution) bool {
-	return readTxn(ctx).IsWizard(ctx.Programmer)
-}
-
 func objectAllowsForRead(ctx *Execution, objID types.ObjID, flag dbstore.ObjectFlags) (bool, types.ErrorCode) {
-	if isEffectiveWizard(ctx) {
+	if ctx.IsWizard() {
 		return dbstore.ObjectAllows(types.ObjNothing, 0, ctx.Programmer, true, flag), types.E_NONE
 	}
 	owner, errCode := objectOwnerForRead(ctx, objID)

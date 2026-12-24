@@ -30,6 +30,7 @@ import (
 )
 
 func main() {
+	server.DetachIfAsked()
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "-replay" {
 		args[0] = "replay"
@@ -317,6 +318,11 @@ func (b *barnCommand) listProfilesCommand() *cobra.Command {
 // sets up logging and the Go runtime, and runs app.Run.
 func (b *barnCommand) run(set func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return cli.RunE(func(cmd *cobra.Command, args []string) error {
+		// Empty strings mean an unset operation in app.Config. Reject them
+		// before an offline command can fall through to server startup.
+		if len(args) == 1 && args[0] == "" {
+			return cli.UsageErrorf("%s requires a nonempty argument", cmd.Name())
+		}
 		if set != nil {
 			if err := set(cmd, args); err != nil {
 				return err

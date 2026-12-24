@@ -9,6 +9,7 @@ import (
 
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
+	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -101,20 +102,39 @@ func (c *CheckpointCapture) object(id types.ObjID) *Object {
 	return c.tx.object(id)
 }
 
-func (c *CheckpointCapture) parentObject(id types.ObjID) *Object {
-	if id < 0 || id > c.bound {
-		return nil
-	}
-	obj := c.object(id)
-	if !validLiveObject(obj) {
-		return nil
-	}
-	return obj
-}
-
+// image returns the image of the WAIF v at the cut, as a first access there
+// would leave it. That access is lazy, so the published image can still hold
+// overrides of deleted or replaced class properties. Toast too reconciles
+// each WAIF with its class as it saves it (waif.cc write_waif).
 func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 	id := v.WaifIdentity()
 	if image := p.images[id]; image != nil {
+		return image
+	}
+	image := p.publishedImage(v)
+	if image == nil || image.InvalidClass() {
+		return image
+	}
+	class := p.object(v.Class())
+	if class == nil {
+		image = types.InvalidClassWaifImage
+	} else {
+		definitions := p.classes[class.id]
+		if definitions == nil {
+			definitions = newWaifClassDefinitions(class.id, p.object)
+			lazySet(&p.classes, class.id, definitions)
+		}
+		image = image.Reconciled(func(name, definition string) bool {
+			return waifOverrideStands(class, name, definition, definitions.names[name])
+		})
+	}
+	lazySet(&p.images, id, image)
+	return image
+}
+
+func (p *anonSerializationPlan) publishedImage(v types.Value) *types.WaifImage {
+	id := v.WaifIdentity()
+	if image := p.captured[id]; image != nil {
 		return image
 	}
 	if p.sealed {
@@ -131,7 +151,6 @@ func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 		}
 		return nil
 	}
-	p.images[id] = image
 	return image
 }
 
@@ -213,6 +232,7 @@ func (c *CheckpointCapture) materialize(shareNames bool) (Snapshot, SnapshotValu
 		return Snapshot{}, SnapshotValueRewriter{}, p.err
 	}
 	p.sealed = true
+	p.object = nil // the memo is complete; let go of the source images
 	return snapshot, SnapshotValueRewriter{plan: p}, nil
 }
 
@@ -225,13 +245,15 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	}
 	if shareNames {
 		snapshot.serializedNames = propertyNames
+		snapshot.nameDigests = make(map[*string][16]byte)
 	} else {
 		snapshot.PropertyNames = propertyNames
 	}
-	names := propertyNameScratch{shareNames: shareNames}
 	seen := make(map[types.ObjID]struct{})
 	waifs := make(map[types.WaifIdentity]struct{})
 	visit := func(v types.Value) { p.visit(v, seen, waifs, c.object) }
+	images := make([]*Object, 0, c.count)
+	byID := make(map[types.ObjID]*Object, c.count)
 	for si, segment := range c.segments {
 		if segment == nil {
 			continue
@@ -255,25 +277,45 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 			if obj == nil {
 				continue
 			}
-			snapshot.Objects[id] = snapshotObjectValue(obj)
+			images = append(images, obj)
+			byID[id] = obj
 			if isolationprobe.Enabled {
 				isolationprobe.Pause(fmt.Sprintf("checkpoint/object-captured/%d", id))
 			}
-			if !obj.recycled && obj.flags.Has(FlagUser) {
-				snapshot.Players = append(snapshot.Players, id)
-			}
-			if !obj.recycled {
-				snapshot.AllObjects = append(snapshot.AllObjects, snapshot.Objects[id])
-			}
-			if validLiveObject(obj) {
-				propertyNames[id] = snapshotPropertyNames(obj, &names, c.parentObject)
-			}
-			if !obj.recycled && !obj.anonymous {
-				visit(obj.lastMove)
-				// Shared base slots are clear placeholders without values.
-				for _, prop := range obj.properties.stored() {
-					visit(prop.value)
-				}
+		}
+	}
+	parent := func(id types.ObjID) *Object {
+		if obj := byID[id]; validLiveObject(obj) {
+			return obj
+		}
+		return nil
+	}
+	p.object = parent
+
+	// The images do not change, so each is copied on its own.
+	copies := make([]*SnapshotObject, len(images))
+	mayHoldRefs := make([]bool, len(images))
+	parallel.Each(len(images), func() func(int) {
+		return func(i int) {
+			copies[i] = snapshotObjectValue(images[i])
+			mayHoldRefs[i] = mayHoldFinalizable(images[i])
+		}
+	})
+	names := snapshotNamesOf(images, shareNames, parent, propertyNames, snapshot.nameDigests)
+	for i, obj := range images {
+		snapshot.Objects[copies[i].ID] = copies[i]
+		if obj.recycled {
+			continue
+		}
+		if obj.flags.Has(FlagUser) {
+			snapshot.Players = append(snapshot.Players, copies[i].ID)
+		}
+		snapshot.AllObjects = append(snapshot.AllObjects, copies[i])
+		if mayHoldRefs[i] && !obj.anonymous {
+			visit(obj.lastMove)
+			// Shared base slots are clear placeholders without values.
+			for _, prop := range obj.properties.stored() {
+				visit(prop.value)
 			}
 		}
 	}
@@ -317,8 +359,10 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	for i, value := range snapshot.PendingFinalizations {
 		snapshot.PendingFinalizations[i], _ = p.rewriteValue(value)
 	}
-	for _, obj := range snapshot.Objects {
-		p.rewriteSnapshotObject(obj)
+	for i, so := range copies {
+		if mayHoldRefs[i] {
+			p.rewriteSnapshotObject(so)
+		}
 	}
 	for _, serial := range p.order {
 		obj := c.anonymous[serial.identity]
@@ -326,11 +370,12 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 		so.ID = serial.serialID
 		p.rewriteSnapshotObject(so)
 		snapshot.AnonymousObjects = append(snapshot.AnonymousObjects, so)
-		propertyNames[serial.serialID] = snapshotPropertyNames(obj, &names, c.parentObject)
+		propertyNames[serial.serialID] = snapshotPropertyNames(obj, names, parent)
 	}
 	// The rewrite memo owns the complete detached graph. Drop the source images
 	// now so file serialization cannot keep unrelated historical edges alive.
-	p.images = nil
+	p.captured, p.images = nil, nil
 	p.domain = nil
+	snapshot.waifs = p.waifRewrite
 	return snapshot
 }

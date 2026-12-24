@@ -61,6 +61,46 @@ func (s *Runtime) LoadSuspendedTasks(suspended []*dbformat.SuspendedTask) error 
 	return errors.Join(failures...)
 }
 
+// Unrestored returns the saved tasks that LoadQueuedTasks and LoadSuspendedTasks
+// did not restore.
+func (s *Runtime) Unrestored(queued []*dbformat.QueuedTask, suspended []*dbformat.SuspendedTask) (ids []int64) {
+	check := func(id int64) {
+		if s.taskManager.GetTask(id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	for _, saved := range queued {
+		check(saved.ID)
+	}
+	for _, saved := range suspended {
+		check(saved.Snapshot.ID)
+	}
+	return ids
+}
+
+// ReadingTasks returns the player each task waiting in read() waits for.
+func ReadingTasks(suspended []task.Snapshot) map[int64]types.ObjID {
+	reading := make(map[int64]types.ObjID)
+	for _, snapshot := range suspended {
+		if snapshot.ReadingPlayer != types.ObjNothing {
+			reading[snapshot.ID] = snapshot.ReadingPlayer
+		}
+	}
+	return reading
+}
+
+// KeepReading makes the tasks in reading, which a checkpoint saved as
+// interrupted, wait in read() again. Call it before LoadSuspendedTasks.
+func KeepReading(suspended []*dbformat.SuspendedTask, reading map[int64]types.ObjID) {
+	for _, saved := range suspended {
+		if player, ok := reading[saved.Snapshot.ID]; ok {
+			saved.Snapshot.ReadingPlayer = player
+			saved.Snapshot.WakeValue = types.NewInt(0)
+			saved.Snapshot.StartTime = task.IndefiniteSuspendStartTime
+		}
+	}
+}
+
 // savedTaskAttrs names a saved task in a restore record, followed by extra.
 func savedTaskAttrs(saved task.Snapshot, extra ...slog.Attr) []any {
 	attrs := []any{
@@ -87,6 +127,7 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.StartTime = saved.StartTime
 	t.QueueTime = saved.StartTime
 	t.WakeValue = saved.WakeValue
+	t.WakeErrorAsValue = saved.WakeErrorAsValue
 	t.TaskLocal = saved.TaskLocal
 	t.Kind = task.TaskSuspendedTask
 	t.IsForked = true
@@ -101,7 +142,6 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.Context.Player = top.Player
 	t.Context.Programmer = top.Programmer
 	t.Context.Verb = top.Verb
-	t.Context.IsWizard = s.isWizard(top.Programmer)
 
 	machine, err := vm.RestoreVMSnapshot(saved.VM, s.store, s.session, t.Context)
 	if err != nil {
@@ -149,6 +189,11 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 			t.WakeTime = time.Time{}
 			t.StartTime = task.IndefiniteSuspendStartTime
 		}
+		if saved.ReadingPlayer != types.ObjNothing {
+			t.SetReadingPlayer(saved.ReadingPlayer)
+		}
+		// Break deadline ties in file order, as for restored forks.
+		t.SetQueueSeq(s.scheduler.queueSeq.Add(1))
 		s.taskManager.RegisterTask(t)
 	}
 	for {
@@ -215,7 +260,6 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 	t.Context.Player = saved.Player
 	t.Context.Programmer = saved.Programmer
 	t.Context.Verb = saved.Verb
-	t.Context.IsWizard = s.isWizard(saved.Programmer)
 
 	machine := vm.NewVM(s.store, s.session)
 	machine.Context = t.Context

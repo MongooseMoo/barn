@@ -34,9 +34,9 @@ func TestRegexpCacheEvictionPreservesInFlightAndNegativeEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	right, suffix, err := cachedMOORightmostPattern("a+", true)
-	if err != nil || suffix {
-		t.Fatalf("rightmost=%v suffix=%v", err, suffix)
+	right, err := cachedMOORightmostPattern("a+", true)
+	if err != nil || right.anchored == nil {
+		t.Fatalf("rightmost pattern lacks anchored scan: %v", err)
 	}
 	pcre, err := cachedPCREPattern(`(?P<a>a+)`, true)
 	if err != nil {
@@ -87,7 +87,7 @@ func TestRegexpCacheConcurrentMixedEviction(t *testing.T) {
 					t.Errorf("PCRE pattern: %v", err)
 					return
 				}
-				_, _, err = cachedMOORightmostPattern("^a", false)
+				_, err = cachedMOORightmostPattern("^a", false)
 				if err != nil {
 					t.Error(err)
 					return

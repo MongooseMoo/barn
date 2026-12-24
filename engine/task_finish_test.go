@@ -18,7 +18,9 @@ func TestReadOnlyTaskFinishAfterConcurrentWriter(t *testing.T) {
 		{"unobserved", "1", "0", 0},
 		{"queued_tasks", "queued_tasks(0, 1)", "1", 1},
 		{"queue_info", `queue_info(#5)["num_bg_tasks"]`, "1", 1},
-		{"task_stack", "length(task_stack(6411)) >= 0", "1", 1},
+		// A running fork has not suspended, so Toast's find_suspended_task does
+		// not find it; the call still reads its row.
+		{"task_stack", "`task_stack(6411) ! E_INVARG => 1'", "1", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newBoundaryTestStore(t)

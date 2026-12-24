@@ -98,7 +98,6 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	ticks, seconds := foregroundTaskLimits(s.store)
 	running = NewTaskFull(s.newTaskID(), player, prog, ticks, seconds)
 	s.populateContextDependencies(running.Context)
-	running.Context.IsWizard = s.isWizard(player)
 	running.IntrinsicEval = true
 	running.EmergencyMode = s.emergencyMode.Load()
 	running.This = types.ObjNothing
@@ -108,6 +107,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 	}
 	running.VerbLoc = types.ObjNothing
 	running.ForkCreator = s
+	running.SetOrder(task.ConnectionOrder(player))
 	running.SetOnComplete(func(result types.Result) { finish(EvalOutcome{Result: result}) })
 	running.SetOnFailure(func(err error) {
 		finish(EvalOutcome{Panic: fmt.Errorf("%s", strings.TrimPrefix(err.Error(), "internal panic: "))})

@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/metrics"
@@ -65,6 +65,8 @@ type Connection struct {
 	// only that input's wizard task can use the implicit connection form.
 	lastInputTaskID int64
 	inputBuffer     *transportInputBuffer
+	pause           atomic.Pointer[readerPause] // set while the reader is to stop
+	undelivered     *undeliveredInput           // owned by the reader, or by whoever paused it
 	// disconnected is closed once processDisconnect has run for this
 	// connection (hook included). Created lazily under mu.
 	disconnected chan struct{}
@@ -116,10 +118,12 @@ func (c *Connection) SetClientEcho(enabled bool) {
 func (c *Connection) SetKeepAliveConfig(config net.KeepAliveConfig) error {
 	if transport, ok := c.transport.(*TCPTransport); ok {
 		socket := transport.conn
-		if encrypted, ok := socket.(*tls.Conn); ok {
+		if encrypted, ok := socket.(interface{ NetConn() net.Conn }); ok {
 			socket = encrypted.NetConn()
 		}
-		if tcp, ok := socket.(*net.TCPConn); ok {
+		if tcp, ok := socket.(interface {
+			SetKeepAliveConfig(net.KeepAliveConfig) error
+		}); ok {
 			return tcp.SetKeepAliveConfig(config)
 		}
 	}

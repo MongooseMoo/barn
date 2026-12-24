@@ -834,6 +834,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 	}
 	prop := before
 	if owner != nil {
+		tx.store.owners.note(*owner)
 		prop.owner = *owner
 	}
 	if perms != nil {
@@ -878,6 +879,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	if prop.perms.Has(PropChown) {
 		prop.owner = obj.owner
 	}
+	tx.store.owners.note(prop.owner)
 
 	canonical := propertyNameKey(name)
 	key := propertyWriteKey{objID: objID, name: canonical}

@@ -364,10 +364,12 @@ jobs:
             --moo-suite-path=builtins/json_text_decoding.yaml \
             --moo-suite-path=language/pass_activation.yaml \
             --moo-suite-path=builtins/pcre_small_syntax.yaml \
+            --moo-suite-path=builtins/pcre_parity.yaml \
             --moo-suite-path=language/traceback_receiver.yaml \
             --moo-suite-path=language/range_type_errors.yaml \
             --moo-suite-path=language/ordinary_type_diagnostics_1676.yaml \
             --moo-suite-path=server/resume_error_traceback.yaml \
+            --moo-suite-path=server/waif_replaced_property_checkpoint.yaml \
             --moo-suite-path=builtins/server_log_levels.yaml \
             --moo-suite-path=language/map_in_string_order.yaml \
             --moo-suite-path=builtins/numeric_string_conversions.yaml \
@@ -387,7 +389,7 @@ jobs:
             --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
-          # The Mongoose coverage oracle enables numeric promotion, unlike the stock oracle above.
+          # Behaviour of the Mongoose Toast fork; its build enables numeric promotion, unlike the stock oracle above.
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
@@ -396,7 +398,7 @@ jobs:
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
             --moo-host=127.0.0.1 \
-            --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/mongoose-99a114d-wsl-testdb.json" \
+            --oracle-profile-manifest="${{ github.workspace }}/profiles/toast/mongoose-1a5957f-wsl-testdb.json" \
             --fail-on-unexpected-skip --strict-markers \
             --admission-evidence-output="${{ github.workspace }}/coverage-admission.json" \
             --admission-evidence-context="barn-coverage:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${GITHUB_SHA}" \

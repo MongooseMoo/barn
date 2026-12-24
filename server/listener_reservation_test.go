@@ -54,7 +54,7 @@ func TestStartListenerFailureClosesBuiltinHandles(t *testing.T) {
 	}
 	handles := outcome.Result.Val.Elements()
 	ctx := task.NewContext()
-	ctx.IsWizard = true
+	ctx.Programmer, ctx.Store = 0, s.store // #0 is the store's wizard
 	for index, name := range []string{"file_name", "sqlite_info"} {
 		result, found := builtinSession.CallByNameWithExecution(name, builtinSession.NewExecution(ctx, nil), []types.Value{handles[index]})
 		if !found || result.IsError() {

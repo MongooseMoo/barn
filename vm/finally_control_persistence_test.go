@@ -27,7 +27,7 @@ func TestFinallyLoopTransferSurvivesCheckpointAndRetry(t *testing.T) {
 	session := newTestSessionWithTaskManager(registry)
 	newContext := func() *task.Context {
 		ctx := task.NewContext()
-		ctx.Store, ctx.Player, ctx.Programmer, ctx.IsWizard = store, 2, 2, true
+		ctx.Store, ctx.Player, ctx.Programmer = store, 2, 2 // #2 is a wizard
 		return ctx
 	}
 	program, diagnostics := registry.Compiler().CompileMOO([]string{

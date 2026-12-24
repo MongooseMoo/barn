@@ -87,7 +87,7 @@ func TestDivergenceJSONDuplicateKeyAndInt64(t *testing.T) {
 
 func TestDivergenceCryptoParameters(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	for _, test := range []struct {
 		prefix string

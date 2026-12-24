@@ -159,7 +159,21 @@ func sameReceiver(a, b ir.Expr) bool {
 	return false
 }
 func sameSlot(t *ir.PropertyTarget, p *ir.PropertyExpr) bool {
-	return t.Name != "" && canonicalIdentifier(t.Name) == canonicalIdentifier(p.Property) && sameReceiver(t.Object, p.Expr)
+	if !sameReceiver(t.Object, p.Expr) {
+		return false
+	}
+	if t.Name == "" {
+		return p.Property == "" && plannedName(t.NameExpr) && plannedName(p.PropertyExpr) && sameReceiver(t.NameExpr, p.PropertyExpr)
+	}
+	return canonicalIdentifier(t.Name) == canonicalIdentifier(p.Property)
+}
+
+// plannedName reports whether the computed name of x.(name) is a local, which
+// runs no code. The store finds the slot by the name each instruction pops, so
+// a local rebound between the read and the write only loses the plan.
+func plannedName(name ir.Expr) bool {
+	_, ok := name.(*ir.IdentifierExpr)
+	return ok
 }
 func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 	a, ok := expr.(*ir.AssignExpr)
@@ -178,7 +192,7 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		return nil
 	}
 	t, ok := a.Target.(*ir.PropertyTarget)
-	if !ok || t.Name == "" {
+	if !ok || t.Name == "" && !plannedName(t.NameExpr) {
 		return nil
 	}
 	var base ir.Expr
@@ -229,6 +243,13 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		}
 		base = first.Expr
 		p.Kind = slotop.Append
+	case *ir.RangeExpr:
+		keep := trimKeep(n)
+		if keep == nil {
+			return nil
+		}
+		base, args = n.Expr, []ir.Expr{keep}
+		p.Kind = slotop.Trim
 	default:
 		return nil
 	}
@@ -237,6 +258,27 @@ func (c *lowerer) planDiscarded(expr ir.Expr) *slotop.Plan {
 		return nil
 	}
 	return c.plan(prop, p, args...)
+}
+
+// trimKeep returns K of x[($ - K) + 1..$], the last K elements of x, or nil
+// for any other range.
+func trimKeep(n *ir.RangeExpr) ir.Expr {
+	last := func(e ir.Expr) bool {
+		b, ok := e.(*ir.IndexBoundaryExpr)
+		return ok && b.Boundary == ir.IndexLast
+	}
+	next, ok := n.Start.(*ir.BinaryExpr)
+	if !ok || next.Operator != ir.BinaryAdd || !last(n.End) {
+		return nil
+	}
+	if one, ok := next.Right.(*ir.LiteralExpr); !ok || one.Kind != ir.LiteralInt || one.IntValue != 1 {
+		return nil
+	}
+	from, ok := next.Left.(*ir.BinaryExpr)
+	if !ok || from.Operator != ir.BinarySubtract || !last(from.Left) {
+		return nil
+	}
+	return from.Right
 }
 
 func plainAssignment(s ir.Stmt) *ir.AssignExpr {

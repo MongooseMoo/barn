@@ -103,6 +103,7 @@ type builtinEntry struct {
 	lineSync    bool
 	determinism Determinism
 	effect      EffectPolicy
+	repeatable  bool // see Descriptor.Repeatable
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
@@ -169,6 +170,7 @@ func (r *Registry) install(d Descriptor) {
 		visibility:  d.Visibility,
 		determinism: d.Determinism,
 		effect:      d.Effect,
+		repeatable:  (d.Repeatable || d.Determinism == Pure) && d.Effect == Transactional && !d.LineSync,
 	}
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
@@ -179,18 +181,13 @@ func (r *Registry) install(d Descriptor) {
 	entry.optionSig = entry.sig.optionSignature()
 	entry.countOnly = len(entry.sig.ArgTypes) == 0 && entry.sig.VariadicType == nil && entry.optionSig == nil
 	// Bind the scalar implementation only to the actual native function and
-	// its original, unconditional signature. A descriptor can replace a
-	// function while retaining its name or ID.
-	if d.Effect == Transactional && d.Determinism == Pure && !entry.lineSync &&
-		entry.optionSig == nil && entry.sig.MinArgs == 1 && entry.sig.MaxArgs == 1 &&
-		len(entry.sig.ArgTypes) == 1 && entry.sig.ArgTypes[0] == argAny {
-		switch reflect.ValueOf(fn).Pointer() {
-		case reflect.ValueOf(builtinTypeof).Pointer():
-			entry.unaryValue = func(value types.Value) (types.Value, bool) { return typeOfValue(value), true }
-		case reflect.ValueOf(builtinLength).Pointer():
-			entry.unaryValue = lengthValue
-		case reflect.ValueOf(builtinToint).Pointer():
-			entry.unaryValue = tointValue
+	// its original argument type. A descriptor can replace a function while
+	// retaining its name or ID.
+	if d.Effect == Transactional && !entry.lineSync && entry.sig.MinArgs == 1 && len(entry.sig.ArgTypes) > 0 {
+		for _, native := range unaryValues {
+			if native.argType == entry.sig.ArgTypes[0] && reflect.ValueOf(native.fn).Pointer() == reflect.ValueOf(fn).Pointer() {
+				entry.unaryValue = native.value
+			}
 		}
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
@@ -300,6 +297,67 @@ func (s *Session) ReadyBuiltin(id int, ctx *Execution, args []types.Value) Built
 		return nil
 	}
 	return e.fn
+}
+
+// RepeatableByID reports whether a call of builtin id may be made and then
+// discarded and made again (Descriptor.Repeatable).
+func (r *Registry) RepeatableByID(id int) bool {
+	return id >= 0 && id < len(r.entries) && r.entries[id] != nil && r.entries[id].repeatable
+}
+
+// RepeatableCall is a repeatable builtin admitted for a run of calls with one
+// argument count. The redirect, replay and arity tests ReadyBuiltin makes on
+// every call are made once, by Session.AdmitRepeatable: nothing the calls do
+// can change their answers.
+type RepeatableCall struct {
+	fn       BuiltinFunc
+	unary    func(types.Value) (types.Value, bool)
+	sig      *Signature
+	anyTypes bool // the signature admits any type in every position
+}
+
+// AdmitRepeatable admits calls of repeatable builtin id with argc arguments by
+// ctx. It answers false when CallByIDWithExecution would not run such a call
+// at once, or would refuse its argument count.
+func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall, bool) {
+	r := s.registry
+	if !r.RepeatableByID(id) || ctx == nil || ctx.Context == nil || ctx.Registry != r || ctx.Session != s || ctx.ReplayTape != nil {
+		return RepeatableCall{}, false
+	}
+	e := r.entries[id]
+	sig := e.signature(ctx)
+	if s.offersRedirect(e, ctx) || int64(argc) < sig.MinArgs || (sig.MaxArgs >= 0 && int64(argc) > sig.MaxArgs) {
+		return RepeatableCall{}, false
+	}
+	call := RepeatableCall{fn: e.fn, sig: sig, anyTypes: sig.VariadicType == nil}
+	for _, t := range sig.ArgTypes {
+		call.anyTypes = call.anyTypes && t == argAny
+	}
+	if argc == 1 {
+		call.unary = e.unaryValue
+	}
+	return call, true
+}
+
+// Call makes one admitted call. It answers false for every outcome other than
+// an ordinary value; the caller then makes the call through regular dispatch,
+// which reports that outcome.
+func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, bool) {
+	if c.unary != nil {
+		if value, ok := c.unary(args[0]); ok {
+			return value, true
+		}
+	}
+	if !c.anyTypes {
+		if code, _, _ := validateFunctionArgs(c.sig, args); code != types.E_NONE {
+			return types.None, false
+		}
+	}
+	result := c.fn(ctx, args)
+	if result.Flow != types.FlowNormal || result.Val.IsNone() || ctx.ConflictRetryRequested {
+		return types.None, false
+	}
+	return result.Val, true
 }
 
 // CallByNameWithExecution calls a named builtin with explicit runtime services.
@@ -414,7 +472,8 @@ func (s *Session) TryValidatedUnaryValue(id int, ctx *taskpkg.Context, arg types
 		return types.None, false
 	}
 	entry := r.entries[id]
-	if entry == nil || entry.unaryValue == nil || s.offersRedirectForTask(entry, ctx) {
+	if entry == nil || entry.unaryValue == nil || s.offersRedirectForTask(entry, ctx) ||
+		(entry.determinism != Pure && ctx.ReplayTape != nil) {
 		return types.None, false
 	}
 	return entry.unaryValue(arg)
@@ -468,7 +527,7 @@ func (s *Session) maybeProtectedRedirect(e *builtinEntry, ctx *Execution, args [
 		return s.CallVerb(types.ObjID(0), e.bfName.Str(), append([]types.Value(nil), args...), ctx), true
 	}
 	// No wrapper verb: wizards fall through to the real builtin, others denied.
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM), true
 	}
 	return types.Result{}, false

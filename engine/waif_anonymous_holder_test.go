@@ -62,7 +62,7 @@ return {c.hits, typeof(outer.ref.held)};`,
 			program := compileTestProgram(t, rt.registry, "c = #0.c;\n"+body)
 			taskID := rt.CreateBackgroundTask(0, program, 0)
 			running := rt.GetTask(taskID)
-			running.Context.IsWizard = true
+			makeTestWizard(running.Context, store)
 			runUntilTerminal(t, rt, running)
 			got := running.Result.Val
 			if got.String() != "{0, 13}" {

@@ -22,7 +22,7 @@ func readlineFixture(t testing.TB, data, mode string) (*Execution, types.Value) 
 		t.Fatal(err)
 	}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	r := builtinFileOpen(ctx, []types.Value{types.NewStr("line"), types.NewStr(mode)})
 	if r.IsError() {
 		t.Fatal(r)
@@ -338,7 +338,7 @@ func TestReadlinePipeAndClose(t *testing.T) {
 	}
 	t.Cleanup(func() { r.Close(); w.Close() })
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	handle := &mooFileHandle{id: 1, file: r, mode: "r-tf"}
 	ctx.Session.runtime.files.handles[1] = handle
 	id := types.NewInt(1)

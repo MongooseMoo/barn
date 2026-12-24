@@ -54,7 +54,7 @@ func (b *blockingRuntime) newTask(t *testing.T, id int64, owner types.ObjID, cod
 	t.Helper()
 	ticks, seconds := foregroundTaskLimits(nil)
 	tk := NewTaskFull(id, owner, compileTestProgram(t, b.s.registry, code), ticks, seconds)
-	tk.Context.IsWizard = true
+	makeTestWizard(tk.Context, b.s.store)
 	b.s.taskManager.RegisterTask(tk)
 	return tk
 }
@@ -286,9 +286,9 @@ for q in (queued_tasks())
 endfor
 return {ids, queued_tasks(0, 1)};
 `), ticks, seconds)
-	caller.Context.IsWizard = true
 	caller.IsForked = true
 	caller.Kind = task.TaskForked
+	makeTestWizard(caller.Context, b.s.store)
 	b.s.taskManager.RegisterTask(caller)
 	if err := b.s.runTask(caller); err != nil {
 		t.Fatalf("runTask failed: %v", err)

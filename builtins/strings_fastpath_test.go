@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -156,6 +157,18 @@ func TestStrsubCaseInsensitivePaths(t *testing.T) {
 	}
 }
 
+const reversePhrase = "The quick brown Fox jumps, 42; "
+
+func BenchmarkReverseString(b *testing.B) {
+	s := strings.Repeat(reversePhrase, 256)
+	for _, n := range []int{78, 128, 129, len(s)} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.SetBytes(int64(n))
+			benchStringBuiltin(b, builtinReverse, types.NewStr(s[:n]))
+		})
+	}
+}
+
 func TestReverseStringCharacterBoundaries(t *testing.T) {
 	ctx := newTestExecution()
 	for _, tc := range []struct{ input, want string }{
@@ -165,6 +178,8 @@ func TestReverseStringCharacterBoundaries(t *testing.T) {
 		{"é界🙂", "🙂界é"},
 		{"aé\xff\xc3z", "z\xc3\xfféa"},
 		{"\x80\xc2", "\xc2\x80"},
+		{strings.Repeat(reversePhrase, 256), strings.Repeat(" ;24 ,spmuj xoF nworb kciuq ehT", 256)},
+		{strings.Repeat("ab", 64) + "\xff", "\xff" + strings.Repeat("ba", 64)},
 		{strings.Repeat("a", 126) + "é", "é" + strings.Repeat("a", 126)},
 		{strings.Repeat("a", 126) + "é\xff", "\xffé" + strings.Repeat("a", 126)},
 	} {

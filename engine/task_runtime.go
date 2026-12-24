@@ -438,7 +438,6 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		if t.VerbName != "" {
 			ctx.Player = t.Owner
 			ctx.Programmer = t.Programmer
-			ctx.IsWizard = s.isWizard(t.Programmer)
 			ctx.ThisObj = t.This
 			ctx.Verb = t.VerbName
 
@@ -740,6 +739,8 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 
 func captureRetryContext(t *Task) taskRetryState {
 	saved := t.RetryStateSnapshot()
+	// Until this slice commits, other tasks see the stack as it stands here.
+	t.PublishSliceStack(saved.CallStack)
 	state := taskRetryState{
 		canRetry: true,
 		saved:    saved,
@@ -904,7 +905,6 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.StartTime = time.Now()
 	t.Programmer = match.Verb.Owner
 	t.Context.Programmer = match.Verb.Owner
-	t.Context.IsWizard = s.isWizard(match.Verb.Owner)
 
 	t.VerbName = cmd.Verb
 	t.launchVerb = launchMetadataFor(match.Verb)
@@ -920,6 +920,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	t.Iobj = cmd.Iobj
 	t.SetCommandOutputSuffix(outputSuffix)
 	t.FromCommand = true
+	t.SetOrder(task.ConnectionOrder(player))
 	var handoff <-chan struct{}
 	if worker != nil && s.options.AdmissionCommandYieldMS > 0 {
 		handoff = t.TrackInputHandoff()
@@ -930,7 +931,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 			ID: taskID, Ticks: ticks, Player: player, Programmer: t.Programmer, This: t.This,
 			VerbLoc: t.VerbLoc, Caller: t.Caller, Dobj: t.Dobj, Iobj: t.Iobj, Verb: t.VerbName,
 			Argstr: t.Argstr, Dobjstr: t.Dobjstr, Prepstr: t.Prepstr, Iobjstr: t.Iobjstr, Args: t.Args,
-			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard, Debug: t.launchVerb.debug,
+			Source: match.Verb.Code, Names: match.Verb.Names, Wizard: t.Context.IsWizard(), Debug: t.launchVerb.debug,
 		}
 	}
 

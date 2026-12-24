@@ -185,10 +185,10 @@ func elleTask(t *testing.T, rt *Runtime, id int64, code string) *Task {
 	t.Helper()
 	tk := NewTaskFull(id, 0, compileTestProgram(t, rt.registry, code), elleTicks, elleSeconds)
 	rt.populateContextDependencies(tk.Context)
-	tk.Context.IsWizard = true
 	tk.IntrinsicEval = true
 	tk.ForkCreator = rt
 	tk.StartTime = time.Now().Add(-time.Second)
+	makeTestWizard(tk.Context, rt.store)
 	return tk
 }
 

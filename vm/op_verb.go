@@ -14,6 +14,14 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+type verbCallMode uint8
+
+const (
+	callbackCall verbCallMode = iota // direct receiver, always push a frame
+	steppedCall                      // opcode dispatch must stop at the callee's first instruction
+	runningCall                      // executeLoop can complete a pure return in place
+)
+
 // executeCallVerb handles the original OP_CALL_VERB encoding. A 0xFF name
 // operand remains the legacy dynamic form so persisted suspended tasks resume
 // correctly; newly compiled programs use OP_CALL_VERB_DYNAMIC.
@@ -29,33 +37,34 @@ import (
 //	arg_1
 //	obj
 //
-// Native frame push: compiles the verb to bytecode and pushes a new StackFrame.
-// Returns a compile error if bytecode compilation fails.
-func (vm *VM) executeCallVerb() error {
+// Only the running interpreter may finish a call without pushing a frame.
+func (vm *VM) executeCallVerb(op bytecode.OpCode, mode verbCallMode) error {
+	switch op {
+	case bytecode.OP_CALL_VERB_WIDE:
+		return vm.executeCallVerbStatic(int(vm.ReadShort()), mode)
+	case bytecode.OP_CALL_VERB_DYNAMIC:
+		return vm.executeCallVerbDynamic(mode)
+	}
 	verbNameIdx := vm.FetchByte()
 	if verbNameIdx == 0xFF {
-		return vm.executeCallVerbDynamic()
+		return vm.executeCallVerbDynamic(mode)
 	}
-	return vm.executeCallVerbStatic(int(verbNameIdx))
-}
-
-func (vm *VM) executeCallVerbWide() error {
-	return vm.executeCallVerbStatic(int(vm.ReadShort()))
+	return vm.executeCallVerbStatic(int(verbNameIdx), mode)
 }
 
 // executeCallVerbStatic reads the argc operand before it can fail: a frame
 // without the 'd' flag pushes the error and continues at the current ip, which
 // must be the next instruction, not this one's operand.
-func (vm *VM) executeCallVerbStatic(nameIdx int) error {
+func (vm *VM) executeCallVerbStatic(nameIdx int, mode verbCallMode) error {
 	argc := int(vm.FetchByte())
 	if _, err := vm.staticNameFromConstant(nameIdx, "verb"); err != nil {
 		return err
 	}
 	program := vm.CurrentFrame().Program
-	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, vm.CurrentFrame().IP-1))
+	return vm.executeCallVerbNamed(program.Constants[nameIdx], argc, callSiteAt(program, vm.CurrentFrame().IP-1), mode)
 }
 
-func (vm *VM) executeCallVerbDynamic() error {
+func (vm *VM) executeCallVerbDynamic(mode verbCallMode) error {
 	argc := int(vm.FetchByte())
 	name := vm.Pop()
 	if name.Type() != types.TYPE_STR {
@@ -67,13 +76,14 @@ func (vm *VM) executeCallVerbDynamic() error {
 		}
 		return newMooError(types.E_TYPE, "dynamic verb name must be a string")
 	}
-	return vm.executeCallVerbNamed(name, argc, nil)
+	frame := vm.CurrentFrame()
+	return vm.executeCallVerbNamed(name, argc, callSiteAt(frame.Program, frame.IP-1), mode)
 }
 
 // executeCallVerbNamed takes the verb name as the string value the program
 // already holds, which becomes the callee's `verb` without a copy. site is the
-// call site of a static name, or nil.
-func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSite) error {
+// instruction's call site, or nil. The runtime name is part of the lookup key.
+func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSite, mode verbCallMode) error {
 	// Pop arguments
 	var args []types.Value
 	argsList := types.None
@@ -99,7 +109,11 @@ func (vm *VM) executeCallVerbNamed(name types.Value, argc int, site *verbCallSit
 			return err
 		}
 	}
-	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, true)
+	if mode == runningCall && site != nil && site.leaf.Load() && objVal.Type() == types.TYPE_OBJ &&
+		vm.tryMarkedLeaf(site, objVal, name.Str(), args) {
+		return nil
+	}
+	return vm.startVerbCallResolved(objVal, name.Str(), name, args, argsList, borrowedArgs, nil, site, mode)
 }
 
 // verbNotFound is the E_VERBNF a verb call on target raises when no callable
@@ -115,7 +129,7 @@ func verbNotFound(target types.Value, name string, omitReceiver bool) MooError {
 }
 
 func (vm *VM) startVerbCall(objVal types.Value, verbName string, args []types.Value) error {
-	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil, false)
+	return vm.startVerbCallResolved(objVal, verbName, types.None, args, types.None, false, nil, nil, callbackCall)
 }
 
 // resolvedVerb is a call target the caller has already looked up, through the
@@ -136,9 +150,9 @@ type resolvedVerb struct {
 // the dispatcher owns the input slice, so the frame must take its own copy.
 // site, when not nil,
 // is the static call site making the call. Resolution keys use the actual
-// lookup target, independently of thisValue. useObjectPrototype is true for MOO's verb-call opcodes;
-// runtime callbacks address their numbered receivers directly.
-func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, useObjectPrototype bool) error {
+// lookup target, independently of thisValue. MOO's verb-call opcodes use
+// obj_proto when needed. Runtime callbacks address numbered receivers directly.
+func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameValue types.Value, args []types.Value, argsList types.Value, borrowedArgs bool, resolved *resolvedVerb, site *verbCallSite, mode verbCallMode) error {
 	// Resolve the object ID from the target value.
 	// Handles ObjValue (including anonymous), WaifValue, and primitive prototypes.
 	var objID types.ObjID
@@ -207,7 +221,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	// validity observation and do not cache the prototype at their call site.
 	if code == types.E_INVIND {
 		prototype := types.ObjNothing
-		if useObjectPrototype && objVal.Type() == types.TYPE_OBJ {
+		if mode != callbackCall && objVal.Type() == types.TYPE_OBJ {
 			prototype = getVerbPrototypeFromStore(txn, objVal)
 		}
 		if prototype == types.ObjNothing {
@@ -264,20 +278,47 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Trace nested verb calls when tracing is enabled.
 	trace.VerbCall(objID, lookupVerbName, len(args), player, callerObj)
+	// A terminal property read is committed, never speculative. On error
+	// install the full debug activation immediately after GET_PROP so the
+	// ordinary unwinder sees its exact state without repeating the read.
+	var getterErr error
+	if mode == runningCall && currentFrame.commandSource != nil && len(args) == 0 &&
+		!vm.Context.ThisValue.CouldHoldFinalizable() && !currentFrame.ThisValue.CouldHoldFinalizable() &&
+		(isWaif || thisValue.IsNone()) && verb.Perms.Has(dbstore.VerbDebug) && terminalGetter(prog) && vm.fastTick() {
+		getterErr = vm.readGetter(prog, objVal, verb.Owner)
+		if getterErr == nil {
+			if isWaif {
+				vm.collectPendingFinalizationsFromValue(objVal)
+			}
+			trace.VerbReturn(objID, lookupVerbName, vm.Peek(0).Type())
+			return nil
+		}
+	}
+	// A borrowed command environment has no finalization roots. Other
+	// environments and receivers with roots need the normal pop scan.
+	if getterErr == nil && mode == runningCall && currentFrame.commandSource != nil && !vm.Context.ThisValue.CouldHoldFinalizable() &&
+		!objVal.CouldHoldFinalizable() && !currentFrame.ThisValue.CouldHoldFinalizable() {
+		if value, ok := vm.leafReturn(prog, objVal, args, defObjID, lookupVerbName); ok {
+			if site != nil && !site.leaf.Load() {
+				site.leaf.Store(true)
+			}
+			trace.VerbReturn(objID, lookupVerbName, value.Type())
+			vm.Push(value)
+			return nil
+		}
+	}
 
 	// Save current context fields for restore on return/unwind
 	var savedThisObj types.ObjID
 	savedThisValue := types.None
 	var savedVerb string
 	var savedProgrammer types.ObjID
-	var savedIsWizard bool
 	savedThreadMode := true
 	if vm.Context != nil {
 		savedThisObj = vm.Context.ThisObj
 		savedThisValue = vm.Context.ThisValue
 		savedVerb = vm.Context.Verb
 		savedProgrammer = vm.Context.Programmer
-		savedIsWizard = vm.Context.IsWizard
 		savedThreadMode = vm.Context.ThreadMode
 	}
 
@@ -287,7 +328,11 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame := vm.takeFrame()
 	frame.Program = prog
 	if borrowedArgs {
-		args, argsList = vm.ownCallArgs(frame, args)
+		if mode == runningCall && indexedArguments(prog, args) {
+			args = vm.keepArguments(frame, args)
+		} else {
+			args, argsList = vm.ownCallArgs(frame, args)
+		}
 	}
 	frame.BasePointer = vm.SP
 	frame.Locals = vm.allocLocals(prog.NumLocals)
@@ -307,7 +352,6 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame.SavedThisValue = savedThisValue
 	frame.SavedVerb = savedVerb
 	frame.SavedProgrammer = savedProgrammer
-	frame.SavedIsWizard = savedIsWizard
 	frame.SavedThreadMode = savedThreadMode
 	bindings := prog.FrameBindings
 	if bindings == 0 || bindings&bytecode.BindTypes != 0 {
@@ -334,7 +378,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 		SetLocalBySlot(frame, prog.BuiltinSlots.Verb, nameValue)
 		SetLocalBySlot(frame, prog.BuiltinSlots.Caller, callerValue)
-		setArgsLocal(frame, args, argsList)
+		if !frame.argsOnStack {
+			setArgsLocal(frame, args, argsList)
+		}
 		SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(player))
 	}
 
@@ -342,21 +388,20 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := target.Wizard
-		if !target.KnownWizard {
-			isWizard = txn.IsWizard(verb.Owner)
-		}
 		vm.Context.ThisObj = objID
 		vm.Context.ThisValue = thisValue // waif/primitive/anonymous value, or nil for normal
 		vm.Context.Verb = lookupVerbName
 		vm.Context.Programmer = verb.Owner
-		vm.Context.IsWizard = isWizard
 		// Every verb activation, pass() included, starts with Toast's
 		// default thread mode (call_verb2 with DEFAULT_THREAD_MODE).
 		vm.Context.ThreadMode = true
 	}
 
 	vm.pushVerbFrame(frame, verb.Owner)
+	if getterErr != nil {
+		frame.IP = 4
+		return getterErr
+	}
 
 	// Return nil — Run() loop continues executing the new frame's bytecode
 	return nil
@@ -404,7 +449,7 @@ func (vm *VM) pushInitialize(created types.Value, args []types.Value, builtin st
 			resolved = &resolvedVerb{verb: target.Verb, definer: target.Definer, knownWizard: target.KnownWizard, wizard: target.Wizard}
 		}
 	}
-	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, false); err != nil {
+	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, callbackCall); err != nil {
 		vm.Pop()
 		if errorCode(err) == types.E_VERBNF {
 			return types.Ok(created)
@@ -430,7 +475,7 @@ func (vm *VM) pushProtectedVerb(name types.Value, slot *atomic.Value, args []typ
 	}
 	threadMode := vm.Context.ThreadMode
 	resolved := resolvedVerb{verb: verb, definer: definer}
-	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, false); err != nil {
+	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, callbackCall); err != nil {
 		result := types.Err(errorCode(err))
 		result.Reason = exceptionReason(err)
 		return result, true
@@ -554,14 +599,12 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	savedThisValue := types.None
 	var savedVerb string
 	var savedProgrammer types.ObjID
-	var savedIsWizard bool
 	savedThreadMode := true
 	if vm.Context != nil {
 		savedThisObj = vm.Context.ThisObj
 		savedThisValue = vm.Context.ThisValue
 		savedVerb = vm.Context.Verb
 		savedProgrammer = vm.Context.Programmer
-		savedIsWizard = vm.Context.IsWizard
 		savedThreadMode = vm.Context.ThreadMode
 	}
 
@@ -602,7 +645,6 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	newFrame.SavedThisValue = savedThisValue
 	newFrame.SavedVerb = savedVerb
 	newFrame.SavedProgrammer = savedProgrammer
-	newFrame.SavedIsWizard = savedIsWizard
 	newFrame.SavedThreadMode = savedThreadMode
 	bindTypeConstants(newFrame)
 	newFrame.trackVerbFinalization()
@@ -624,16 +666,10 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 
 	// Update shared context for builtins
 	if vm.Context != nil {
-		isWizard := false
-		if vm.Store != nil {
-			hasWizard, errCode := hasObjectFlagForRead(txn, verb.Owner, dbstore.FlagWizard)
-			isWizard = errCode == types.E_NONE && hasWizard
-		}
 		vm.Context.ThisObj = frame.This
 		vm.Context.ThisValue = passThisValue
 		vm.Context.Verb = verbName
 		vm.Context.Programmer = verb.Owner
-		vm.Context.IsWizard = isWizard
 		// Every verb activation, pass() included, starts with Toast's
 		// default thread mode (call_verb2 with DEFAULT_THREAD_MODE).
 		vm.Context.ThreadMode = true
@@ -674,14 +710,17 @@ func (frame *StackFrame) retainedArgs() []types.Value {
 }
 
 func (vm *VM) playerForVerbCall(frame *StackFrame) types.ObjID {
-	if vm.Context != nil && vm.Context.IsWizard {
-		if slot := frame.Program.BuiltinSlots.Player; slot != 0 {
-			if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ {
-				return local.Obj()
-			}
-		} else if frame.PlayerVariable != nil {
-			return *frame.PlayerVariable
+	// A wizard's reassigned player variable names the callee's player. The
+	// flag is read only when the variable differs from the frame's player.
+	if vm.Context == nil {
+		return frame.Player
+	}
+	if slot := frame.Program.BuiltinSlots.Player; slot != 0 {
+		if local := frame.Locals[slot-1]; local.Type() == types.TYPE_OBJ && local.Obj() != frame.Player && vm.Context.IsWizard() {
+			return local.Obj()
 		}
+	} else if frame.PlayerVariable != nil && vm.Context.IsWizard() {
+		return *frame.PlayerVariable
 	}
 	return frame.Player
 }
@@ -714,15 +753,59 @@ func (vm *VM) borrowCallArgs(argc int) []types.Value {
 	return args
 }
 
+// indexedArguments only defers a scalar argument list starting with a
+// direct indexed read. A whole-list use or an observer builds the ordinary
+// immutable list. Values in the local stack must never escape by alias.
+func indexedArguments(p *bytecode.Program, args []types.Value) bool {
+	c := p.Code
+	if len(c) < 4 || c[0] != byte(bytecode.OP_GET_VAR) || int(c[1])+1 != p.BuiltinSlots.Args ||
+		!bytecode.IsImmediateInt(bytecode.OpCode(c[2])) || c[3] != byte(bytecode.OP_INDEX) {
+		return false
+	}
+	for _, v := range args {
+		if v.CouldHoldFinalizable() {
+			return false
+		}
+	}
+	return true
+}
+
+func (vm *VM) keepArguments(frame *StackFrame, args []types.Value) []types.Value {
+	frame.argsOnStack = true
+	slots := vm.allocLocals(len(args))
+	copy(slots, args)
+	return slots
+}
+
+func (frame *StackFrame) materializeArgs() {
+	if frame.argsOnStack {
+		if s := frame.Program.BuiltinSlots.Args; s != 0 && frame.Locals[s-1].IsUnbound() {
+			frame.setLocal(s-1, argumentList(frame.Args))
+		}
+	}
+}
+
+func (frame *StackFrame) copyLocals() []types.Value {
+	locals := slices.Clone(frame.Locals)
+	if frame.argsOnStack {
+		if s := frame.Program.BuiltinSlots.Args; s != 0 && locals[s-1].IsUnbound() {
+			locals[s-1] = argumentList(frame.Args)
+		}
+	}
+	return locals
+}
+
 // ownCallArgs takes custody of borrowed VM operands or a protected builtin's
 // raw arguments. Protected dispatch runs before native arity validation.
 func (vm *VM) ownCallArgs(frame *StackFrame, args []types.Value) ([]types.Value, types.Value) {
 	if frame.Program.BuiltinSlots.Args == 0 {
-		frame.argsOnStack = true
-		slots := vm.allocLocals(len(args))
-		copy(slots, args)
-		return slots, types.None
+		return vm.keepArguments(frame, args), types.None
 	}
+	list := argumentList(args)
+	return splicedArgs(list), list
+}
+
+func argumentList(args []types.Value) types.Value {
 	var list types.Value
 	switch len(args) {
 	case 0:
@@ -738,7 +821,7 @@ func (vm *VM) ownCallArgs(frame *StackFrame, args []types.Value) ([]types.Value,
 	default:
 		list = types.NewList(append([]types.Value(nil), args...))
 	}
-	return splicedArgs(list), list
+	return list
 }
 
 func (frame *StackFrame) trackVerbFinalization() {

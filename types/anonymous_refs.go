@@ -38,15 +38,13 @@ func collectAnonymousRefs(value Value, out map[ObjID]struct{}, visitedWaifs map[
 		}
 		// With no shared WAIF visited set, each key and value expands
 		// independently and contributes to the union of anonymous IDs.
-		if visitedWaifs == nil && value.visitStoredMapPairs(func(entry *mapEntry) bool {
-			return mapKeyHasTreeOrder(entry.key)
-		}) {
+		if visitedWaifs == nil && value.MapStorageMatchesTree() {
 			value.visitStoredMapPairs(func(entry *mapEntry) bool {
 				return visitPair(entry.key, entry.val)
 			})
 			return
 		}
-		if value.visitMapFinalizablePairs(visitPair) {
+		if value.visitMapFinalizablePairs(nil, visitPair) {
 			return
 		}
 		// Use the same pairs as the checkpoint writer, including its handling

@@ -9,7 +9,7 @@ import (
 func TestGCStatsUsesCollectorSnapshot(t *testing.T) {
 	want := AnonymousGCStats{Green: 11, Yellow: 12, Black: 13, Gray: 14, White: 15, Purple: 16, Pink: 17}
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Session.host.AnonymousGCStats = func() AnonymousGCStats { return want }
 
 	result := admitTestBuiltin("gc_stats", ctx, nil)
@@ -29,7 +29,7 @@ func TestGCStatsUsesCollectorSnapshot(t *testing.T) {
 
 func TestGCStatsRejectsMissingCollector(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result := admitTestBuiltin("gc_stats", ctx, nil)
 	if result.Error != types.E_QUOTA {
 		t.Fatalf("gc_stats() error = %v, want E_QUOTA", result.Error)

@@ -131,11 +131,12 @@ func TestMaphaskeyOfPropertyAcrossTheBoundary(t *testing.T) {
 // builtin itself.
 func TestProtectedMaphaskeyOfPropertyReadsTheWholeMap(t *testing.T) {
 	store := playerStateStore(t)
+	setTestWizardFlag(store, testWizardProgrammer, true)
 	reader, other := store.BeginSnapshot(0), store.BeginSnapshot(0)
 	defer reader.Release()
 	defer other.Release()
 	runOnThisWith(t, store, reader, 0, maphaskeyReader, func(ctx *task.Context) {
-		ctx.IsWizard = true
+		ctx.Programmer = testWizardProgrammer
 		ctx.ThisObj = 1
 		ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"maphaskey": true}}
 	})
@@ -270,6 +271,9 @@ func TestMaphaskeyOfPropertyMatchesTheBuiltin(t *testing.T) {
 				}
 				keyed := strings.Contains(strings.Join(bytecode.Disassemble(prog), "\n"), " MAPHASKEY_KEYED")
 				store := maphaskeyEquivalenceStore(t)
+				if test.as == protectedWizard {
+					setTestWizardFlag(store, testWizardProgrammer, true)
+				}
 				txn := store.BeginSnapshot(0)
 				defer txn.Release()
 				ctx := task.NewContext()
@@ -282,7 +286,9 @@ func TestMaphaskeyOfPropertyMatchesTheBuiltin(t *testing.T) {
 					ctx.Programmer = 1
 				case protectedWizard, protectedStranger:
 					ctx.Programmer = 1
-					ctx.IsWizard = test.as == protectedWizard
+					if test.as == protectedWizard {
+						ctx.Programmer = testWizardProgrammer // #1 is not an object here
+					}
 					ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"maphaskey": true}}
 				}
 				return runCompiledBytecodeProgram(prog, registry, store, ctx), keyed

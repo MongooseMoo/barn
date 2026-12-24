@@ -222,18 +222,18 @@ func nativeOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value, er
 // columns and cursor Barn holds, inverting ConvertNativeFrame's projections:
 // the container, and the 1-based next index, or for a map the next key
 // (CLEAR after its last element). Barn's cursor names the current element,
-// 1-based. A map comes back from its key and value columns. A list's value
-// column is the list itself. A Barn string is exported as a list of characters
+// 1-based. Only older loops need a map rebuilt from two columns.
+// A Barn string is exported as a list of characters
 // because Toast's native string iterator binds individual bytes.
 func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value, error) {
 	container := NativeValueOrigin{Kind: NativeLoopContainer, Node: wanted.Node}
 	column, heldValues := values[nativeHeldKey{container, importValues}]
 	keys, heldKeys := values[nativeHeldKey{container, importKeys}]
-	if !heldValues || !heldKeys || (column.Type() != types.TYPE_LIST && column.Type() != types.TYPE_STR) {
+	if !heldValues || !heldKeys || (column.Type() != types.TYPE_LIST && column.Type() != types.TYPE_STR && column.Type() != types.TYPE_MAP) {
 		return types.None, fmt.Errorf("loop iteration columns are not held")
 	}
-	isMap := keys.Type() == types.TYPE_LIST
-	if isMap && keys.Len() != column.Len() {
+	legacyMap := keys.Type() == types.TYPE_LIST
+	if legacyMap && keys.Len() != column.Len() {
 		return types.None, fmt.Errorf("loop key and value columns differ in length")
 	}
 	if wanted.Kind == NativeLoopContainer {
@@ -241,7 +241,7 @@ func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value
 			characters, _, _ := column.IterationColumns()
 			return characters, nil
 		}
-		if !isMap {
+		if !legacyMap {
 			return column, nil
 		}
 		pairs := make([][2]types.Value, column.Len())
@@ -251,13 +251,19 @@ func nativeLoopOperand(wanted NativeValueOrigin, values nativeHeld) (types.Value
 		return types.NewMap(pairs), nil
 	}
 	cursor, held := values[nativeHeldKey{NativeValueOrigin{Kind: NativeLoopCursor, Node: wanted.Node}, importCursor}]
-	if !held || cursor.Type() != types.TYPE_INT || cursor.Int() < 1 || cursor.Int() > int64(column.Len()) {
+	if !held || cursor.Type() != types.TYPE_INT || cursor.Int() < 1 || cursor.Int() > int64(column.IterationLen()) {
 		return types.None, fmt.Errorf("loop cursor is not held or out of range")
 	}
 	if column.Type() == types.TYPE_STR {
 		return types.NewInt(int64(types.CharCount(column.Str()[:int(cursor.Int())])) + 1), nil
 	}
-	if !isMap {
+	if column.Type() == types.TYPE_MAP {
+		// PairAt returns CLEAR when there is no next entry.
+		var it types.MapIterator
+		next, _, _ := it.PairAt(column, int(cursor.Int())+1)
+		return next, nil
+	}
+	if !legacyMap {
 		return types.NewInt(cursor.Int() + 1), nil
 	}
 	if cursor.Int() == int64(column.Len()) {

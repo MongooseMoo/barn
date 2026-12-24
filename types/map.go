@@ -2044,9 +2044,13 @@ type mapLookupHazard uint8
 const (
 	mapNaNKey mapLookupHazard = 1 << iota
 	mapUnknownErrorKey
+	mapInvalidKey
 )
 
 func mapKeyLookupHazard(key Value) mapLookupHazard {
+	if key.tag < 0 || !IsValidMapKey(key) {
+		return mapInvalidKey
+	}
 	switch key.Type() {
 	case TYPE_FLOAT:
 		if key.IsNaN() {
@@ -2058,6 +2062,12 @@ func mapKeyLookupHazard(key Value) mapLookupHazard {
 		}
 	}
 	return 0
+}
+
+// MapStorageMatchesTree reports whether every stored pair can be counted
+// independently. Exceptional keys can displace other entries in the tree.
+func (v Value) MapStorageMatchesTree() bool {
+	return !v.hasMapLookupHazard(mapNaNKey | mapUnknownErrorKey | mapInvalidKey)
 }
 
 func (v Value) hasMapLookupHazard(hazard mapLookupHazard) bool {

@@ -52,9 +52,9 @@ func TestElleRecorderCommitsSuspendedAndExceptionSlices(t *testing.T) {
 	tk := NewTaskFull(412, 0, compileTestProgram(t, rt.registry,
 		`#0.write_value = 7; elle_observe("w", "x", 7); suspend(0); #0.write_value = 9; elle_observe("w", "x", 9); raise(E_DIV);`), 1000000, 30)
 	rt.populateContextDependencies(tk.Context)
-	tk.Context.IsWizard = true
 	tk.IntrinsicEval = true
 	tk.StartTime = time.Now().Add(-time.Second)
+	makeTestWizard(tk.Context, store)
 	rt.QueueTask(tk)
 	for pass := 0; pass < 5; pass++ {
 		if rt.ProcessReadyTasks() == 0 {

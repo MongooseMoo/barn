@@ -22,7 +22,7 @@ func poolReadFixture(t testing.TB, size int, binary bool) (*Execution, *mooFileH
 	}
 	t.Cleanup(func() { file.Close() })
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	h := &mooFileHandle{id: 1, file: file, mode: "r-tf", binary: binary}
 	ctx.Session.runtime.files.handles[1] = h
 	want := filterTextMode(data)

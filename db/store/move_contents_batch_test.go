@@ -36,6 +36,8 @@ func TestOrderedEdgesCurrentRoom(t *testing.T) {
 	old := s.BeginSnapshot(0)
 	defer old.Release()
 	initial := old.object(0).contents
+	saved, ec := old.ContentsValue(0)
+	mustOK(t, ec)
 	first, second := s.BeginSnapshot(0), s.BeginSnapshot(0)
 	defer first.Release()
 	defer second.Release()
@@ -52,6 +54,11 @@ func TestOrderedEdgesCurrentRoom(t *testing.T) {
 	}
 	if !slices.Equal(initial.ids(), ids) || !slices.Equal(got.ids()[:5], []types.ObjID{4096, 2, 3, 1, 4}) {
 		t.Fatal("old snapshot changed or move did not rebase")
+	}
+	current, ec := s.DirectTxn().ContentsValue(0)
+	mustOK(t, ec)
+	if !current.Equal(types.NewObjectList(got.ids())) || !saved.Equal(types.NewObjectList(ids)) {
+		t.Fatal("contents lists do not match their respective snapshots after rebase")
 	}
 }
 

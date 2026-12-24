@@ -13,6 +13,7 @@ const (
 	Append
 	SetAdd
 	SetRemove
+	Trim // keep the last Arg elements of a list
 	Delete
 	NestedSet
 	AliasSet

@@ -170,7 +170,7 @@ func TestPcreRE2RequiredLiterals(t *testing.T) {
 }
 
 // pcreMatchBothEngines runs pcre_match's loop for subject with pattern's Go
-// regexp forms and again with regexp2 alone, and fails if the results differ.
+// regexp forms and again with PCRE2 alone, and fails if the results differ.
 // ctx should carry the lowest pass limit, 100, so empty-match loops end soon.
 func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) {
 	t.Helper()
@@ -184,17 +184,17 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 	got := pcreMatch(ctx, re, sub, findAll, time.Now().Add(pcreMatchTimeout))
 	want := pcreMatch(ctx, &ref, sub, findAll, time.Now().Add(pcreMatchTimeout))
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
-		// regexp2 hit a timeout, its only E_INVARG on an ASCII subject.
+		// PCRE2 can reach its match limit on an ASCII subject.
 		// The faster Go regexp path may finish within the same budget.
 		return
 	}
 	if got.Error != want.Error || got.Val.String() != want.Val.String() {
-		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n regexp2:   %v %v",
+		t.Fatalf("pcre_match(%q, %q, case=%v, all=%v):\n go regexp: %v %v\n PCRE2:     %v %v",
 			subject, pattern, caseMatters, findAll, got.Error, got.Val, want.Error, want.Val)
 	}
 }
 
-func TestPcreRE2MatchesRegexp2(t *testing.T) {
+func TestPcreRE2MatchesPCRE2(t *testing.T) {
 	patterns := []string{
 		`([a-z]+) ([0-9]+)`, `END_([0-9]+)`, `(END)_([0-9]+)`, `END_([0-9]+)$`, `^END_([0-9]+)`, `xyz[0-9]+`, `^\w+$`, `^(a|ab)(c|bcd)(d*)$`,
 		`(a*)*`, `(a*)+`, `(a|b)*`, `(a|(b))+`, `(a)|b`, `(a?)((ab)?)(b?)`,
@@ -259,7 +259,7 @@ func pcreRandomPattern(r *rand.Rand, depth int) string {
 	return b.String()
 }
 
-func TestPcreRE2MatchesRegexp2Random(t *testing.T) {
+func TestPcreRE2MatchesPCRE2Random(t *testing.T) {
 	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
 	r := rand.New(rand.NewSource(1297))
 	alphabet := "aAbB1 _.\n-"

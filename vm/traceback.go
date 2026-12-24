@@ -141,7 +141,7 @@ func (vm *VM) snapshotActivationFrames(topLine int) []types.ActivationFrame {
 		if includeVariables && frame.Program != nil {
 			runtimeVariables = &types.RuntimeVariableSnapshot{
 				Names:    frame.Program.VarNames,
-				Values:   append([]types.Value(nil), frame.Locals...),
+				Values:   frame.copyLocals(),
 				Builtins: vm.frameBuiltins(i),
 				Cleared:  vm.clearedVariables(frame),
 			}

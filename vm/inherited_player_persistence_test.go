@@ -26,7 +26,7 @@ func TestBarnFormCheckpointKeepsInheritedPlayerVariable(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	store := newCheckpointResumeStore(t)
 	machine := newSourceFuzzVM(store, session, 1, sourceFuzzTicks)
-	machine.Context.Programmer, machine.Context.IsWizard, machine.Task.Programmer = 2, true, 2
+	machine.Context.Programmer, machine.Task.Programmer = 2, 2
 	if result := machine.Run(program); result.Flow != types.FlowSuspend {
 		t.Fatalf("task did not suspend: %+v", result)
 	}

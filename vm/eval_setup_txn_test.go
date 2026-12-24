@@ -98,8 +98,8 @@ func TestAuditProxySetupSourceCommitsInTransaction(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
+	makeTestWizard(ctx, store)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	taskValue := task.NewState(1, player, 30000, 1)
 
@@ -158,8 +158,8 @@ func TestWaifCallersPreserveThisAndVerbLocation(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = player
-	ctx.IsWizard = true
 	ctx.Store = store
+	makeTestWizard(ctx, store)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	taskValue := task.NewState(1, player, 30000, 1)
 

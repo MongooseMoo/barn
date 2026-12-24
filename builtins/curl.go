@@ -20,7 +20,7 @@ import (
 )
 
 func builtinCurl(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if !ctx.RuntimeOptions.OutboundNetwork {

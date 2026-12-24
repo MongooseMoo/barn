@@ -209,9 +209,8 @@ func (c *roundTripComparison) value(a, b types.Value) bool {
 		if ao == nil || bo == nil {
 			return false
 		}
-		// Snapshot reachability also sees WAIF overrides that writeWaif omits.
-		// Compare only anonymous objects reached by the persisted fields walked
-		// here; their serialization IDs may shift when omitted roots disappear.
+		// Compare anonymous objects by the persisted fields that reach them;
+		// their serialization IDs may differ between the two stores.
 		c.anons[ai], c.reverseAnons[bi] = bi, ai
 		return c.object(ao, bo, ai) == nil
 	case types.TYPE_FLOAT:
@@ -335,7 +334,7 @@ func (c *roundTripComparison) suspendedTask(a, b task.Snapshot) string {
 		return "category"
 	case a.ID != b.ID || checkpointSuspendedStartSeconds(a) != checkpointSuspendedStartSeconds(b):
 		return "identity/time"
-	case (!interrupted && !c.value(a.WakeValue, b.WakeValue)) || !c.value(a.TaskLocal, b.TaskLocal):
+	case (!interrupted && (a.WakeErrorAsValue != b.WakeErrorAsValue || !c.value(a.WakeValue, b.WakeValue))) || !c.value(a.TaskLocal, b.TaskLocal):
 		return "wake/task-local value"
 	case a.Owner != b.Owner || a.Programmer != b.Programmer || a.VerbLoc != b.VerbLoc ||
 		a.VerbName != b.VerbName || a.This != b.This:

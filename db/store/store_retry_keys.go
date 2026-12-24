@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -11,13 +10,43 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// RetryGuard gives an expensive retry priority over ordinary writers of the
-// properties it just lost. It is a scheduling hint, never a validation exemption.
+// retrySlot is the unit of lookup. Map entries share their property's
+// bucket and WAIF fields share their identity's bucket. A nil part covers
+// the entire bucket, including future entries.
+type retrySlot struct {
+	kind ConflictKind
+	slot propertyWriteKey
+}
+
+type retryKey struct {
+	retrySlot
+	part *types.Value
+}
+
+func retryProperty(slot propertyWriteKey) retryKey {
+	return retryKey{retrySlot: retrySlot{ConflictProperty, slot}}
+}
+
+func (k retryKey) overlaps(other retryKey) bool {
+	if k.retrySlot != other.retrySlot {
+		return false
+	}
+	if k.part == nil || other.part == nil {
+		return true
+	}
+	if k.kind == ConflictWaif {
+		return k.part.Identical(*other.part)
+	}
+	return types.MapKeysEqual(*k.part, *other.part)
+}
+
+// RetryGuard gives an expensive retry priority over writers of the
+// resources it just lost. It is a scheduling hint, never a validation exemption.
 // Already publishing writers, direct effects and unpredicted dependencies can
 // still win. The runtime retains the final exclusive attempt for progress.
 type RetryGuard struct {
 	table       *retryKeyTable
-	keys        []propertyWriteKey
+	keys        []retryKey
 	start, id   int64
 	ready, done chan struct{}
 }
@@ -27,36 +56,65 @@ type RetryGuard struct {
 type retryKeyTable struct {
 	active  atomic.Int64
 	mu      sync.Mutex
-	held    map[propertyWriteKey]*RetryGuard
+	held    map[retrySlot][]*RetryGuard
 	waiting []*RetryGuard
 }
 
 // ReserveConflicts keeps the union of observed hot keys across a slice's
 // attempts. Otherwise losing A, then B, can discard protection for A. The
-// impossible property receiver #-1 separates WAIF identities from slots.
+// guard owns a snapshot of the prediction until the attempt releases it.
 func (tx *StoreTxn) ReserveConflicts(ctx context.Context, start, id int64) (*RetryGuard, error) {
 	if tx == nil || tx.meta == nil || tx.commitControl == nil {
 		return nil, nil
 	}
 	control := tx.commitControl
-	added := false
+	eligible := false
 	for _, c := range tx.meta.conflicts {
-		if c.Missing || c.Kind != ConflictProperty && c.Kind != ConflictWaif {
+		if c.Missing {
 			continue
 		}
-		if control.predicted == nil {
-			control.predicted = make(map[propertyWriteKey]struct{})
+		kind := c.Kind
+		switch kind {
+		case ConflictMapKey:
+			kind = ConflictProperty
+		case ConflictProperty, ConflictWaif, ConflictRelationship, ConflictScalar:
+		default:
+			continue
 		}
-		control.predicted[propertyWriteKey{c.ObjID, c.Name}] = struct{}{}
-		added = true
+		eligible = true
+		k := retryKey{retrySlot{kind, propertyWriteKey{c.ObjID, c.Name}}, c.retryPart}
+		if slices.ContainsFunc(control.predicted, func(prev retryKey) bool { return prev.overlaps(k) && (prev.part == nil || k.part != nil) }) {
+			continue
+		}
+		if k.part == nil {
+			control.predicted = slices.DeleteFunc(control.predicted, k.overlaps)
+		} else {
+			// The failed attempt can release or reuse its map read slice.
+			value := *k.part
+			k.part = &value
+		}
+		control.predicted = append(control.predicted, k)
 	}
-	if !added {
+	if !eligible {
 		return nil, nil
 	}
-	return tx.store.retryKeys.reserve(ctx, slices.Collect(maps.Keys(control.predicted)), start, id, control.Foreground)
+	return tx.store.retryKeys.reserve(ctx, slices.Clone(control.predicted), start, id, control.Foreground)
 }
 
-func (q *retryKeyTable) reserve(ctx context.Context, keys []propertyWriteKey, start, id int64, try bool) (*RetryGuard, error) {
+func (k retryKey) conflictsWith(g *RetryGuard) bool {
+	return slices.ContainsFunc(g.keys, k.overlaps)
+}
+
+func (q *retryKeyTable) busy(keys []retryKey, earlier []*RetryGuard) bool {
+	for _, k := range keys {
+		if slices.ContainsFunc(q.held[k.retrySlot], k.conflictsWith) || slices.ContainsFunc(earlier, k.conflictsWith) {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *retryKeyTable) reserve(ctx context.Context, keys []retryKey, start, id int64, try bool) (*RetryGuard, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,18 +122,12 @@ func (q *retryKeyTable) reserve(ctx context.Context, keys []propertyWriteKey, st
 	q.mu.Lock()
 	// Never park an input behind a long-running background task. Do not
 	// jump an existing queue either. A busy command can retry normally.
-	if try {
-		for _, k := range keys {
-			if q.held[k] != nil || slices.ContainsFunc(q.waiting, func(w *RetryGuard) bool {
-				return slices.Contains(w.keys, k)
-			}) {
-				q.mu.Unlock()
-				return nil, nil
-			}
-		}
+	if try && q.busy(keys, q.waiting) {
+		q.mu.Unlock()
+		return nil, nil
 	}
 	if q.held == nil {
-		q.held = make(map[propertyWriteKey]*RetryGuard)
+		q.held = make(map[retrySlot][]*RetryGuard)
 	}
 	i := len(q.waiting)
 	q.waiting = append(q.waiting, g)
@@ -111,28 +163,16 @@ func (q *retryKeyTable) reserve(ctx context.Context, keys []propertyWriteKey, st
 }
 
 func (q *retryKeyTable) grantLocked() {
-	var earlier map[propertyWriteKey]bool
 	keep := q.waiting[:0]
 	for _, g := range q.waiting {
-		busy := false
-		for _, k := range g.keys {
-			if q.held[k] != nil || earlier[k] {
-				busy = true
-				break
-			}
-		}
-		if busy {
-			if earlier == nil {
-				earlier = make(map[propertyWriteKey]bool)
-			}
-			for _, k := range g.keys {
-				earlier[k] = true
-			}
+		if q.busy(g.keys, keep) {
 			keep = append(keep, g)
 			continue
 		}
 		for _, k := range g.keys {
-			q.held[k] = g
+			if !slices.Contains(q.held[k.retrySlot], g) {
+				q.held[k.retrySlot] = append(q.held[k.retrySlot], g)
+			}
 		}
 		q.active.Add(1)
 		close(g.ready)
@@ -150,7 +190,12 @@ func (g *RetryGuard) Release() {
 	q.mu.Lock()
 	g.table = nil
 	for _, k := range g.keys {
-		delete(q.held, k)
+		owners := slices.DeleteFunc(q.held[k.retrySlot], func(owner *RetryGuard) bool { return owner == g })
+		if len(owners) == 0 {
+			delete(q.held, k.retrySlot)
+		} else {
+			q.held[k.retrySlot] = owners
+		}
 	}
 	q.active.Add(-1)
 	close(g.done)
@@ -159,7 +204,7 @@ func (g *RetryGuard) Release() {
 }
 
 func (tx *StoreTxn) waitForRetryKeys() error {
-	if tx.gateExempt || tx.commitControl == nil || len(tx.propertyWrites) == 0 && len(tx.waifs) == 0 {
+	if tx.gateExempt || tx.commitControl == nil || len(tx.propertyWrites) == 0 && len(tx.waifs) == 0 && tx.staged == nil {
 		return nil
 	}
 	own := tx.commitControl.Retry
@@ -172,17 +217,47 @@ func (tx *StoreTxn) waitForRetryKeys() error {
 	}
 	q.mu.Lock()
 	var owners []*RetryGuard
-	observe := func(k propertyWriteKey) {
-		if g := q.held[k]; g != nil && g != own && !slices.Contains(owners, g) {
-			owners = append(owners, g)
+	observe := func(k retryKey) {
+		for _, g := range q.held[k.retrySlot] {
+			if g != own && k.conflictsWith(g) && !slices.Contains(owners, g) {
+				owners = append(owners, g)
+			}
 		}
 	}
 	for key := range tx.propertyWrites {
-		observe(key)
+		k := retryProperty(key)
+		if st := tx.mapKeys[propertyReadKey(key)]; st != nil && !st.hasDelta && len(st.written) > 0 {
+			for i := range st.written {
+				k.part = &st.written[i]
+				observe(k)
+			}
+		} else {
+			observe(k)
+		}
+	}
+	if tx.staged != nil {
+		for id := range tx.staged.scalarWrites {
+			observe(retryKey{retrySlot: retrySlot{ConflictScalar, propertyWriteKey{objID: id}}})
+		}
+		for id := range tx.staged.relationshipWrites {
+			observe(retryKey{retrySlot: retrySlot{ConflictRelationship, propertyWriteKey{objID: id}}})
+		}
 	}
 	for id, image := range tx.waifs {
-		if image.staged != nil {
-			observe(propertyWriteKey{types.ObjNothing, id.String()})
+		if image.staged == nil {
+			continue
+		}
+		k := retryKey{retrySlot: retrySlot{ConflictWaif, propertyWriteKey{types.ObjNothing, id.String()}}}
+		if image.whole || len(image.fields) == 0 {
+			observe(k)
+			continue
+		}
+		for name, written := range image.fields {
+			if written {
+				v := types.NewStr(name)
+				k.part = &v
+				observe(k)
+			}
 		}
 	}
 	q.mu.Unlock()

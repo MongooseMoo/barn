@@ -288,7 +288,7 @@ func TestExceptionReasonRecycleHookRaiseKeepsHookError(t *testing.T) {
 			machine.Context = task.NewContext()
 			machine.Context.Store = store
 			machine.Context.Programmer = 0
-			machine.Context.IsWizard = true
+			makeTestWizard(machine.Context, store)
 			machine.Task = task.NewState(1, 0, 300_000, 30)
 			machine.Resumable = true
 			result := machine.Run(program)

@@ -150,7 +150,7 @@ fork (0)
 endfork
 return 0;
 `), ticks, seconds)
-	parent.Context.IsWizard = true
+	makeTestWizard(parent.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(parent); err != nil {
@@ -205,7 +205,7 @@ start_competitor();
 #0.v = #0.v + 1;
 return #0.v;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -250,7 +250,7 @@ start_competitor();
 #0.v = #0.v + 1;
 return #0.v;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {
@@ -285,7 +285,7 @@ fork (0)
 endfork
 return 0;
 `), ticks, seconds)
-	parent.Context.IsWizard = true
+	makeTestWizard(parent.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(parent); err != nil {
@@ -332,7 +332,7 @@ suspend(0);
 #0.v = 7;
 return dump_database();
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	defer removeTasksForOwner(s, owner)
 
 	if err := s.runTask(queued); err != nil {

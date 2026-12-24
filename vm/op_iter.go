@@ -9,14 +9,14 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// executeIterPrepColumns retains list snapshots directly. Map values and keys
-// use separate lists, and string indexes are derived from the loop cursor.
+// Lazy loops retain the original collection. Saved column bytecode still
+// expects materialized map and string columns.
 // All state remains ordinary Values, so suspension, GC roots, and checkpoint
 // persistence use the same mechanisms as other compiler temporaries.
 func (vm *VM) executeIterPrepColumns(lazy bool) error {
 	container := vm.Pop()
-	if lazy && container.Type() == types.TYPE_STR {
-		vm.Push(types.NewInt(int64(container.Len())))
+	if lazy && (container.Type() == types.TYPE_STR || container.Type() == types.TYPE_MAP) {
+		vm.Push(types.NewInt(int64(container.IterationLen())))
 		vm.Push(container)
 		vm.Push(types.NewInt(0))
 		return nil
@@ -46,7 +46,7 @@ func (vm *VM) executeForListLoadValue() error {
 
 func (vm *VM) loadIterationValue(frame *StackFrame, valuesSlot, cursorSlot, valueSlot int) error {
 	values := frame.Locals[valuesSlot]
-	value, err := iterationValue(frame, values, cursorSlot)
+	value, _, err := iterationValue(frame, values, cursorSlot)
 	if err != nil {
 		return err
 	}
@@ -66,8 +66,7 @@ func (vm *VM) executeForListLoadColumns() error {
 
 func (vm *VM) loadColumns(frame *StackFrame, valuesSlot, cursorSlot, valueSlot, indexSlot, keysSlot int) error {
 	values, keys := frame.Locals[valuesSlot], frame.Locals[keysSlot]
-	key := frame.Locals[cursorSlot]
-	value, err := iterationValue(frame, values, cursorSlot)
+	value, key, err := iterationValue(frame, values, cursorSlot)
 	if err != nil {
 		return err
 	}
@@ -96,26 +95,33 @@ var singleByteStrings = func() (values [256]types.Value) {
 
 // A string cursor names the first byte on entry and the last byte during the
 // body. The ordinary loop increment advances it to the next initial byte.
-func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (types.Value, error) {
-	cursor := frame.Locals[cursorSlot].Int()
+func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (value, key types.Value, err error) {
+	index := frame.Locals[cursorSlot]
+	cursor := index.Int()
 	switch values.Type() {
 	case types.TYPE_LIST:
-		return values.Get(int(cursor)), nil
+		return values.Get(int(cursor)), index, nil
+	case types.TYPE_MAP:
+		key, value, ok := frame.mapIterator.PairAt(values, int(cursor))
+		if !ok {
+			return types.None, types.None, newMooError(types.E_RANGE, "invalid map iterator cursor")
+		}
+		return value, key, nil
 	case types.TYPE_STR:
 		if cursor < 1 || cursor > int64(values.Len()) {
-			return types.None, newMooError(types.E_RANGE, "invalid string iterator cursor")
+			return types.None, types.None, newMooError(types.E_RANGE, "invalid string iterator cursor")
 		}
 		text := values.Str()
 		start := int(cursor) - 1
 		_, width := utf8.DecodeRuneInString(text[start:])
 		if width == 1 {
-			return singleByteStrings[text[start]], nil
+			return singleByteStrings[text[start]], index, nil
 		}
 		end := start + width
 		frame.Locals[cursorSlot] = types.NewInt(int64(end))
-		return types.NewStr(strings.Clone(text[start:end])), nil
+		return types.NewStr(strings.Clone(text[start:end])), index, nil
 	default:
-		return types.None, newMooError(types.E_TYPE, "for loop iterator is not a list or string")
+		return types.None, types.None, newMooError(types.E_TYPE, "invalid for loop iterator")
 	}
 }
 

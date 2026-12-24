@@ -11,7 +11,7 @@ import (
 func TestNotifyBinaryIndependentOfOptionLock(t *testing.T) {
 	conn := &stubConn{id: 7}
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	player := types.NewObj(7)
 	for _, binary := range []int64{0, 1, 0, 1} {
 		if got := builtinSetConnectionOption(ctx, []types.Value{player, types.NewStr("binary"), types.NewInt(binary)}); got.IsError() {
@@ -48,7 +48,7 @@ func TestNotifyBinaryIndependentOfOptionLock(t *testing.T) {
 
 func TestSingleConnectionOptionReadsPreserveValues(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	expected := map[string]types.Value{
 		"binary": types.NewInt(0), "hold-input": types.NewInt(0),
 		"client-echo": types.NewInt(1), "disable-oob": types.NewInt(0),
@@ -120,7 +120,7 @@ func TestConnectionOptionSnapshotsRemainIndependent(t *testing.T) {
 
 func TestSingleConnectionOptionConcurrentReadsAndWrites(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Session.setConnectionOption(7, nil, "binary", types.NewInt(0))
 	start := make(chan struct{})
 	var workers sync.WaitGroup
@@ -191,7 +191,7 @@ func TestClosedOptionMutationSkipsWakeAndHeldDrain(t *testing.T) {
 	done := make(chan struct{})
 	conn := &lifetimeOptionConn{stubConn: stubConn{id: connectionID}, done: done}
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	forcer := &optionDrainRecorder{}
 	configureTestHost(ctx.Session, func(host *Host) { host.InputForcer = forcer })
 	ctx.Session.setConnectionOption(connectionID, done, "hold-input", types.NewInt(1))
@@ -232,7 +232,7 @@ func TestSetConnectionOptionChecksPermissionBeforeConnection(t *testing.T) {
 	if result := admitTestBuiltin("set_connection_option", ctx, args); !result.IsError() || result.Error != types.E_PERM {
 		t.Fatalf("nonwizard other unconnected = %+v, want E_PERM", result)
 	}
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	if result := admitTestBuiltin("set_connection_option", ctx, args); !result.IsError() || result.Error != types.E_INVARG {
 		t.Fatalf("wizard unconnected = %+v, want E_INVARG", result)
 	}
@@ -257,7 +257,7 @@ func TestSingleConnectionOptionScalarReadsDoNotAllocate(t *testing.T) {
 		{"explicit override", true, ".clear", ".discard", ".discard"},
 	} {
 		ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}})
-		ctx.IsWizard = true
+		setProgrammerWizard(ctx.Context, true)
 		session := ctx.Session
 		session.InitializeConnectionFlushCommand(7, config.inherited)
 		if config.stored {
@@ -339,7 +339,7 @@ func BenchmarkConnectionOptionConsumers(b *testing.B) {
 			b.Run(operation+state, func(b *testing.B) {
 				conn := &stubConn{id: 7}
 				ctx := ctxWithConnManager(&stubConnManager{conn: conn})
-				ctx.IsWizard = true
+				setProgrammerWizard(ctx.Context, true)
 				if stored {
 					ctx.Session.setConnectionOption(7, nil, "binary", types.NewInt(1))
 					ctx.Session.setConnectionOption(7, nil, "hold-input", types.NewInt(0))

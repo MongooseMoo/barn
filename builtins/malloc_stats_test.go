@@ -9,7 +9,6 @@ import (
 
 func TestMallocStatsOrdinaryCallerAndMemoryCounterMapping(t *testing.T) {
 	ctx := newTestExecution()
-	ctx.IsWizard = false
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)

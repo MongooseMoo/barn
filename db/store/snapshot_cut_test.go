@@ -18,17 +18,20 @@ func TestSnapshotWithRootsReleasesGateBeforeObjectWalk(t *testing.T) {
 	mustDefine(t, d, 0, "base", 1)
 	id := mustCreate(t, d, 0, false)
 	mustDefine(t, d, id, "local", 2)
+	class := mustCreate(t, d, 0, false)
+	mustDefine(t, d, class, ":n", 0)
+	mustDefine(t, d, class, ":child", 0)
 	owner := NewStore()
-	foreign := types.NewWaif(0, 0)
+	foreign := types.NewWaif(class, 0)
 	mustSetWaif(t, owner.DirectTxn(), foreign, "n", 5)
-	detached := types.NewWaif(0, 0).SetProperty("child", foreign)
+	detached := types.NewWaif(class, 0).SetProperty("child", foreign)
 	if ec := d.DefineProperty(id, "graph", NewProperty(detached, 0, PropRead, false, true)); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
 	anon := mustCreate(t, d, id, true)
 	mustSet(t, d, anon, "base", 3)
-	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(4))
-	pending := types.NewWaif(0, 0)
+	w := types.NewWaif(class, 0).SetProperty("n", types.NewInt(4))
+	pending := types.NewWaif(class, 0)
 	s.SetPendingFinalizations([]types.Value{w, pending})
 	roots := []types.Value{w, types.NewAnon(anon)}
 
