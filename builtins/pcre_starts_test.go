@@ -27,7 +27,7 @@ func TestPcreManyFailedStarts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pcreMatch(ctx, re, types.NewStr(subject), all, time.Now().Add(time.Second))
+		return pcreMatch(ctx, re, types.NewStr(subject), all, time.Now().Add(pcreMatchTimeout))
 	}
 	const want = `{["0" -> ["match" -> "caa11111", "position" -> {76, 83}], "1" -> ["match" -> "caa1111", "position" -> {76, 82}], "2" -> ["match" -> "", "position" -> {83, 82}]]}`
 	if got := match(pcreManyStartsASCII, true); !got.IsNormal() || got.Val.String() != want {
@@ -39,30 +39,38 @@ func TestPcreManyFailedStarts(t *testing.T) {
 			t.Errorf("subject %q = %+v, want a match of caa11111", subject, got)
 		}
 	}
-	got := pcreReplaceSpec(ctx, pcreManyStartsASCII, "s/"+pcreManyStartsPattern+"/<$1>/g", time.Now().Add(time.Second))
+	got := pcreReplaceSpec(ctx, pcreManyStartsASCII, "s/"+pcreManyStartsPattern+"/<$1>/g", time.Now().Add(pcreMatchTimeout))
 	if want := strings.Replace(pcreManyStartsASCII, "caa11111", "<caa1111>", 1); !got.IsNormal() || got.Val.Str() != want {
 		t.Errorf("replace = %+v, want %q", got, want)
 	}
 }
 
-// A backreference has no Go form, so every start is tried; the deadline must
-// still stop the search between them.
+// A backreference has no Go form, so every start is tried, and the deadline is
+// checked before each. The first alternative backtracks past pcreQuickLimit
+// before the second matches at the same start.
 func TestPcreDeadlineBetweenStarts(t *testing.T) {
-	const pattern = `(\w(\w||){13})\1#`
-	subject := strings.Repeat("abcdefghijklmnopqrstuvwxyz", 40)
-	re, err := cachedPCREPattern(pattern, true)
+	re, err := cachedPCREPattern(`(a|a)+\1c|a+b`, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if re.starts() != nil {
 		t.Fatal("backreference pattern has a Go form")
 	}
-	search := pcreSearch{deadline: time.Now().Add(50 * time.Millisecond)}
-	begin := time.Now()
-	_, rc := search.find(re, subject+"#", 0)
-	// One start may use the whole match limit, about a third of a second.
-	if elapsed := time.Since(begin); elapsed > 2*time.Second {
-		t.Errorf("search took %v after a 50ms deadline (rc %d)", elapsed, rc)
+	subject := strings.Repeat("a", 12) + "b"
+	if rc := pcre2.Match(re.code, []byte(subject), 0, 0, pcre2.NewMatchData(re.code), pcreQuickContext); rc != pcre2.PCRE2_ERROR_MATCHLIMIT {
+		t.Fatalf("quick search = %d, want the match limit", rc)
+	}
+	var unlimited pcreSearch
+	if loc, rc := unlimited.find(re, subject, 0); rc < 0 || loc[0] != 0 || loc[1] != len(subject) {
+		t.Errorf("search without a deadline = %v, rc %d, want the whole subject", loc, rc)
+	}
+	expired := pcreSearch{deadline: time.Now().Add(-time.Second)}
+	if loc, rc := expired.find(re, subject, 0); rc != pcre2.PCRE2_ERROR_NOMATCH {
+		t.Errorf("search past its deadline = %v, rc %d, want it stopped", loc, rc)
+	}
+	result := pcreMatch(newTestExecution(), re, types.NewStr(subject), true, time.Now().Add(-time.Second))
+	if !result.IsError() || result.Error != types.E_INVARG {
+		t.Errorf("pcre_match past its deadline = %+v, want E_INVARG", result)
 	}
 }
 
