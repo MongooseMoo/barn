@@ -102,7 +102,12 @@ observations = {@observations, {ancestor.value, child.value, child:probe(), info
 `, pause)
 	}
 	if toast {
-		source.WriteString("fork (3600)\n#0.p = observations;\nendfork\nsuspend();\n")
+		source.WriteString(`fork delayed (3600)
+#0.p = observations;
+endfork
+add_property(#0, "barn_world_setup", {task_id(), delayed}, {#0, "rw"});
+suspend();
+`)
 	}
 	source.WriteString("return observations;\n")
 	return source.String()
