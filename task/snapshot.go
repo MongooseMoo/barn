@@ -205,6 +205,7 @@ type VMFrameSnapshot struct {
 	StoredVerb          string
 	Caller              types.ObjID
 	CallerValue         *types.Value // the caller when it is not an object number; nil otherwise
+	PlayerVariable      *types.ObjID // the inherited player variable when the program has no player slot (vm.StackFrame.PlayerVariable); nil otherwise
 	VerbLoc             types.ObjID
 	Args                []types.Value
 	ExceptStack         []bytecode.Handler

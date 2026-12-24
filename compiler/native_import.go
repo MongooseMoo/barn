@@ -333,6 +333,14 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 				converted.CallerValue = &caller
 			}
 		}
+		// A fork body Barn compiles without a player slot keeps a player
+		// variable that differs from the activation's (vm.StackFrame.PlayerVariable).
+		if strings.EqualFold(name, "player") && compiled.BuiltinSlots.Player == 0 {
+			if player := saved.Locals[index]; player.Type() == types.TYPE_OBJ && player.Obj() != saved.Player {
+				inherited := player.Obj()
+				converted.PlayerVariable = &inherited
+			}
+		}
 	}
 	kind := NativeResumeVerb
 	if builtin, ok := site.Node.(*ir.BuiltinCallExpr); ok {
