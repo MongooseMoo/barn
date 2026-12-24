@@ -646,31 +646,7 @@ func builtinTaskPerms(ctx *Execution, args []types.Value) types.Result {
 func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 0 {
 		// queue_info() with no argument is allowed for non-wizards (Toast).
-		// The connected player is payload here, not an authority identity.
-		var connected []types.ObjID
-		if cm := hostOf(ctx).ConnManager; cm != nil {
-			connected = cm.ConnectedPlayers(false)
-		}
-		if len(connected) == 0 {
-			if ctx.Player > 0 {
-				return types.Ok(types.NewObjectList([]types.ObjID{ctx.Player}))
-			}
-			return types.Ok(types.NewEmptyList())
-		}
-		players := make([]types.ObjID, 0, len(connected)+1)
-		seen := make(map[types.ObjID]struct{}, len(connected)+1)
-		if ctx.Player > 0 {
-			seen[ctx.Player] = struct{}{}
-			players = append(players, ctx.Player)
-		}
-		for _, p := range connected {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			players = append(players, p)
-		}
-		return types.Ok(types.NewObjectList(players))
+		return types.Ok(types.NewObjectList(queueOwners(ctx)))
 	}
 
 	target, ok := parseConnectionTarget(args[0])
@@ -707,7 +683,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if conn == nil {
 		inputBytes, usage, lastInputTaskID, offline = offlineInput(ctx, target)
 	}
-	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 && !activeBackground && !offline {
+	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline {
 		return types.Ok(types.NewInt(0))
 	}
 	var handler types.ObjID
@@ -750,6 +726,58 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	}))
 }
 
+// queueOwners lists the players Toast has an input queue for (bf_queue_info):
+// every connection, logged in or not, every object without one that has input,
+// and every owner of a background task.
+func queueOwners(ctx *Execution) []types.ObjID {
+	var owners []types.ObjID
+	if cm := hostOf(ctx).ConnManager; cm != nil {
+		owners = cm.ConnectedPlayers(true)
+	}
+	seen := make(map[types.ObjID]struct{}, len(owners))
+	for _, owner := range owners {
+		seen[owner] = struct{}{}
+	}
+	add := func(owner types.ObjID) {
+		if _, ok := seen[owner]; !ok {
+			seen[owner] = struct{}{}
+			owners = append(owners, owner)
+		}
+	}
+	if observer, ok := hostOf(ctx).InputForcer.(offlineInputObserver); ok {
+		for _, player := range observer.OfflineInputPlayers() {
+			add(player)
+		}
+	}
+	if mgr := taskManagerOf(ctx); mgr != nil {
+		defer ctx.StoreTxn.ObserveTaskQueue()()
+		for _, t := range mgr.GetQueuedTasks(nil) {
+			if entry, owned := backgroundTaskEntry(ctx, t, nil); owned {
+				add(entry.Programmer)
+			}
+		}
+	}
+	return owners
+}
+
+// backgroundTaskEntry returns the listing of t when it is a live background
+// task, of programmer unless that is nil.
+func backgroundTaskEntry(ctx *Execution, t *task.State, programmer *types.ObjID) (*task.QueuedTaskEntry, bool) {
+	if t.IsSuspendedInputReader() {
+		return nil, false
+	}
+	entry, matches := t.QueuedTaskSnapshot(programmer, false, true)
+	if !matches {
+		return nil, false
+	}
+	if ctx.StoreTxn != nil {
+		if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
+			return nil, false
+		}
+	}
+	return entry, true
+}
+
 // isCallingTask reports whether t is the task running this builtin.
 func isCallingTask(ctx *Execution, t *task.State) bool {
 	return (ctx.Task != nil && t == ctx.Task) || (ctx.Context != nil && ctx.TaskID != 0 && t.ID == ctx.TaskID)
@@ -758,18 +786,12 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
 	count := int64(0)
 	for _, t := range tasks.GetQueuedTasks(&player) {
-		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
+		if isCallingTask(ctx, t) {
 			continue
 		}
-		if _, matches := t.QueuedTaskSnapshot(&player, false, true); !matches {
-			continue
+		if _, owned := backgroundTaskEntry(ctx, t, &player); owned {
+			count++
 		}
-		if ctx.StoreTxn != nil {
-			if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue
-			}
-		}
-		count++
 	}
 	return count
 }

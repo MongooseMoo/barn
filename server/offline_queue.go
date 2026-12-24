@@ -1,7 +1,9 @@
 package server
 
 import (
+	"maps"
 	"net"
+	"slices"
 
 	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/types"
@@ -88,4 +90,15 @@ func (p *InputProcessor) OfflineInputInfo(player types.ObjID) (bytes, usage, las
 	}
 	bytes, usage = p.QueueInputInfo(player, 0)
 	return bytes, usage, queue.conn.LastInputTaskID(), true
+}
+
+// OfflineInputPlayers lists the players without a connection that have an
+// input queue.
+func (p *InputProcessor) OfflineInputPlayers() []types.ObjID {
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	players := slices.Sorted(maps.Keys(p.offline))
+	return slices.DeleteFunc(players, func(player types.ObjID) bool {
+		return p.offlineQueueLocked(player) == nil
+	})
 }
