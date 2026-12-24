@@ -53,7 +53,7 @@ type savedWaif struct {
 // Serialize.
 func (c *Checkpoint) Reuse(saved *SavedText) {
 	// An isolation control may fault a row the last checkpoint wrote correctly.
-	if !isolationprobe.Enabled {
+	if isolationprobe.ActiveFault() == "" {
 		c.saved = saved
 	}
 }
