@@ -70,6 +70,21 @@ func TestListenCertificateAndKeyWithoutTLSAreIgnored(t *testing.T) {
 	}
 }
 
+func TestListenPortOutOfRange(t *testing.T) {
+	for port, want := range map[int64]types.ErrorCode{
+		-1: types.E_QUOTA, -65536: types.E_QUOTA,
+		65536: types.E_INVARG, 70000: types.E_INVARG,
+	} {
+		cm := &stubConnManager{}
+		ctx := wizardNetworkCtx(cm)
+		addTxnObject(t, ctx.Store, 0, 0)
+		got := builtinListen(ctx, []types.Value{types.NewObj(0), types.NewInt(port)})
+		if !got.IsError() || got.Error != want || cm.added.Port != 0 {
+			t.Errorf("listen(#0, %d) = %+v, added %+v, want %v without binding", port, got, cm.added, want)
+		}
+	}
+}
+
 func TestListenMapsNativeBindFailure(t *testing.T) {
 	winsockError := types.E_QUOTA
 	if runtime.GOOS == "windows" {
