@@ -348,17 +348,53 @@ func (tx *StoreTxn) Descendants(objID types.ObjID, includeSelf bool) ([]types.Ob
 	return append([]types.ObjID{}, ids...), types.E_NONE
 }
 
+type ancestorListMemo struct {
+	id          types.ObjID
+	includeSelf bool
+	version     uint64
+	list        types.Value
+}
+
 // AncestorsList is Ancestors boxed as the MOO list ancestors() returns, built
 // straight from the walk so no intermediate ID slice is allocated. self is the
 // receiver value: with includeSelf an anonymous receiver heads the list as
 // itself, since a numbered ID cannot name it.
 func (tx *StoreTxn) AncestorsList(objID types.ObjID, includeSelf bool, self types.Value) (types.Value, types.ErrorCode) {
+	// A snapshot keeps the first walk's parent reads until its view or
+	// read set changes. The shared direct transaction has no such marks.
+	// Sample its dispatch generation under the structural reader lock so
+	// a reparent cannot stamp the generation in the middle of the sample.
+	cacheable := !tx.locked && self.Type() != types.TYPE_ANON
+	var version uint64
+	if cacheable {
+		memo := tx.lastAncestors
+		if tx.direct {
+			s := tx.store
+			shard := s.mu.lockReader()
+			version = s.dispatch.shapeChangeTS.Load()
+			memo = s.directAncestors.Load()
+			shard.RUnlock()
+		}
+		if memo != nil && memo.id == objID && memo.includeSelf == includeSelf && memo.version == version {
+			return memo.list, types.E_NONE
+		}
+	}
 	var inline [ancestorWalkInline]types.ObjID
 	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
 	if ec != types.E_NONE {
 		return types.None, ec
 	}
-	return hierarchyList(ids, self, includeSelf), types.E_NONE
+	list := hierarchyList(ids, self, includeSelf)
+	if cacheable {
+		memo := &ancestorListMemo{id: objID, includeSelf: includeSelf, version: version, list: list}
+		if tx.direct {
+			// A concurrent shape change makes this old version ineligible.
+			tx.store.directAncestors.Store(memo)
+		} else {
+			tx.lastAncestors = memo
+		}
+	}
+	return list, types.E_NONE
 }
 
 // DescendantsList is the child-direction counterpart of AncestorsList.

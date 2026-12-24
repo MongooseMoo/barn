@@ -352,6 +352,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 }
 
 func (tx *StoreTxn) invalidateVerbAndWriteCaches() {
+	tx.lastAncestors = nil
 	tx.clearLastPropWrite()
 	tx.verbResolveGen++
 	clear(tx.verbResolve)
