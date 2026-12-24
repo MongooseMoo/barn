@@ -4,12 +4,15 @@ name: Toast reads Barn's Mongoose checkpoint
 # writes it through its checkpoint writer (barn offline-checkpoint); the
 # Mongoose Toast build then loads that file, and both engines must see the
 # same world: every object, property, verb and task count
-# (scripts/toast_reads_barn_db.py database). The world's own
-# $porting_utils:export() is compared too (--exporter): Toast on the dump, Toast
-# on Barn's file and Barn on it must export the same world, waiting tasks with
-# their stacks and variables included. The run fails when Toast refuses
+# (scripts/toast_reads_barn_db.py database). The run fails when Toast refuses
 # the file, when anything differs, or when Barn kept a task in its own frame
 # form, which Toast cannot load. Going back to Toast depends on this.
+#
+# The daily and manual runs also compare the world's own
+# $porting_utils:export() (--exporter): Toast on the dump, Toast on Barn's file
+# and Barn on it must export the same world, waiting tasks with their stacks and
+# variables included. That adds 12 minutes or more, and the merge queue drops an
+# entry after 30, so no pull request, merge or push waits for it.
 #
 # The Toast is the build the live game runs (profiles/toast/mongoose-1a5957f-wsl-testdb.json;
 # docs/mongoose-conformance.md names that commit; PROMOTE_NUMBERS on), not
@@ -22,6 +25,8 @@ name: Toast reads Barn's Mongoose checkpoint
 on:
   push:
     branches: [master]
+  schedule:
+    - cron: '47 6 * * *'
   workflow_dispatch:
   # A required check on master: it runs on every pull request and in the
   # merge queue, since a required check that never reports blocks the PR.
@@ -47,7 +52,7 @@ jobs:
   # (goodput-series.yml) and the Toast commit and options.h checksum
   # (profiles/toast/mongoose-1a5957f-wsl-testdb.json), read the same way the
   # compare job reads them. The key holds their digest, since an artifact name
-  # cannot contain the fixture path's slashes. A manual dispatch always runs.
+  # cannot contain the fixture path's slashes. Daily and manual runs always run.
   tested:
     name: Check for an earlier pass
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -71,7 +76,7 @@ jobs:
           echo "$pins"
           echo "digest=$(printf '%s\n' "$pins" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: tree
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: ./.github/actions/tested-tree
         with:
           mode: check
@@ -97,11 +102,11 @@ jobs:
     needs: tested
     if: needs.tested.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # Every runner this job selects provides the pinned fixture at the same path.
-    # Pull requests use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
+    # Pull requests, daily and manual runs use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
     # include machines kept out of the workstation pool's goodput series. The
     # merge queue names the runners that hold the fixture with
     # MERGE_CHECKPOINT_RUNNER_LABELS, so its other jobs can use runners without it.
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && (vars.MERGE_CHECKPOINT_RUNNER_LABELS || vars.MERGE_QUEUE_RUNNER_LABELS)) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && (vars.MERGE_CHECKPOINT_RUNNER_LABELS || vars.MERGE_QUEUE_RUNNER_LABELS)) || (github.event_name != 'push' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -147,11 +152,17 @@ jobs:
           CGO_ENABLED=1 go build -tags aspell -o bin/ ./cmd/barn
 
       - name: Compare
+        env:
+          COMPARE_EXPORTS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           set -uo pipefail
           status=0
+          exporter=()
+          if [ "$COMPARE_EXPORTS" = true ]; then
+            exporter=(--exporter "$RUNNER_TEMP/trbd/mongoose.db")
+          fi
           python3 scripts/toast_reads_barn_db.py database "$RUNNER_TEMP/trbd/mongoose.db" \
-            --exporter "$RUNNER_TEMP/trbd/mongoose.db" \
+            "${exporter[@]}" \
             --toast "$PWD/toaststunt/build/moo" --promote-numbers \
             --barn-linux bin/barn --out "$RUNNER_TEMP/trbd/out" \
             2> "$RUNNER_TEMP/trbd/stderr.txt" || status=$?
