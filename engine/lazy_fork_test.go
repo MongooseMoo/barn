@@ -24,6 +24,9 @@ func TestDelayedForksWaitWithoutVM(t *testing.T) {
 		t.Fatalf("got %d timers, want 300", len(timers))
 	}
 	for _, timer := range timers {
+		if _, saved := timer.catalogContinuation(); !saved {
+			t.Fatalf("catalog scan would skip timer %d", timer.ID)
+		}
 		if timer.VM() != nil || !timer.ForkNotStarted() || !taskIsConflictRetryable(timer) {
 			t.Fatalf("timer %d: VM installed=%t, unstarted=%t, retryable=%t",
 				timer.ID, timer.VM() != nil, timer.ForkNotStarted(), taskIsConflictRetryable(timer))
@@ -68,25 +71,29 @@ func TestWaitingForkEnvironment(t *testing.T) {
 func TestWaitingForkRoots(t *testing.T) {
 	rt := NewRuntime(newBoundaryTestStore(t))
 	defer rt.Stop()
-	prog := compileTestProgram(t, rt.registry, "return held;")
+	prog := compileTestProgram(t, rt.registry, "return {held, child};")
 	parent := NewTaskFull(6100, 0, prog, 1000, 1)
 	receiver := types.NewWaif(7, 3)
 	id := rt.CreateForkedTask(&parent.State, &types.ForkInfo{
 		Body:  &bytecode.ForkBody{Parent: prog, Length: len(prog.Code)},
 		Delay: 100, ThisValue: receiver,
-		Variables: map[string]types.Value{"held": types.NewList([]types.Value{types.NewAnon(42)})},
+		VarName: "child",
+		Variables: map[string]types.Value{
+			"held":  types.NewList([]types.Value{types.NewAnon(42)}),
+			"child": types.NewAnon(43), // replaced by the integer task ID
+		},
 	})
 	check := func(refs map[types.ObjID]struct{}, waifs []types.Value, ok bool) {
 		t.Helper()
-		if _, held := refs[42]; !ok || !held || len(waifs) != 1 || !waifs[0].Identical(receiver) {
+		if _, held := refs[42]; !ok || !held || len(refs) != 1 || len(waifs) != 1 || !waifs[0].Identical(receiver) {
 			t.Fatalf("waiting fork roots: anon=%v waifs=%v ok=%t", refs, waifs, ok)
 		}
 	}
 	check(rt.collectAllGCRefs())
 	check(rt.collectSiblingGCRefs(&parent.State))
 	refs, ok := rt.collectExplicitGlobalGCSiblingRefs(&parent.State)
-	if _, held := refs[42]; !ok || !held {
-		t.Fatalf("global GC lost captured local: %v, ok=%t", refs, ok)
+	if _, held := refs[42]; !ok || !held || len(refs) != 1 {
+		t.Fatalf("global GC roots: %v, want only 42, ok=%t", refs, ok)
 	}
 	child := rt.GetTask(id)
 	child.Kill()

@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a2a6de-2953-7460-a20b-0bfa0eae9b39 -->
 - [x] Reproduce the eager allocation and benchmark delayed forks. | Evidence: TestDelayedForksWaitWithoutVM reported VM installed=true while unstarted=true. Ten 300-timer baseline samples allocated about 6.59 MB per batch.
 - [x] Defer fork VM construction and verify queue, persistence and execution behavior. | Evidence: TestDelayedForksWaitWithoutVM, TestWaitingForkEnvironment, TestWaitingForkRoots and TestReadPredictionForkAndResume passed.
-- [ ] Push and open the Barn PR for issue #2530.
+- [x] Push and open the Barn PR for issue #2530. | Evidence: https://github.com/MongooseMoo/barn/pull/2545 links #2530 and auto-merge is enabled.
 - [ ] Verify CI, merge and confirm issue closure.
 
 # Goal
@@ -23,8 +23,11 @@ and persistence already read ForkInfo directly.
 Three GC scans in engine/runtime.go used the waiting VM for references.
 They now visit captured values until execution transfers ownership to the VM.
 The first managed Toast run missed a timer deadline and had a teardown timeout.
-Debian then reported an aborted filesystem journal. The full fork selection
-is running with temporary storage on tmpfs.
+Debian then reported an aborted filesystem journal. On tmpfs the managed WSL
+Toast fork selection passed 64 with 20 skips. The fork directory with its
+queued_tasks provider and admission passed all 26. The stock Toast profile
+lacks finished_tasks. The repository now routes PR work to the cluster and
+the database comparison to runners that have the fixture.
 
 # Next step
-Publish the branch and follow the PR through CI and the merge queue.
+Watch #2545 through CI and the merge queue and check #2530.
