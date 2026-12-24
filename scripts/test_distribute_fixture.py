@@ -1,6 +1,9 @@
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import distribute_fixture as df
 
@@ -55,6 +58,23 @@ class PinRefs(unittest.TestCase):
             {"head": {"sha": "c" * 40, "repo": None}},
         ]
         self.assertEqual(df.pin_refs(pulls), ["master", "a" * 40])
+
+
+class Sync(unittest.TestCase):
+    def test_a_host_that_is_off_keeps_no_other_from_its_copy(self):
+        filled = []
+        off = subprocess.CalledProcessError(255, "ssh", stderr=b"no route")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(df, "LOCAL_DIR", pathlib.Path(directory)), \
+                mock.patch.object(df, "GUESTS", {"one": 1, "two": 2}), \
+                mock.patch.object(df, "hylozoist_missing", side_effect=off), \
+                mock.patch.object(df, "guest_missing", side_effect=lambda guest, name: guest == "two"), \
+                mock.patch.object(df, "fill_guest", side_effect=lambda guest, *_: filled.append(guest)):
+            local = pathlib.Path(directory) / PATH.rpartition("/")[2]
+            local.write_bytes(b"dump")
+            with mock.patch.object(df, "pins", return_value={(PATH, df.local_sha256(local)): "master"}):
+                self.assertEqual(df.sync(copy=True), 1)
+        self.assertEqual(filled, ["two"])
 
 
 if __name__ == "__main__":

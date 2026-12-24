@@ -14,7 +14,9 @@ func WorldHistory(choices []byte) string { return worldHistory(choices, false) }
 // ToastWorld is WorldHistory for a world Barn writes and Toast then loads
 // (scripts/toast_reads_barn_db.py). Its actions can also store a string with
 // characters above 127 in a property value, an object name and verb code,
-// because Barn strings are Unicode and Toast strings are bytes. Every pause
+// because Barn strings are Unicode and Toast strings are bytes; chain WAIFs, each
+// held twice; key a map by WAIFs, of equal content when the values agree; and
+// keep an anonymous object that holds itself and the last value. Every pause
 // but the last is suspend(0), so the world holds every action; the program
 // then leaves a fork queued for an hour and suspends until resumed, so the
 // checkpoint holds one queued and one suspended task.
@@ -45,8 +47,15 @@ observations = {};
 `)
 	actions := 8
 	if toast {
-		actions = 9
-		source.WriteString("add_property(ancestor, \"text\", \"\", {#0, \"rc\"});\n")
+		actions = 12
+		// #7 and #5 are Test_conf.db's WAIF and anonymous-object classes.
+		source.WriteString(`add_property(ancestor, "text", "", {#0, "rc"});
+add_property(ancestor, "held", {0}, {#0, "rc"});
+nodes = create(#7);
+add_property(nodes, ":peer", 0, {#0, "rw"});
+hidden = create(#5);
+add_property(hidden, "peer", 0, {#0, "rw"});
+`)
 	}
 	count := 1 + g.choose(16)
 	for i := 0; i < count; i++ {
@@ -81,6 +90,12 @@ set_verb_code(ancestor, "probe", {"return this.value;"});
 			fmt.Fprintf(&source, "child.text = %s;\nancestor.name = %s;\n", quoted, quoted)
 			fmt.Fprintf(&source, "set_verb_code(child, \"read_value\", {%s});\n",
 				mooQuote("return this.value;")+", "+mooQuote(quoted+";"))
+		case 9:
+			fmt.Fprintf(&source, "node = nodes:new();\nnode.peer = {child.held[$], %d};\nchild.held = {@child.held, node, node};\n", value)
+		case 10:
+			fmt.Fprintf(&source, "child.held = {@child.held, [nodes:new() -> %d, nodes:new() -> %d]};\n", value, g.choose(3))
+		case 11:
+			fmt.Fprintf(&source, "node = create(hidden, 1);\nnode.peer = {node, child.held[$], %d};\nchild.held = {@child.held, node};\n", value)
 		}
 		// These observations include definitions/metadata and dispatch results,
 		// not only the final returned scalar. Suspend preserves each action's
