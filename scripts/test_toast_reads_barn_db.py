@@ -297,6 +297,60 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(case["findings"], [{"kind": "export: x", "counts": {"object .name": 1}}])
         self.assertEqual(case["exports"], {"x": {"records": [1, 1], "renumbered": 0}})
 
+    def test_an_installed_exporter_never_reaches_the_output(self):
+        # --out is uploaded from a public repository; the exporter is private.
+        exporter = ['$porting_utils.lines = {"PRIVATE SOURCE"}; return 0;']
+        inputs = len(walk_inputs(1)) + len(exporter) + 1
+
+        def attempt(out: Path, failure: str) -> dict:
+            source, work = out.parent / "source.db", out / "W1"
+            source.write_text("#0\n#1\n", encoding="utf-8")
+
+            def lanes(db, barn, toast, barn_in, toast_in, *, keep_file=None, **_):
+                return {lane: f"{lane}|{path}|{keep_file[1] if keep_file else ''}"
+                        for lane, path in (("barn", barn_in), ("toast", toast_in))}
+
+            def run(script, timeout, stdout=None, stderr=None):
+                if "offline-checkpoint" in script:
+                    (work / "barn.db.new").write_text("#0\n#1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stderr="", stdout=(
+                        "read: 0 queued, 0 suspended or interrupted tasks\n"
+                        "wrote x: 0 queued, 0 suspended or interrupted tasks\n"))
+                if "TOAST TASKS" in script:
+                    stdout.write(b"TOAST TASKS 0 queued tasks\n")
+                    return SimpleNamespace(returncode=0)
+                lane, path, kept = script.removeprefix("export GOMEMLIMIT=6GiB; ").split("|")
+                self.assertIn("PRIVATE SOURCE", Path(path).read_text(encoding="utf-8"))
+                code = "changed" if failure == "exports differ" and lane == "barn" else "PRIVATE SOURCE"
+                (Path(kept) / f"{lane}_world.jsonl").write_text(
+                    json.dumps({"id": "#1", "code": code, "type": "object"}) + "\n", encoding="utf-8")
+                if failure == f"{lane} is killed":
+                    raise KeyboardInterrupt
+                records = ["=> 0", '=> {"M0", #1}'] + ["=> 0"] * (inputs - 2)
+                stdout.write("\n".join(records[failure == f"{lane} loses a record":]).encode() + b"\n")
+                return SimpleNamespace(returncode=int(failure == f"{lane} fails"))
+
+            with patch.object(toast_reads_barn_db, "run_wsl", run), \
+                 patch.object(toast_reads_barn_db, "lane_scripts", lanes), \
+                 patch.object(toast_reads_barn_db, "check_setup"):
+                return toast_reads_barn_db.run_case("W1", source, work, source, "toast", "return 0;",
+                                                    Path("checker"), exporter=exporter)
+
+        for failure, findings in (("", 0), ("toast fails", 1), ("barn fails", None), ("barn loses a record", None),
+                                  ("exports differ", 1), ("toast is killed", None)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp) / "out"
+                if failure == "toast is killed":
+                    with self.assertRaises(KeyboardInterrupt):
+                        attempt(out, failure)
+                else:
+                    case = attempt(out, failure)
+                    self.assertEqual("error" in case, findings is None, case)
+                    self.assertEqual(len(case["findings"]), findings or 0, case)
+                files = [path for path in out.rglob("*") if path.is_file()]
+                self.assertIn("barn_in.txt", [path.name for path in files])
+                self.assertEqual([path.name for path in files if b"PRIVATE SOURCE" in path.read_bytes()], [])
+
 
 class ReportTest(unittest.TestCase):
     def test_fuzz_report_reads_a_failed_world_as_a_divergence(self):

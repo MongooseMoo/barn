@@ -68,13 +68,15 @@ class Sync(unittest.TestCase):
                 mock.patch.object(df, "LOCAL_DIR", pathlib.Path(directory)), \
                 mock.patch.object(df, "GUESTS", {"one": 1, "two": 2}), \
                 mock.patch.object(df, "hylozoist_missing", side_effect=off), \
+                mock.patch.object(df, "cluster_missing", return_value=True), \
+                mock.patch.object(df, "fill_cluster", side_effect=lambda *_: filled.append("cluster")), \
                 mock.patch.object(df, "guest_missing", side_effect=lambda guest, name: guest == "two"), \
                 mock.patch.object(df, "fill_guest", side_effect=lambda guest, *_: filled.append(guest)):
             local = pathlib.Path(directory) / PATH.rpartition("/")[2]
             local.write_bytes(b"dump")
             with mock.patch.object(df, "pins", return_value={(PATH, df.local_sha256(local)): "master"}):
                 self.assertEqual(df.sync(copy=True), 1)
-        self.assertEqual(filled, ["two"])
+        self.assertEqual(filled, ["cluster", "two"])
 
 
 if __name__ == "__main__":

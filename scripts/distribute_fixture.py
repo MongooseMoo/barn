@@ -8,7 +8,10 @@ that need their own copy at the same path:
   * the mongoose.world guests barn-ci and barn-ci-02 to -05 (merge queue):
     root:runner 0440 in /var/lib/barn-fixtures, symlinked at the pin path;
   * barn-compute (fuzzing), the same way: it reads the world exporter from it;
-  * hylozoist (pull requests): the same path on its C: drive, read by its WSL.
+  * hylozoist (pull requests): the same path on its C: drive, read by its WSL;
+  * the server cluster (fuzzing): root:barnrunner 0440 in
+    /opt/cluster/barn-fixtures, which every server shares and the fuzz runners
+    see at the pin path.
 
 `sync` reads the pin on master and on the head of every open pull request from
 this repository and copies each pinned dump a host lacks, from the workstation
@@ -20,7 +23,7 @@ re-pin needs no manual copy; the comparison job waits for its copy to arrive.
 The clone is updated by hand (git pull), as the task runs it with Q's keys.
 
 `check` reports each host without copying. A new guest or host is added to
-GUESTS (or beside HYLOZOIST) here, and nowhere else.
+GUESTS (or beside HYLOZOIST and CLUSTER) here, and nowhere else.
 
 The dump holds real players' data: it only ever moves between these machines.
 """
@@ -53,6 +56,8 @@ GUESTS = {
 }
 GUEST_STORE = "/var/lib/barn-fixtures"
 HYLOZOIST = "hylozoist.home.q-continuum.net"
+CLUSTER = "root@192.168.0.110"
+CLUSTER_STORE = "/opt/cluster/barn-fixtures"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
 
@@ -179,9 +184,28 @@ rm -f "$1.partial"
 test -r "$1"
 """
 
+CLUSTER_STORE_READY = r"""
+install -d -o root -g barnrunner -m 0750 CLUSTER_STORE
+"""
+
+CLUSTER_PRESENT = r"""
+runuser -u barnrunner -- test -r CLUSTER_STORE/"$1" && echo present || echo missing
+"""
+
+CLUSTER_FILL = r"""
+set -euo pipefail
+cd CLUSTER_STORE
+echo "$2  .$1.partial" | sha256sum --check --quiet
+chown root:barnrunner ".$1.partial"
+chmod 0440 ".$1.partial"
+mv -n ".$1.partial" "$1"
+rm -f ".$1.partial"
+runuser -u barnrunner -- test -r CLUSTER_STORE/"$1"
+"""
+
 
 def remote(script):
-    for key, value in (("GUEST_STORE", GUEST_STORE), ("FIXTURE_DIR", FIXTURE_DIR)):
+    for key, value in (("GUEST_STORE", GUEST_STORE), ("CLUSTER_STORE", CLUSTER_STORE), ("FIXTURE_DIR", FIXTURE_DIR)):
         script = script.replace(key, value)
     return script
 
@@ -218,6 +242,21 @@ def fill_hylozoist(name, sha, local):
     log(f"hylozoist: {name} installed")
 
 
+def cluster_ssh(args, script):
+    return run(SSH + [CLUSTER, "bash", "-s", "--", *args], remote(script))
+
+
+def cluster_missing(name):
+    return cluster_ssh([name], CLUSTER_PRESENT).strip() != "present"
+
+
+def fill_cluster(name, sha, local):
+    cluster_ssh([], CLUSTER_STORE_READY)
+    run(SCP + [str(local), f"{CLUSTER}:{CLUSTER_STORE}/.{name}.partial"])
+    cluster_ssh([name, sha], CLUSTER_FILL)
+    log(f"cluster: {name} installed")
+
+
 def sync(copy):
     status = 0
     for (path, sha), ref in pins().items():
@@ -226,7 +265,7 @@ def sync(copy):
         steps = []
         # Hylozoist first: it runs a pull request's comparison, which comes
         # before the merge queue's on the guests.
-        hosts = [("hylozoist", hylozoist_missing, fill_hylozoist)]
+        hosts = [("hylozoist", hylozoist_missing, fill_hylozoist), ("cluster", cluster_missing, fill_cluster)]
         hosts += [(guest, functools.partial(guest_missing, guest), functools.partial(fill_guest, guest))
                   for guest in GUESTS]
         unreachable = False

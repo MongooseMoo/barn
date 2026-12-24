@@ -51,7 +51,8 @@ file Barn wrote, and the exports must match up to the waiting tasks, which
 itself: that export and Toast's export of the file Barn wrote must match
 whole, tasks with their stacks and variables included. A generated world has
 no exporter, so it is read out of DB and installed in each engine after the
-walk; its source is never kept under ``--out``, which the fuzz job uploads.
+walk; its source and the exports, which hold it, are never written under
+``--out``, which the fuzz job uploads.
 
 Exit status: 0 every case compared and agreed, 1 a case failed, 2 a harness
 failure or nothing compared.
@@ -67,6 +68,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from itertools import zip_longest
@@ -430,13 +432,20 @@ def check_setup(case: dict, writer, log_dir: Path, checkpoint: Path, checker: Pa
 
 def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
              checker: Path | None = None, *, toast_loadable: bool = False,
-             exporter: list[str] | None = None, promote_numbers: bool = False) -> dict:
+             exporter: list[str] | None = None, promote_numbers: bool = False, private: Path | None = None) -> dict:
     """Compare the Barn-written file in both engines. For a Toast-loadable
     conversion, compare the input world in Barn with the converted world in
     Toast, and compare task counts after conversion. exporter is the inputs
     that install the exporter, none when the world has its own; without it
     (None) no export is compared. promote_numbers says the Toast build
-    promotes numbers, so Barn must too: equal(0, 0.0) is true then."""
+    promotes numbers, so Barn must too: equal(0, 0.0) is true then. private is
+    where the engines' inputs and exports go: work, or a temporary directory
+    when an exporter is installed, because its source is private."""
+    if exporter and private is None:
+        with tempfile.TemporaryDirectory() as directory:
+            return run_case(name, source_db, work, barn_bin, toast, program, checker, toast_loadable=toast_loadable,
+                            exporter=exporter, promote_numbers=promote_numbers, private=Path(directory))
+    private = private or work
     work.mkdir(parents=True, exist_ok=True)
     case: dict = {"name": name, "findings": []}
     written = work / "barn.db"
@@ -504,20 +513,21 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     max_object = max(object_count(checkpoint), object_count(source_db)) if toast_loadable else object_count(checkpoint)
     lines = walk_inputs(max_object)
     case["object headers"] = max_object + 1
-    walked = len(lines)
-    lines += [] if exporter is None else [*exporter, EXPORT_INPUT]
-    keep_file = None if exporter is None else (EXPORT_FILE, work)
     write_inputs(work / "barn_in.txt", lines, "barn")
     write_inputs(work / "toast_in.txt", [";;" + line for line in lines], "toast")
-    scripts = {lane: lane_scripts(work / f"{lane}-in.db", barn_bin, toast, work / "barn_in.txt",
-                                  work / "toast_in.txt", barn_promote_numbers=promote_numbers,
+    lines += [] if exporter is None else [*exporter, EXPORT_INPUT]
+    keep_file = None if exporter is None else (EXPORT_FILE, private)
+    write_inputs(private / "barn_in.txt", lines, "barn")
+    write_inputs(private / "toast_in.txt", [";;" + line for line in lines], "toast")
+    scripts = {lane: lane_scripts(work / f"{lane}-in.db", barn_bin, toast, private / "barn_in.txt",
+                                  private / "toast_in.txt", barn_promote_numbers=promote_numbers,
                                   keep_file=keep_file)[lane] for lane in ("barn", "toast")}
     scripts["barn"] = f"export {BARN_MEMORY}; {scripts['barn']}"
     if exporter is not None and program is None:
-        write_inputs(work / "original_in.txt", [";;" + line for line in (lines[0], *exporter, EXPORT_INPUT)], "toast")
-        (work / "original").mkdir(exist_ok=True)
-        scripts["original"] = lane_scripts(source_db, barn_bin, toast, work / "original_in.txt",
-                                           work / "original_in.txt", keep_file=(EXPORT_FILE, work / "original"))["toast"]
+        write_inputs(private / "original_in.txt", [";;" + line for line in (lines[0], *exporter, EXPORT_INPUT)], "toast")
+        (private / "original").mkdir(exist_ok=True)
+        scripts["original"] = lane_scripts(source_db, barn_bin, toast, private / "original_in.txt",
+                                           private / "original_in.txt", keep_file=(EXPORT_FILE, private / "original"))["toast"]
     # Toast saves its copy at quit. Its task counts are what it loaded only
     # when it ran nothing: in the Mongoose world the walk's own inputs fork
     # tasks on Toast (each add_property of a new $server_options limit forks
@@ -575,14 +585,10 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     compare_walk(case, work, len(lines), max_object, keep_details=program is not None)
     if exporter is None or case.get("error"):
         return case
-    if exporter:
-        # The exporter's source comes from a private save, and --out is uploaded.
-        write_inputs(work / "barn_in.txt", lines[:walked], "barn")
-        write_inputs(work / "toast_in.txt", [";;" + line for line in lines[:walked]], "toast")
-    kept = [work / f"{lane}_{EXPORT_FILE}" for lane in ("toast", "barn")]
+    kept = [private / f"{lane}_{EXPORT_FILE}" for lane in ("toast", "barn")]
     compare_export(case, "Barn and Toast on Barn's file", *kept, world_only=True, keep_details=program is not None)
     if "original" in scripts:
-        original = work / "original" / f"toast_{EXPORT_FILE}"
+        original = private / "original" / f"toast_{EXPORT_FILE}"
         compare_export(case, "Toast on the input and on Barn's file", original, kept[0], world_only=False,
                        keep_details=False)
         kept.append(original)
