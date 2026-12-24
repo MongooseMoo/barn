@@ -185,12 +185,10 @@ func TestPcreRE2RequiredLiterals(t *testing.T) {
 // ctx should carry the lowest pass limit, 100, so empty-match loops end soon.
 func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string, caseMatters, findAll bool) types.Result {
 	t.Helper()
-	re, err := cachedPCREPattern(pattern, caseMatters)
+	re, ref, err := pcreBothForms(pattern, caseMatters)
 	if err != nil {
 		return pcreInvalid(err.Error())
 	}
-	ref := *re
-	ref.re2, ref.prefilter = nil, nil
 	sub := types.NewStr(subject)
 	// Compare match semantics, including PCRE2's work limits. With two
 	// independent wall clocks even identical PCRE2 searches can disagree
@@ -199,8 +197,25 @@ func pcreMatchBothEngines(t *testing.T, ctx *Execution, pattern, subject string,
 	synctest.Test(t, func(*testing.T) {
 		deadline := time.Now().Add(pcreMatchTimeout)
 		got = pcreMatch(ctx, re, sub, findAll, deadline)
-		want = pcreMatch(ctx, &ref, sub, findAll, deadline)
+		want = pcreMatch(ctx, ref, sub, findAll, deadline)
 	})
+	return pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+}
+
+// pcreBothForms returns pattern as pcre_match uses it and with PCRE2 alone.
+func pcreBothForms(pattern string, caseMatters bool) (re, ref *pcrePattern, err error) {
+	if re, err = cachedPCREPattern(pattern, caseMatters); err != nil {
+		return nil, nil, err
+	}
+	alone := *re
+	alone.re2, alone.prefilter = nil, nil
+	return re, &alone, nil
+}
+
+// pcreSameResult fails if got, with the Go regexp forms, differs from want,
+// with PCRE2 alone.
+func pcreSameResult(t *testing.T, pattern, subject string, caseMatters, findAll bool, got, want types.Result) types.Result {
+	t.Helper()
 	if want.Error == types.E_INVARG && got.Error == types.E_NONE && pcreIsASCII(subject) {
 		// PCRE2 can reach its match limit on an ASCII subject.
 		// The linear Go regexp path has no such backtracking limit.
@@ -321,6 +336,41 @@ func FuzzPcreRE2MatchesRegexp2(f *testing.F) {
 		if pattern == "" || subject == "" || len(pattern) > 64 || len(subject) > 64 {
 			return
 		}
-		pcreMatchBothEngines(t, newPcreIterationLimitExecution(t, types.NewInt(100)), pattern, subject, caseMatters, findAll)
+		pcreFuzzBothForms(t, pattern, subject, caseMatters, findAll)
 	})
+}
+
+// pcreFuzzBothForms compares the two forms on a fuzzed input. A pattern that
+// backtracks to PCRE2's limit at every start can need a minute, and Go's fuzzer
+// kills an input after ten seconds. Both searches share one real deadline, and
+// an input that outlives it is not compared: the two results would differ only
+// in when each search was stopped.
+func pcreFuzzBothForms(t *testing.T, pattern, subject string, caseMatters, findAll bool) {
+	t.Helper()
+	re, ref, err := pcreBothForms(pattern, caseMatters)
+	if err != nil {
+		return
+	}
+	ctx, sub := newPcreIterationLimitExecution(t, types.NewInt(100)), types.NewStr(subject)
+	deadline := time.Now().Add(time.Second)
+	got := pcreMatch(ctx, re, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	want := pcreMatch(ctx, ref, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+}
+
+func TestPcreFuzzStopsASlowPattern(t *testing.T) {
+	// Issue #2578: the fuzzer killed this input after ten seconds.
+	const pattern = "(s|(|)(|)+\\D+\\D\\b)+\xffB"
+	subject := "\xed++++++\xff\xff\xff\x80\xbc" + strings.Repeat("\x8e", 32) + "\xf3U\x8fy\x8e\xe8\xce\x1a\xdcB\x84r\t\xed]ba \\b"
+	begun := time.Now()
+	pcreFuzzBothForms(t, pattern, subject, false, false)
+	if took := time.Since(begun); took >= 10*time.Second {
+		t.Fatalf("the input ran for %v; the fuzzer kills it after 10s", took)
+	}
 }
