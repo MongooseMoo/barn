@@ -36,17 +36,33 @@ func (c *tcpFuzzConn) Read(p []byte) (int, error) {
 	return c.fakeConn.Read(p)
 }
 
-type tcpFuzzInput struct {
-	line string
-	oob  bool
+// Network reads determine where the telnet callbacks fall. Across different
+// read boundaries, all text lines and all ordered command bytes must survive.
+func splitInputs(inputs []readInput) ([]string, string) {
+	var lines []string
+	var commands strings.Builder
+	for _, input := range inputs {
+		if input.outOfBand {
+			commands.WriteString(input.line)
+		} else {
+			lines = append(lines, input.line)
+		}
+	}
+	return lines, commands.String()
 }
 
-func readTCPFuzzInputs(t *testing.T, transport *TCPTransport, size int) ([]tcpFuzzInput, error) {
+func sameInputStreams(a, b []readInput) bool {
+	linesA, commandsA := splitInputs(a)
+	linesB, commandsB := splitInputs(b)
+	return slices.Equal(linesA, linesB) && commandsA == commandsB
+}
+
+func readTCPFuzzInputs(t *testing.T, transport *TCPTransport, size int) ([]readInput, error) {
 	t.Helper()
 	defer transport.Close()
-	var inputs []tcpFuzzInput
-	// Each successful call must consume a byte or flush the final partial
-	// line at EOF. One more call must report EOF or the production cap error.
+	var inputs []readInput
+	// Each result accounts for at least one input byte, including a deferred
+	// telnet batch or a final partial line at EOF.
 	for calls := 0; calls <= size+1; calls++ {
 		line, oob, err := transport.ReadInput()
 		if err != nil {
@@ -61,7 +77,10 @@ func readTCPFuzzInputs(t *testing.T, transport *TCPTransport, size int) ([]tcpFu
 		if transport.lineBuf.Len() > maxLineBytes || len(transport.tCommand) > maxLineBytes {
 			t.Fatal("ReadInput exceeded the pending input cap")
 		}
-		inputs = append(inputs, tcpFuzzInput{line, oob})
+		if oob && (line == "" || transport.reader.Buffered() != 0) {
+			t.Fatal("empty or premature telnet batch")
+		}
+		inputs = append(inputs, readInput{line, oob})
 	}
 	t.Fatal("ReadInput did not reach a terminal error within the input byte budget")
 	return nil, nil
@@ -101,7 +120,7 @@ func FuzzTCPReadInput(f *testing.F) {
 			chunks:   chunks,
 		}
 		got, gotErr := readTCPFuzzInputs(t, NewTCPTransport(conn), len(data))
-		if !errors.Is(gotErr, wantErr) || !slices.Equal(got, want) {
+		if !errors.Is(gotErr, wantErr) || !sameInputStreams(got, want) {
 			t.Fatalf("chunked input = %v, %v; contiguous = %v, %v", got, gotErr, want, wantErr)
 		}
 	})

@@ -240,56 +240,58 @@ func TestReadLineStripsIACWILL(t *testing.T) {
 	}
 }
 
-func TestReadInputReturnsIACCommandOutOfBand(t *testing.T) {
-	data := []byte{0xFF, 0xFB, 0x01, 'h', 'i', '\n'}
-	transport := newTestTransport(data)
-
-	line, isOOB, err := transport.ReadInput()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !isOOB {
-		t.Fatalf("expected out-of-band telnet command")
-	}
-	// Telnet commands are delivered binary-encoded (Toast raw_bytes_to_binary),
-	// never as raw protocol bytes (conformance gap_followups_toast_oracle pins).
-	if line != "~FF~FB~01" {
-		t.Errorf("expected binary-encoded IAC command, got %q", line)
-	}
-
-	line, isOOB, err = transport.ReadInput()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if isOOB {
-		t.Fatalf("expected normal line after telnet command")
-	}
-	if line != "hi" {
-		t.Errorf("expected %q, got %q", "hi", line)
+func TestTelnetReadOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		chunks     []byte
+		want       []readInput
+	}{
+		{"negotiation and subnegotiation", "x\xff\xfb\x1fy\r\n\xff\xfa\x1f\x00P\x00\x18\xff\xf0z\r\nend\r\n", nil,
+			[]readInput{{"xy", false}, {"z", false}, {"end", false}, {"~FF~FB~1F~FF~FA~1F~00P~00~18~FF~F0", true}}},
+		{"leading command", "\xff\xfb\x01hi\n", nil,
+			[]readInput{{"hi", false}, {"~FF~FB~01", true}}},
+		{"mid-line command", "he\xff\xfb\x01llo\n", nil,
+			[]readInput{{"hello", false}, {"~FF~FB~01", true}}},
+		{"no terminator", "\xff\xf1\xff\xfd\x03", nil,
+			[]readInput{{"~FF~F1~FF~FD~03", true}}},
+		// The first read ends with a partial WILL. It belongs to the
+		// second read, where its option byte arrives.
+		{"split command", "a\xff\xf1\xff\xfb\x01b\n", []byte{4, 2},
+			[]readInput{{"~FF~F1", true}, {"ab", false}, {"~FF~FB~01", true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := NewTCPTransport(&tcpFuzzConn{
+				fakeConn: &fakeConn{bytes.NewReader([]byte(tc.data))},
+				chunks:   tc.chunks,
+			})
+			for _, want := range tc.want {
+				line, oob, err := transport.ReadInput()
+				if err != nil || line != want.line || oob != want.outOfBand {
+					t.Fatalf("got %q, OOB=%v, err=%v, want %+v", line, oob, err, want)
+				}
+			}
+			if line, _, err := transport.ReadInput(); err != io.EOF {
+				t.Fatalf("got %q, %v, want EOF", line, err)
+			}
+		})
 	}
 }
 
-func TestReadInputPreservesLineAcrossMidLineIAC(t *testing.T) {
-	data := []byte{'h', 'e', 0xFF, 0xFB, 0x01, 'l', 'l', 'o', '\n'}
-	transport := newTestTransport(data)
-
-	_, isOOB, err := transport.ReadInput()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestBufferedTelnetSurvivesMove(t *testing.T) {
+	transport := newTestTransport([]byte("\xff\xf1one\n\xff\xfb\x01two\n"))
+	if err := transport.WaitInput(); err != nil {
+		t.Fatal(err)
 	}
-	if !isOOB {
-		t.Fatalf("expected out-of-band telnet command")
-	}
-
-	line, isOOB, err := transport.ReadInput()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if isOOB {
-		t.Fatalf("expected normal line after telnet command")
-	}
-	if line != "hello" {
-		t.Errorf("expected %q, got %q", "hello", line)
+	for _, want := range []readInput{{"one", false}, {"two", false}, {"~FF~F1~FF~FB~01", true}} {
+		moved, err := restoreTCPTransport(&fakeConn{bytes.NewReader(nil)}, transport.inputState())
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport = moved
+		line, oob, complete, err := transport.ReadBufferedInput()
+		if err != nil || !complete || line != want.line || oob != want.outOfBand {
+			t.Fatalf("got %q, OOB=%v, complete=%v, err=%v, want %+v", line, oob, complete, err, want)
+		}
 	}
 }
 
