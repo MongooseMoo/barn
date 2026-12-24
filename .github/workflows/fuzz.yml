@@ -132,8 +132,22 @@ jobs:
           key: fuzz-public-v1-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-public-v1-${{ matrix.target }}-
       - name: Replay retained corpus into native cache
+        id: replay
         run: |
           python3 scripts/fuzz_retention.py restore --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)"
+
+      # If this runner disappears during fuzzing, the comparison can still
+      # run on this cycle's validated starting inputs. This has no census.
+      - name: Preserve suspended stacks before fuzzing
+        if: matrix.target == 'FuzzSuspendedStackCheckpoint' && steps.replay.outputs.replay != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-replay-FuzzSuspendedStackCheckpoint
+          path: ${{ steps.replay.outputs.replay }}
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 1
 
       - name: Fuzz ${{ matrix.target }}
         id: campaign
@@ -588,8 +602,16 @@ jobs:
       - name: Download this cycle's suspended-stack corpus
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: fuzz-corpus-FuzzSuspendedStackCheckpoint
+          pattern: fuzz-corpus-FuzzSuspendedStackCheckpoint
+          merge-multiple: true
           path: .fuzz/retained
+
+      - name: Recover this cycle's starting inputs if the native runner was lost
+        if: hashFiles('.fuzz/retained/vm/FuzzSuspendedStackCheckpoint/manifest.json') == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fuzz-replay-FuzzSuspendedStackCheckpoint
+          path: .fuzz/retained/vm/FuzzSuspendedStackCheckpoint/inputs
 
       - name: Download the full generation if the suspended-stack corpus rotated
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

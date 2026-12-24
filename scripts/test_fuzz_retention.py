@@ -76,6 +76,15 @@ class RetentionTests(unittest.TestCase):
         (lane / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         return lane
 
+    def test_replay_snapshot_names_only_validated_native_inputs(self):
+        self.retain_restore_lane_from_run_43127769101()
+        output = self.root / "outputs"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output)):
+            self.run_transfer("restore", target=RESTORE_TARGET)
+        key, name = output.read_text().strip().split("=", 1)
+        self.assertEqual(key, "replay")
+        self.assertEqual([p.name for p in Path(name).iterdir()], [CURRENT_RECORD])
+
     def test_restore_replays_only_records_with_the_targets_value_count(self):
         # Go's coordinator skips cache entries failing CheckCorpus ("wrong number
         # of values in corpus entry: 4, want 5"), so they would never be fuzzed.
