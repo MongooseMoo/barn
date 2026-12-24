@@ -645,30 +645,27 @@ func builtinTaskPerms(ctx *Execution, args []types.Value) types.Result {
 
 func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 0 {
-		// queue_info() with no argument is allowed for non-wizards (Toast).
-		// The connected player is payload here, not an authority identity.
-		var connected []types.ObjID
+		// A connection owns a queue even before login. Offline programmers
+		// also own queues while they have background work.
+		var players []types.ObjID
+		seen := make(map[types.ObjID]bool)
+		add := func(p types.ObjID) {
+			if !seen[p] {
+				seen[p] = true
+				players = append(players, p)
+			}
+		}
 		if cm := hostOf(ctx).ConnManager; cm != nil {
-			connected = cm.ConnectedPlayers(false)
-		}
-		if len(connected) == 0 {
-			if ctx.Player > 0 {
-				return types.Ok(types.NewObjectList([]types.ObjID{ctx.Player}))
+			for _, p := range cm.ConnectedPlayers(true) {
+				add(p)
 			}
-			return types.Ok(types.NewEmptyList())
 		}
-		players := make([]types.ObjID, 0, len(connected)+1)
-		seen := make(map[types.ObjID]struct{}, len(connected)+1)
-		if ctx.Player > 0 {
-			seen[ctx.Player] = struct{}{}
-			players = append(players, ctx.Player)
-		}
-		for _, p := range connected {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			players = append(players, p)
+		if mgr := taskManagerOf(ctx); mgr != nil {
+			defer ctx.StoreTxn.ObserveTaskQueue()()
+			connected := len(players)
+			visitBackgroundOwners(ctx, mgr, nil, add)
+			// The scheduler indexes waiting forks by programmer in a map.
+			slices.Sort(players[connected:])
 		}
 		return types.Ok(types.NewObjectList(players))
 	}
@@ -683,7 +680,8 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	defer ctx.StoreTxn.ObserveTaskQueue()()
-	background := countBackgroundTasksFor(ctx, mgr, target)
+	var background int64
+	visitBackgroundOwners(ctx, mgr, &target, func(types.ObjID) { background++ })
 	if !ctx.IsWizard() {
 		return types.Ok(types.NewInt(background))
 	}
@@ -752,13 +750,13 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 	return (ctx.Task != nil && t == ctx.Task) || (ctx.Context != nil && ctx.TaskID != 0 && t.ID == ctx.TaskID)
 }
 
-func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjID) int64 {
-	count := int64(0)
-	for _, t := range tasks.GetQueuedTasks(&player) {
+func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID, visit func(types.ObjID)) {
+	for _, t := range tasks.GetQueuedTasks(player) {
 		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
 			continue
 		}
-		if _, matches := t.QueuedTaskSnapshot(&player, false, true); !matches {
+		entry, matches := t.QueuedTaskSnapshot(player, false, true)
+		if !matches {
 			continue
 		}
 		if ctx.StoreTxn != nil {
@@ -766,9 +764,8 @@ func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjI
 				continue
 			}
 		}
-		count++
+		visit(entry.Programmer)
 	}
-	return count
 }
 
 // builtinFinishedTasks mirrors Toast bf_finished_tasks (tasks.cc) under
