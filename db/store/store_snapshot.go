@@ -4,8 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"slices"
-	"sort"
 	"strconv"
+	"strings"
 	"weak"
 
 	"github.com/MongooseMoo/barn/internal/parallel"
@@ -370,10 +370,36 @@ func snapshotObjectValue(obj *Object) *SnapshotObject {
 	return so
 }
 
+const slotPrefix = "_inherited_"
+
 // shadowedSlotPlaceholder is the name db/format's reader gives positional slot
 // i when its ancestry name repeats an earlier slot's (inheritedSlotPlaceholder).
 func shadowedSlotPlaceholder(i int) string {
-	return "_inherited_" + strconv.Itoa(i)
+	return slotPrefix + strconv.Itoa(i)
+}
+
+// Surplus slots have no names in the file. Write them by position before
+// any other map-only properties, which retain their lexical order.
+func compareExtraSlots(a, b string) int {
+	position := func(name string) int {
+		if suffix, ok := strings.CutPrefix(name, slotPrefix); ok {
+			if n, err := strconv.Atoi(suffix); err == nil && n >= 0 && strconv.Itoa(n) == suffix {
+				return n
+			}
+		}
+		return -1
+	}
+	i, j := position(a), position(b)
+	switch {
+	case i == j:
+		return strings.Compare(a, b)
+	case i == -1:
+		return 1
+	case j == -1:
+		return -1
+	default:
+		return i - j
+	}
 }
 
 // snapshotPropertyNames returns the writer's ordered name list in the
@@ -497,7 +523,7 @@ func collectSnapshotPropertyNames(obj *Object, scratch *propertyNameScratch, par
 			scratch.seen[key] = scratch.generation
 		}
 	}
-	sort.Strings(extra)
+	slices.SortFunc(extra, compareExtraSlots)
 	names = append(names, extra...)
 	clear(extra)
 	scratch.extra = extra[:0]
