@@ -275,6 +275,15 @@ func TestConnectionLifecycleAcrossHandover(t *testing.T) {
 }
 
 func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
+	wantLines, wantReply := bufferedExchange(t, false)
+	gotLines, gotReply := bufferedExchange(t, true)
+	if !reflect.DeepEqual(gotLines, wantLines) || gotReply != wantReply {
+		t.Errorf("uninterrupted lines=%q reply=%q, transferred lines=%q reply=%q", wantLines, wantReply, gotLines, gotReply)
+	}
+}
+
+func bufferedExchange(t *testing.T, transfer bool) ([]string, string) {
+	t.Helper()
 	socket, client := socketPair(t)
 	cm, p := readingServer(t)
 	now := time.Now().Round(0)
@@ -306,17 +315,23 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 			t.Fatal("the reader never waited for room")
 		}
 	}
-	moved, next := moveDuring(t, conn, cm.isCurrent(conn), func() {
+	during := func() {
 		if _, err := fmt.Fprintln(client, "during transfer"); err != nil {
 			t.Fatal(err)
 		}
 		want = append(want, "during transfer")
-	})
+	}
+	moved, next := conn, p
+	if transfer {
+		moved, next = moveDuring(t, conn, cm.isCurrent(conn), during)
+	} else {
+		during()
+	}
 	if moved.ID != 9 || next.connManager.playerConns[5] != moved {
 		t.Error("the connection is not registered as it was")
 	}
 	var got []string
-	for len(p.inputQueue) > 0 {
+	for transfer && len(p.inputQueue) > 0 {
 		got = append(got, (<-p.inputQueue).Line)
 	}
 	for len(got) < len(want) {
@@ -367,6 +382,9 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := make([]byte, len("held\xffout"))
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "held\xffout" {
 		t.Errorf("client got %q, %v", reply, err)
 	}
@@ -381,4 +399,5 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("nothing was read after the pause")
 	}
+	return got, string(reply)
 }
