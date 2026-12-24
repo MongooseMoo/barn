@@ -219,9 +219,11 @@ func TestPcreRE2SlowByteSearch(t *testing.T) {
 	const pattern = "([\x01-\xf5z]+)*([0-9])"
 	const subject = "\xffhethe\xd4m$\x1e~\xb6r\x10thf\x87t\xb4\xb4\xb4"
 	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
-	result := pcreMatchBothEngines(t, ctx, pattern, subject, true, true)
-	if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
-		t.Fatalf("slow byte search = %+v, want an empty list", result)
+	for _, caseMatters := range []bool{true, false} {
+		result := pcreMatchBothEngines(t, ctx, pattern, subject, caseMatters, true)
+		if !result.IsNormal() || result.Val.Type() != types.TYPE_LIST || result.Val.Len() != 0 {
+			t.Fatalf("caseMatters=%v: slow byte search = %+v, want an empty list", caseMatters, result)
+		}
 	}
 }
 
