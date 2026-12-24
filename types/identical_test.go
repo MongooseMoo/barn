@@ -62,6 +62,30 @@ func TestIdenticalSkipsSharedList(t *testing.T) {
 	}
 }
 
+func TestIdenticalAfterPropertyEdit(t *testing.T) {
+	list := NewList(make([]Value, 4000))
+	first := list.Set(4000, NewInt(1))
+	second := first.Set(1, NewInt(2))
+	if list.Identical(first) || first.Identical(second) || second.Identical(first) {
+		t.Fatal("missed a changed element")
+	}
+	if first.indexedList().materialized.Load() != nil || second.indexedList().materialized.Load() != nil {
+		t.Fatal("property comparison materialized the list")
+	}
+	m := NewEmptyMap()
+	for i := range int64(100) {
+		m = m.MapSet(NewInt(i), NewInt(i))
+	}
+	last := NewInt(99)
+	if m.Identical(m.MapSet(last, NewInt(-1))) || !m.Identical(m.MapSet(last, last)) {
+		t.Fatal("missed an indexed map edit or rejected an unchanged entry")
+	}
+	if !m.Identical(m.MapDelete(last).MapSet(last, last)) ||
+		m.Identical(m.MapDelete(NewInt(0)).MapSet(NewInt(0), NewInt(0))) {
+		t.Fatal("insertion order must ignore sequence gaps but preserve relative order")
+	}
+}
+
 func BenchmarkIdenticalSharedList(b *testing.B) {
 	pairs := make([]Value, 3000)
 	for i := range pairs {
