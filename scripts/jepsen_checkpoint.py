@@ -920,10 +920,10 @@ TASK_VERBS = {
     "edit_body": ("p", [f"v = suspend({HOLD_SECONDS});", "this:record(args[1], {\"edit\", \"old\", v});"]),
     "cancel_body": ("p", [f"v = suspend({HOLD_SECONDS});", "this:record(args[1], {\"cancel\", \"ran\", v});"]),
     # The task whose saved program the harness invalidates once (invalidate_task_fingerprint).
-    # It suspends in the :initialize its create() calls, a continuation stock
-    # Toast does not resume (vm ErrToastLosesObjectContinuation), so Barn writes
-    # it in its own form, the only form with a program fingerprint.
-    "invalid_body": ("p", ["c = create(this);", "this:record(args[1], {\"invalid\", c.woke});"]),
+    # It suspends in the :initialize its create() calls on an anonymous object,
+    # a continuation Toast has no form for (vm ErrToastLosesObjectContinuation),
+    # so Barn writes it in its own form, the only form with a program fingerprint.
+    "invalid_body": ("p", ["c = create(this, 1);", "this:record(args[1], {\"invalid\", c.woke});"]),
     "initialize": ("p", [f"this.woke = suspend({HOLD_SECONDS});"]),
     "recycle_body": ("p", ["h = args[2];", f"v = suspend({HOLD_SECONDS});",
                            "this:record(args[1], {\"recycle\", valid(h), typeof(h), h == args[2], v});"]),

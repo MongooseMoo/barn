@@ -21,7 +21,7 @@ import (
 // barnFrameTaskShapes are forked tasks, each suspended with no timeout. Those
 // with a reason are kept in Barn's own frame form, the reason being part of
 // the refusal Barn gives; the others Barn writes in Toast's form. #0.p's
-// initialize, #0.rc's and #0.rc2's recycle, #0.room's exitfunc, #0.parent's
+// initialize, #0.rc's, #0.rc2's and #0.rcp's recycle, #0.room's exitfunc, #0.parent's
 // pp and the WAIF class's _set_index suspend.
 var barnFrameTaskShapes = []struct {
 	name, body, reason string
@@ -33,12 +33,15 @@ var barnFrameTaskShapes = []struct {
 	{"move exitfunc", "move(#0.thing, #0.room2);", ""},
 	{"pass", "#0.thing:pp();", ""},
 	{"path-dependent clear", "n = 1; m = n; while ((n = suspend()) == 0) endwhile", ""},
-	{"create", "create(#0.p);", "create: stock Toast does not resume"},
-	{"call_function create", `call_function("create", #0.p);`, ":initialize): call_function: stock Toast does not resume"},
-	{"recreate", "recreate(#0.gone, #0.p);", "recreate: stock Toast does not resume"},
-	{"call_function recreate", `call_function("recreate", #0.gone2, #0.p);`, ":initialize): call_function: stock Toast does not resume"},
-	{"recycle", "recycle(#0.rc);", "recycle: stock Toast does not resume"},
-	{"call_function recycle", `call_function("recycle", #0.rc2);`, ":recycle): call_function: stock Toast does not resume"},
+	{"create", "create(#0.p);", ""},
+	{"call_function create", `call_function("create", #0.p);`, ""},
+	{"recreate", "recreate(#0.gone, #0.p);", ""},
+	{"call_function recreate", `call_function("recreate", #0.gone2, #0.p);`, ""},
+	{"recycle", "recycle(#0.rc);", ""},
+	{"call_function recycle", `call_function("recycle", #0.rc2);`, ""},
+	{"create anonymous", "create(#0.p, 1);", ":initialize): create: no Toast form"},
+	{"call_function create anonymous", `call_function("create", #0.p, 1);`, ":initialize): call_function: no Toast form"},
+	{"recycle anonymous", "recycle(create(#0.rcp, 1));", ":recycle): recycle: no Toast form"},
 	{"WAIF index set", "w = #0.wv; w[1] = 2;", "is not paused at a call"},
 }
 
@@ -55,7 +58,7 @@ var barnFrameTaskWorld = []string{
 	`gone2 = create(#-1);`,
 	`recycle(gone2);`,
 	`add_property(#0, "gone2", gone2, {#3, "rw"});`,
-	`for name in ({"rc", "rc2"})`,
+	`for name in ({"rc", "rc2", "rcp"})`,
 	`  o = create(#-1);`,
 	`  add_verb(o, {#3, "xd", "recycle"}, {"this", "none", "this"});`,
 	`  set_verb_code(o, "recycle", {"suspend();"});`,

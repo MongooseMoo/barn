@@ -4,12 +4,12 @@
 Q, 2026-12-24, chose "Publish and merge both": fix ToastStunt's crash on
 loading a task suspended in recycle(), then pin Barn's tests to the fixed Toast.
 
-Plan:
+Plan: "Publish and merge both (Recommended)" (the option Q chose, 2026-12-24)
 - [x] MongooseMoo/toaststunt#28 merged into `mongoose`
 - [x] lisdude/toaststunt#122 opened (mentions issue 114)
 - [x] Both stock manifests, the manifest test and the two specs name the fixed commit
-- [ ] CI green and merged
-- [ ] A fuzz cycle's ToastCrossEngineCheckpoint runs without "stack smashing detected"
+- [x] CI green and merged | Evidence: #2580 merged through the queue 2026-12-24 11:03
+- [x] A fuzz cycle's ToastCrossEngineCheckpoint runs without "stack smashing detected" | Evidence: run 51649683451, no such line
 
 ## State
 The pin is upstream 03af4fa plus two commits touching only `src/objects.cc`,
@@ -27,7 +27,8 @@ checksum stays.
 ## Surprises
 - Toast now restores the object value create() and recycle() continue with.
   `ErrToastLosesObjectContinuation` (vm/persistence.go, issue 981) says to
-  remove its refusal once the oracle does that. Not done here.
+  remove its refusal once the oracle does that. Done on branch
+  fix/toast-object-continuations (agent-notes/fix-toast-object-continuations.md).
 
 ## Next step
 Watch CI, merge, then check the next fuzz cycle.

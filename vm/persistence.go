@@ -217,6 +217,7 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 			vector = snapshot.NativeRootVector
 		}
 		var move *task.MoveContinuationSnapshot
+		var object *objectContinuation
 		evalFrame := previousCall == compiler.NativeResumeEval
 		switch previousCall {
 		case compiler.NativeResumeEval:
@@ -231,9 +232,12 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 				saved = withoutEvalReturnContinuation(saved)
 				evalFrame = marked && saved.Native.Builtin == nil
 			}
-		}
-		if builtin, found := toastObjectContinuation(saved); found {
-			return nil, &ToastObjectContinuationError{Frame: index, Verb: saved.Verb, VerbLoc: saved.VerbLoc, Builtin: builtin}
+			if saved.ThisValue.IsAnonymous() {
+				if builtin, _ := parseObjectContinuation(saved); builtin != nil {
+					return nil, &ToastObjectContinuationError{Frame: index, Verb: saved.Verb, VerbLoc: saved.VerbLoc, Builtin: builtin.Name}
+				}
+			}
+			saved, object = withoutObjectContinuation(saved)
 		}
 		frame, call, err := session.Registry().Compiler().ConvertNativeFrame(saved, vector, index == len(snapshot.Frames)-1)
 		if err != nil {
@@ -256,6 +260,21 @@ func convertNativeSnapshot(snapshot *task.VMSnapshot, store *dbstore.Store, sess
 			frame.MoveContinuation = move
 			// move, or call_function when Toast reached move through it.
 			frame.BuiltinCaller, frame.BuiltinPC = snapshot.Frames[index].Native.Builtin.Name, move.Stage+1
+		}
+		if object != nil {
+			// The frame as pushInitialize or startRecycleLifecycle leaves it.
+			frame.IsVerbCall = true
+			frame.DiscardReturn = true
+			frame.BuiltinCaller, frame.BuiltinPC = snapshot.Frames[index].Native.Builtin.Name, 2
+			if object.recycle {
+				frame.RecycleContinuation = importedRecycle(store, object.object, saved)
+			} else {
+				// create() and recreate() keep their result on the caller's
+				// stack, below the frame of the verb they called.
+				caller := &converted.Frames[index-1]
+				caller.Stack = append(caller.Stack, object.object)
+				stackBase++
+			}
 		}
 		if index != 0 {
 			parent := snapshot.Frames[index-1]
@@ -307,16 +326,16 @@ func withoutEvalReturnContinuation(saved task.VMFrameSnapshot) task.VMFrameSnaps
 	return saved
 }
 
-// Toast's state line for call_function("eval", ...) (execute.cc
-// bf_call_function_write).
-const nativeCallFunctionEvalState = "bf_call_function data: fname = eval"
+// Toast's state line for call_function(name, ...), followed by the name
+// (execute.cc bf_call_function_write).
+const nativeCallFunctionState = "bf_call_function data: fname = "
+
+const nativeCallFunctionEvalState = nativeCallFunctionState + "eval"
 
 // Toast's state line for a move() continuation (objects.cc bf_move_write).
 const nativeMoveState = "bf_move data: what = %d, where = %d, position = %d"
 
-// Toast's state line for call_function("move", ...) (execute.cc
-// bf_call_function_write).
-const nativeCallFunctionMoveState = "bf_call_function data: fname = move"
+const nativeCallFunctionMoveState = nativeCallFunctionState + "move"
 
 // Toast's bf_move calls where:accept, oldloc:exitfunc and where:enterfunc as
 // verb activations and records builtin move on each one, with the pc do_move
@@ -368,42 +387,30 @@ const (
 	nativeRecycleState = "bf_recycle data: oid = %d, cont = 0"
 )
 
-// ToastObjectContinuationError refuses a Toast-written task with a verb that
-// create(), recreate() or recycle() called and continues after. Toast saves
-// only the object number of that continuation (see
-// ErrToastLosesObjectContinuation) and Barn does not convert it, so the
-// loader drops the task and keeps booting (#981).
-type ToastObjectContinuationError struct {
-	Frame   int
-	Verb    string
-	VerbLoc types.ObjID
-	// Builtin is the builtin Toast recorded, "call_function(<name>)" when
-	// Toast reached it through call_function.
-	Builtin string
+// objectContinuation is what create(), recreate() or recycle() continues with
+// when the verb it called returns.
+type objectContinuation struct {
+	object  types.Value
+	recycle bool
 }
 
-func (e *ToastObjectContinuationError) Error() string {
-	return fmt.Sprintf("frame %d (#%d:%s): Toast %s continuation is not restored (#981)", e.Frame, e.VerbLoc, e.Verb, e.Builtin)
-}
-
-// toastObjectContinuation reports the builtin of a frame Toast saved with
-// create's, recreate's or recycle's continuation: builtin pc 2, the pc each
-// continues at when the verb it called returns (objects.cc bf_create,
-// bf_recreate, bf_recycle), and Toast's exact state line. Under
+// parseObjectContinuation returns the builtin mark of a frame Toast saved with
+// create's, recreate's or recycle's continuation, and the continuation: builtin
+// pc 2, the pc each continues at when the verb it called returns (objects.cc
+// bf_create, bf_recreate, bf_recycle), and Toast's exact state line. Under
 // call_function Toast writes its own line naming the builtin and then the
 // builtin's (execute.cc bf_call_function_write). Any other state is left for
 // ConvertNativeFrame to refuse.
-func toastObjectContinuation(saved task.VMFrameSnapshot) (string, bool) {
+func parseObjectContinuation(saved task.VMFrameSnapshot) (*task.NativeBuiltinSnapshot, *objectContinuation) {
 	if saved.BuiltinPC != 2 || saved.Native == nil || saved.Native.Builtin == nil {
-		return "", false
+		return nil, nil
 	}
-	builtin, name := saved.Native.Builtin, saved.Native.Builtin.Name
-	if builtin.Name == "call_function" && builtin.Inner != nil && builtin.State == "bf_call_function data: fname = "+builtin.Inner.Name {
+	builtin := saved.Native.Builtin
+	if builtin.Name == "call_function" && builtin.Inner != nil && builtin.State == nativeCallFunctionState+builtin.Inner.Name {
 		builtin = builtin.Inner
-		name = "call_function(" + builtin.Name + ")"
 	}
 	if builtin.Inner != nil {
-		return "", false
+		return nil, nil
 	}
 	format := nativeCreateState
 	switch builtin.Name {
@@ -411,31 +418,117 @@ func toastObjectContinuation(saved task.VMFrameSnapshot) (string, bool) {
 	case "recycle":
 		format = nativeRecycleState
 	default:
-		return "", false
+		return nil, nil
 	}
 	var oid int64
 	if _, err := fmt.Sscanf(builtin.State, format, &oid); err != nil || builtin.State != fmt.Sprintf(format, oid) {
-		return "", false
+		return nil, nil
 	}
-	return name, true
+	return builtin, &objectContinuation{object: types.NewObj(types.ObjID(oid)), recycle: builtin.Name == "recycle"}
+}
+
+// withoutObjectContinuation takes create's, recreate's or recycle's
+// continuation off a frame, as withoutMoveContinuation does move's. Toast
+// saves only the object's number, which is all the three need: create and
+// recreate return the object, and recycle goes on from the object's contents
+// and location as they are when it continues.
+func withoutObjectContinuation(saved task.VMFrameSnapshot) (task.VMFrameSnapshot, *objectContinuation) {
+	builtin, object := parseObjectContinuation(saved)
+	if builtin == nil {
+		return saved, nil
+	}
+	native := *saved.Native
+	native.Builtin = nil
+	saved.Native = &native
+	saved.BuiltinPC = 0
+	return saved, object
+}
+
+// importedRecycle is the continuation Barn holds on a verb recycle(object)
+// called: the object's own recycle, or a location's exitfunc. Barn also keeps
+// the object's relationships; those Toast does not save are read from the
+// store. An object that is no longer valid has none, and recycle() raises
+// E_INVARG when it continues, as Toast's does.
+func importedRecycle(store *dbstore.Store, object types.Value, hook task.VMFrameSnapshot) *task.RecycleContinuationSnapshot {
+	state := &task.RecycleContinuationSnapshot{
+		ExitCallback: hook.This != object.ID() || !strings.EqualFold(hook.Verb, "recycle"),
+		Object:       object,
+		OldLocation:  types.ObjNothing,
+	}
+	tx := store.DirectTxn()
+	if !tx.Valid(object.ID()) {
+		return state
+	}
+	state.OldParents, _ = tx.Parents(object.ID())
+	state.OldChildren, _ = tx.Children(object.ID())
+	state.OldContents, _ = tx.Contents(object.ID())
+	state.OldLocation, _ = tx.Location(object.ID())
+	return state
+}
+
+// ToastObjectContinuationError refuses a Toast-written task with a verb that
+// create(), recreate() or recycle() called on an anonymous object. Toast saves
+// that object as its address in the process that wrote the checkpoint
+// (objects.cc bf_create_write, bf_recycle_write print the Var's v.obj), so the
+// loader drops the task and keeps booting (#981).
+type ToastObjectContinuationError struct {
+	Frame   int
+	Verb    string
+	VerbLoc types.ObjID
+	Builtin string
+}
+
+func (e *ToastObjectContinuationError) Error() string {
+	return fmt.Sprintf("frame %d (#%d:%s): Toast %s continuation of an anonymous object is not restored (#981)", e.Frame, e.VerbLoc, e.Verb, e.Builtin)
 }
 
 // ErrToastLosesObjectContinuation is ExportNativeSnapshot's refusal of a task
-// with a verb that create(), recreate() or recycle() called and continues
-// after (initialize, the object's recycle, a location's exitfunc). The task
-// stays in Barn's frame form, because stock Toast does not resume its own form
-// of that continuation correctly (ToastStunt 03af4fa2, src/objects.cc):
-// bf_create and bf_recreate keep the object as a Var (427-428, 517-518) and
-// return var_ref(*data) when initialize returns (454, 538), but
-// bf_create_write prints only the Var's first 8 bytes as an Objid (546-548)
-// and bf_create_read allocates and reads one Objid (552-554), so the Var's
-// type is read from past that allocation; bf_recycle is the same (833-834,
-// 850; bf_recycle_write 962-964, bf_recycle_read 970-972). Recorded runs of
-// stock Toast resuming such a checkpoint returned an integer from create()
-// and recreate() and reached panic_moo (957) in recycle(). Remove this
-// refusal, and write Toast's bf_create/bf_recycle data, once the Toast
-// oracle's read functions restore the object value.
-var ErrToastLosesObjectContinuation = errors.New("stock Toast does not resume a create, recreate or recycle continuation from its checkpoint")
+// with a verb that create(), recreate() or recycle() called on an anonymous
+// object: Toast's form holds only an object number (see
+// ToastObjectContinuationError). The task stays in Barn's frame form.
+var ErrToastLosesObjectContinuation = errors.New("no Toast form for a create, recreate or recycle continuation of an anonymous object")
+
+// exportObjectContinuation returns the Toast builtin mark of the verb frame at
+// index when create(), recreate() or recycle() called it, or nil when none did.
+// callerHolds reports that the created object is on top of the caller's stack,
+// where Toast's call site has nothing.
+func exportObjectContinuation(frames []task.VMFrameSnapshot, index int) (mark *task.NativeBuiltinSnapshot, callerHolds bool, err error) {
+	saved := &frames[index]
+	outer := saved.BuiltinCaller
+	if saved.MoveContinuation != nil || saved.IsEvalFrame || index == 0 {
+		return nil, false, nil
+	}
+	name, state := outer, nativeCreateState
+	var object types.Value
+	switch {
+	case saved.RecycleContinuation != nil:
+		name, state, object = "recycle", nativeRecycleState, saved.RecycleContinuation.Object
+	case outer == "create" || outer == "recreate" || outer == "call_function":
+		if outer == "call_function" {
+			// The frame does not say which of the two call_function named. Toast
+			// continues both the same way (objects.cc bf_create, bf_recreate).
+			name = "create"
+		}
+		stack := frames[index-1].Stack
+		if len(stack) == 0 {
+			return nil, false, fmt.Errorf("frame %d (#%d:%s): %s has no object on its caller's stack", index, saved.VerbLoc, saved.Verb, outer)
+		}
+		object, callerHolds = stack[len(stack)-1], true
+	default:
+		return nil, false, nil
+	}
+	if object.IsAnonymous() {
+		return nil, false, fmt.Errorf("frame %d (#%d:%s): %s: %w", index, saved.VerbLoc, saved.Verb, outer, ErrToastLosesObjectContinuation)
+	}
+	if object.Type() != types.TYPE_OBJ || saved.BuiltinPC != 2 {
+		return nil, false, fmt.Errorf("frame %d (#%d:%s): %s continuation has no Toast form", index, saved.VerbLoc, saved.Verb, outer)
+	}
+	mark = &task.NativeBuiltinSnapshot{Name: name, State: fmt.Sprintf(state, object.Obj())}
+	if outer == "call_function" {
+		mark = &task.NativeBuiltinSnapshot{Name: outer, State: nativeCallFunctionState + name, Inner: mark}
+	}
+	return mark, callerHolds, nil
+}
 
 // ExportNativeSnapshot is convertNativeSnapshot's inverse: it returns snapshot
 // with every frame as Toast holds it at the same call, so Toast can load and
@@ -445,14 +538,14 @@ func ExportNativeSnapshot(snapshot *task.VMSnapshot, callStack []types.Activatio
 	if snapshot == nil || len(snapshot.Frames) == 0 {
 		return nil, fmt.Errorf("empty VM snapshot")
 	}
-	// Checked before any frame is exported: create()'s caller frame holds the
-	// object on its stack, which no Toast call site does.
-	for index, saved := range snapshot.Frames {
-		// A callback of call_function("create", ...) and the others is named
-		// call_function (see nameBuiltinCaller); move's has its continuation.
-		name := saved.BuiltinCaller
-		if name == "create" || name == "recreate" || name == "recycle" || (name == "call_function" && saved.MoveContinuation == nil && !saved.IsEvalFrame) {
-			return nil, fmt.Errorf("frame %d (#%d:%s): %s: %w", index, saved.VerbLoc, saved.Verb, saved.BuiltinCaller, ErrToastLosesObjectContinuation)
+	// Checked before any frame is exported: a caller's frame is exported
+	// without the object create() left on its stack.
+	objectMarks := make([]*task.NativeBuiltinSnapshot, len(snapshot.Frames))
+	callerHolds := make([]bool, len(snapshot.Frames)+1)
+	for index := range snapshot.Frames {
+		var err error
+		if objectMarks[index], callerHolds[index], err = exportObjectContinuation(snapshot.Frames, index); err != nil {
+			return nil, err
 		}
 	}
 	exported := &task.VMSnapshot{MaxStackDepth: snapshot.MaxStackDepth, Frames: make([]task.VMFrameSnapshot, len(snapshot.Frames))}
@@ -464,6 +557,12 @@ func ExportNativeSnapshot(snapshot *task.VMSnapshot, callStack []types.Activatio
 				return nil, fmt.Errorf("frame %d (#%d:%s): move continuation has no Toast form", index, saved.VerbLoc, saved.Verb)
 			}
 			saved.MoveContinuation, saved.BuiltinCaller, saved.BuiltinPC = nil, "", 0
+		}
+		if objectMarks[index] != nil {
+			saved.RecycleContinuation, saved.BuiltinCaller, saved.BuiltinPC = nil, "", 0
+		}
+		if callerHolds[index+1] {
+			saved.Stack = saved.Stack[:len(saved.Stack)-1]
 		}
 		evalBuiltin := ""
 		if saved.IsEvalFrame {
@@ -505,6 +604,12 @@ func ExportNativeSnapshot(snapshot *task.VMSnapshot, callStack []types.Activatio
 			}
 			frame.Native = &native
 			frame.BuiltinPC = move.Stage + 1
+		}
+		if mark := objectMarks[index]; mark != nil {
+			native := *frame.Native
+			native.Builtin = mark
+			frame.Native = &native
+			frame.BuiltinPC = 2
 		}
 		exported.Frames[index] = frame
 	}

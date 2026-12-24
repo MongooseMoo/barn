@@ -33,8 +33,7 @@ A program whose toast-first test failed is run once more on Toast alone
 (direction ``toast-self``): the same test, with Toast resuming its own
 checkpoint. When Toast also fails it, at the same step as Barn or an earlier
 one, stock Toast is no oracle for the program and its toast-first failure is
-listed under ``## oracle fails`` instead (stock Toast does not resume its own
-create, recreate or recycle continuations: Barn issue #981). Without a restart
+listed under ``## oracle fails`` instead. Without a restart
 command the harness keeps one Toast server across a session's tests, so each
 generated test cleans up after itself, and a test that failed before any step
 (the one after a test that panicked Toast) is run again in another session.
@@ -47,9 +46,8 @@ which leaves out the tasks Barn kept in its own frame form, and Toast must
 boot on the converted copy and answer (step 8). Its tasks are not compared:
 the omitted ones never finish. A converted copy Toast does not boot on is a
 divergence. Every omitted task is counted by its reason under ``## converted
-copies`` in the report. When the converted copy booted and every task the
-chunk's conversions left out was left out for #981, the program's barn-first
-boot failure is listed under ``## converted`` instead of as a divergence.
+copies`` in the report. The program's barn-first boot failure stays a
+divergence: the conversion says which task Toast could not load, and why.
 
 Programs run in chunks of CHUNK, one harness session per chunk and
 direction, in the order sha256(--seed + name) gives; with --minutes no chunk
@@ -57,7 +55,7 @@ starts after that time, so a cycle covers part of a large corpus and the next
 cycle's seed starts elsewhere.
 
 Exit status: 0 no divergence (every test passed in both directions, or
-failed only as ``## oracle fails`` or ``## converted`` list), 1 divergences
+failed only as ``## oracle fails`` lists), 1 divergences
 (listed in ``<out>/report.md``), 2 inconclusive (no programs, no harness
 results, or a harness admission test failed).
 """
@@ -92,9 +90,6 @@ BOTH_WAYS = ("barn-first", "toast-first")
 CONVERTED = "barn-first-toast-loadable"
 # Runs only the programs whose toast-first test failed.
 TOAST_SELF = "toast-self"
-# vm.ErrToastLosesObjectContinuation: the reason Barn's conversion leaves out a
-# task Toast would resume wrongly (#981).
-KNOWN_981 = "stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
 # `barn offline-checkpoint --toast-loadable` output (internal/dbtool
 # WriteOfflineCheckpoint): one line per task left out, one per file written.
 OMITTED_RE = re.compile(r"^omitted task (-?\d+): (\S+), this (#-?\d+): (.*)$", re.M)
@@ -393,12 +388,6 @@ def toast_self_retry(chunk: list[dict], results: dict | None) -> list[dict]:
     return [program for program in chunk if not any(program["name"] in name for name in settled)]
 
 
-def only_known_981(logged: dict) -> bool:
-    """Whether a chunk's conversions left tasks out, every one for #981."""
-    reasons = logged["reasons"]
-    return bool(reasons) and all(reason.endswith(KNOWN_981) for reason in reasons)
-
-
 def omissions(text: str) -> dict:
     """What the conversions logged in text: how many files they wrote, and
     the tasks they left out, counted by reason (the frame prefix removed)."""
@@ -410,18 +399,15 @@ def omissions(text: str) -> dict:
     return {"conversions": len(written), "omitted": sum(int(n) for n in written), "reasons": reasons}
 
 
-def classify(programs: list[dict], sessions: list[tuple[str, list[dict], dict | None]],
-             known_981: frozenset[str] | set[str] = frozenset()) -> tuple[list[dict], list[str]]:
+def classify(programs: list[dict], sessions: list[tuple[str, list[dict], dict | None]]) -> tuple[list[dict], list[str]]:
     """One row per program and direction, and the session problems that make
     the run inconclusive. Each session is (direction, its programs, its
-    harness results or None). known_981 names the programs whose chunk's
-    conversions left tasks out only for #981 (only_known_981).
+    harness results or None).
 
     A failure is a divergence, except: a toast-first failure is kind
     oracle-fails when the program's toast-self test failed too, on its own
     checkpoint (at the restart or after it) and at Barn's failing step or an
-    earlier one; a barn-first boot failure is kind converted when the program
-    is in known_981 and its converted copy booted. toast-self sessions give
+    earlier one. toast-self sessions give
     no rows of their own: they judge the oracle, and a later session's result
     for a program replaces an earlier one's (toast_self_retry)."""
     rows, problems = [], []
@@ -452,10 +438,6 @@ def classify(programs: list[dict], sessions: list[tuple[str, list[dict], dict | 
             toast_step = failing_step(oracle["message"]) if oracle and oracle["outcome"] == "failed" else None
             if barn_step is not None and toast_step is not None and RESTART_STEP <= toast_step <= barn_step:
                 row["kind"], row["oracle"] = "oracle-fails", oracle["message"]
-        elif row["direction"] == "barn-first" and failing_step(row["message"]) == RESTART_STEP:
-            converted = outcomes.get((CONVERTED, row["name"]))
-            if row["name"] in known_981 and converted and converted["outcome"] == "passed":
-                row["kind"] = "converted"
         if row["kind"] == "divergence":
             row["class"] = failure_class(row["direction"], row["message"])
     last_self = {row["name"]: index for index, row in enumerate(rows) if row["direction"] == TOAST_SELF}
@@ -512,10 +494,7 @@ def render_report(summary: dict, rows: list[dict]) -> str:
     # visible; fuzz_report.py files only the divergence section.
     for kind, title, explained in (
             ("oracle-fails", "oracle fails",
-             "Toast also fails the test on its own checkpoint, at Barn's failing step or earlier (#981)"),
-            ("converted", "converted",
-             "Toast did not boot on Barn's checkpoint; it booted on the converted copy, whose "
-             "conversions left tasks out only for #981")):
+             "Toast also fails the test on its own checkpoint, at Barn's failing step or earlier"),):
         excused = sorted((row for row in rows if row["kind"] == kind), key=lambda row: row["name"])
         if not excused:
             continue
@@ -582,7 +561,6 @@ def main() -> int:
     (REPO / ".tmp").mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="cross-engine-generated.", dir=REPO / ".tmp"))
     sessions: list[tuple[str, list[dict], dict | None]] = []
-    known_981: set[str] = set()
     ran: list[dict] = []
     conversion = {"programs": 0, "conversions": 0, "omitted": 0, "reasons": {}}
     conversion_problems: list[str] = []
@@ -639,8 +617,6 @@ def main() -> int:
                 conversion["omitted"] += logged["omitted"]
                 for reason, count in logged["reasons"].items():
                     conversion["reasons"][reason] = conversion["reasons"].get(reason, 0) + count
-                if only_known_981(logged):
-                    known_981.update(program["name"] for program in stuck)
                 booted = sum(1 for name, result in (converted or {}).items()
                              if TEST_PREFIX in name and result["outcome"] == "passed")
                 if logged["conversions"] < booted:
@@ -650,7 +626,7 @@ def main() -> int:
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    rows, problems = classify(ran, sessions, known_981)
+    rows, problems = classify(ran, sessions)
     problems += conversion_problems
     counts: dict[str, int] = {}
     for row in rows:

@@ -470,7 +470,7 @@ const checkpointValueBudget = 64 << 20
 // Toast's frames. A task ExportNativeSnapshot refuses fails the case: the
 // runtime keeps such a task in Barn's frame form, and Toast cannot load the
 // checkpoint that holds it. The refusal by design is
-// ErrToastLosesObjectContinuation (TestExportRefusesObjectContinuation):
+// ErrToastLosesObjectContinuation (TestExportRefusesAnonymousObjectContinuation):
 // such a task is written in Barn's frame form, as the runtime writes it, and
 // must still resume the same. The restored VM keeps the task's state and tick
 // count: a snapshot carries no ticks, and the fuzz driver's budget spans the

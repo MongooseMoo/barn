@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fuzz_cross_engine import (CHUNK, CONVERTED, DIRECTIONS, TEST_PREFIX, TOAST_SELF, classify, converted_case,
                                engine_error, failed_programs, failing_step, failure_class, junit_results,
-                               load_programs, omissions, only_known_981, render_report, suite, summary_line,
+                               load_programs, omissions, render_report, suite, summary_line,
                                test_case, toast_did_not_boot, toast_self_retry)
 from fuzz_report import divergence_classes, report
 
@@ -264,45 +264,32 @@ class OracleFailsTests(unittest.TestCase):
 
 
 class ConvertedTests(unittest.TestCase):
-    def test_barn_first_boot_failure_is_converted_only_when_its_chunk_left_out_tasks_only_for_981(self):
-        programs = run_programs()
-        sessions = [("barn-first", programs, junit_results(RUN_BARN_FIRST)),
-                    (CONVERTED, programs, junit_results(RUN_CONVERTED))]
-        logged = omissions(RUN_CONVERSION_LOG.read_text(encoding="utf-8"))
-        self.assertEqual(logged["omitted"], 12)
-        self.assertTrue(only_known_981(logged))
-        rows, problems = classify(programs, sessions, set(RUN_981))
-        self.assertEqual(problems, [])
-        self.assertEqual([(row["direction"], row["kind"]) for row in rows],
-                         [("barn-first", "converted")] * 3 + [(CONVERTED, "match")] * 3)
-        # One task left out for another reason keeps the chunk's failures.
-        other = RUN_CONVERSION_LOG.read_text(encoding="utf-8") + (
-            "omitted task 9: #-1:, this #-1: frame 2 (#16:go): move continuation has no Toast form\n")
-        self.assertFalse(only_known_981(omissions(other)))
-        self.assertFalse(only_known_981(omissions("")))
-        rows, _ = classify(programs, sessions)
-        self.assertEqual([row["kind"] for row in rows if row["direction"] == "barn-first"], ["divergence"] * 3)
-        # A converted copy that did not boot keeps the failure too.
-        failed = {name: {"outcome": "failed", "message": "RestartCommandError"} for name in junit_results(RUN_CONVERTED)
-                  if TEST_PREFIX in name}
-        rows, _ = classify(programs, [sessions[0], (CONVERTED, programs, failed)], set(RUN_981))
-        self.assertEqual([row["kind"] for row in rows if row["direction"] == "barn-first"], ["divergence"] * 3)
-
-    def test_excused_failures_have_their_own_sections_and_are_not_filed(self):
+    def test_barn_first_boot_failure_is_a_divergence_even_when_the_converted_copy_boots(self):
         programs = run_programs()
         rows, problems = classify(programs, [("barn-first", programs, junit_results(RUN_BARN_FIRST)),
-                                             (CONVERTED, programs, junit_results(RUN_CONVERTED)),
+                                             (CONVERTED, programs, junit_results(RUN_CONVERTED))])
+        self.assertEqual(problems, [])
+        self.assertEqual([(row["direction"], row["kind"]) for row in rows],
+                         [("barn-first", "divergence")] * 3 + [(CONVERTED, "match")] * 3)
+
+    def test_conversion_log_counts_omitted_tasks_by_reason(self):
+        logged = omissions(RUN_CONVERSION_LOG.read_text(encoding="utf-8"))
+        self.assertEqual(logged["omitted"], 12)
+        self.assertEqual(sum(logged["reasons"].values()), 12)
+
+    def test_excused_failures_have_their_own_section_and_are_not_filed(self):
+        programs = run_programs()
+        rows, problems = classify(programs, [(CONVERTED, programs, junit_results(RUN_CONVERTED)),
                                              ("toast-first", programs, junit_results(FIXED_TOAST_FIRST)),
-                                             (TOAST_SELF, programs, junit_results(FIXED_TOAST_SELF))], set(RUN_981))
+                                             (TOAST_SELF, programs, junit_results(FIXED_TOAST_SELF))])
         counts = {}
         for row in rows:
             counts[row["kind"]] = counts.get(row["kind"], 0) + 1
-        self.assertEqual(counts, {"converted": 3, "match": 3, "oracle-fails": 3})
+        self.assertEqual(counts, {"match": 3, "oracle-fails": 3})
         summary = {"outcome": "success", "programs": 3, "counts": counts, "problems": problems, "lanes": {},
                    "toast": "toaststunt/build/moo", "toast_sha256": "t", "barn": "bin/barn", "barn_sha256": "b"}
         text = render_report(summary, rows)
         self.assertIn("## oracle fails (3)\n", text)
-        self.assertIn("## converted (3)\n", text)
         self.assertIn(f"- {DIRECTIONS[TOAST_SELF]}: expected value 1, but got '*** Shutting down: server panic ***'", text)
         self.assertNotIn("## divergence", text)
         self.assertNotIn("- signature:", text)

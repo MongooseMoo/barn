@@ -187,45 +187,55 @@ func TestSuspendedStackKindsReachCheckpoint(t *testing.T) {
 	}
 }
 
-// A task suspended in a verb that create(), recreate() or recycle() called,
-// directly or through call_function, is refused at that verb's frame with
-// ErrToastLosesObjectContinuation, before any other frame is exported. The
-// refusal names the frame's builtin: call_function when the builtin was called
-// through it, as Toast names that frame.
-func TestExportRefusesObjectContinuation(t *testing.T) {
-	want := map[string][2]string{
-		"create-initialize":   {"frame 1 (#4:initialize)", "create"},
-		"recreate-initialize": {"frame 1 (#4:initialize)", "recreate"},
-		"recycle-recycle":     {"frame 1 (#4:recycle)", "recycle"},
-		"recycle-exitfunc":    {"frame 1 (#5:exitfunc)", "recycle"},
-	}
+// A task suspended in a verb that create() or recycle() called on an anonymous
+// object is refused at that verb's frame with ErrToastLosesObjectContinuation,
+// and resumes the same from Barn's own frame form. The refusal names the
+// frame's builtin: call_function when the builtin was called through it, as
+// Toast names that frame.
+func TestExportRefusesAnonymousObjectContinuation(t *testing.T) {
+	anonymous := strings.NewReplacer(
+		"create($suspended_stack.p1)", "create($suspended_stack.p1, 1)",
+		`call_function("create", $suspended_stack.p1)`, `call_function("create", $suspended_stack.p1, 1)`,
+		"d1 = create(#-1);", "a1 = create(#-1); d1 = create(a1, 1);",
+		"add_verb(d1,", "add_verb(a1,", "set_verb_code(d1,", "set_verb_code(a1,",
+	)
 	seeds := suspendedStackSeeds()
-	for kind, frame := range want {
+	for kind, want := range map[string][2]string{
+		"create-initialize": {":initialize)", "create"},
+		"recycle-recycle":   {":recycle)", "recycle"},
+	} {
 		// The first seed calls the builtin directly, the third through
 		// call_function.
 		for i, seed := range [][]byte{seeds[kind][0], seeds[kind][2]} {
-			builtin := frame[1]
+			builtin := want[1]
 			if i == 1 {
 				builtin = "call_function"
 			}
-			reason := frame[0] + ": " + builtin + ": " + ErrToastLosesObjectContinuation.Error()
-			t.Run(kind, func(t *testing.T) {
-				var refusals []string
+			t.Run(kind+"/"+builtin, func(t *testing.T) {
+				generated := fuzzseed.SuspendedStack(seed)
+				source := anonymous.Replace(generated)
+				if kind == "recycle-recycle" {
+					// A recycled anonymous object's number differs between runs.
+					source = strings.Replace(source, "return results;", "$suspended_stack.d1 = 0;\nreturn results;", 1)
+				}
+				if source == generated {
+					t.Fatalf("no anonymous object in source:\n%s", source)
+				}
+				refusals := 0
 				record := func(t *testing.T, machine *VM, store *dbstore.Store, forks []sourceFuzzFork) (*VM, *dbstore.Store, []sourceFuzzFork) {
 					snapshot := suspendedSnapshot(machine)
 					_, err := ExportNativeSnapshot(snapshot.VM, machine.Task.GetCallStack(), machine.Builtins.Registry().Compiler())
-					if !errors.Is(err, ErrToastLosesObjectContinuation) {
-						t.Fatalf("ExportNativeSnapshot: %v, want %v", err, ErrToastLosesObjectContinuation)
+					if !errors.Is(err, ErrToastLosesObjectContinuation) || !strings.Contains(err.Error(), want[0]+": "+builtin+": ") {
+						t.Fatalf("ExportNativeSnapshot: %v, want %s of %s refused: %v", err, builtin, want[0], ErrToastLosesObjectContinuation)
 					}
-					refusals = append(refusals, err.Error())
+					refusals++
 					return checkpointSuspendedVMInBarnForm(t, machine, store, forks)
 				}
-				source := fuzzseed.SuspendedStack(seed)
 				if difference := worldCheckpointDifference(t, source, record); difference != "" {
-					t.Fatalf("choices %x: %s\nsource:\n%s", seed, difference, source)
+					t.Fatalf("%s\nsource:\n%s", difference, source)
 				}
-				if len(refusals) != 1 || refusals[0] != reason {
-					t.Fatalf("refusals %q, want [%q]\nsource:\n%s", refusals, reason, source)
+				if refusals != 1 {
+					t.Fatalf("%d refusals, want 1\nsource:\n%s", refusals, source)
 				}
 			})
 		}
