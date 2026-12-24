@@ -127,6 +127,11 @@ An unknown or repeated key stops startup.
 `bin/barn help` lists every command and `bin/barn <command> --help` every flag.
 Every tool prints its version and git revision with `--version` or `-V`.
 
+Before tagging, run **Test release archives** in Actions on the candidate
+branch. It uses `make dist` without creating a tag or draft. Each native
+job checks its archive and uploads a `smoke-<platform>` log. A queued or
+unavailable runner leaves that target unverified. Check for all five passes.
+
 Barn can also inspect a database and exit without opening any ports:
 
 ```sh

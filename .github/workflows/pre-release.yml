@@ -1,0 +1,79 @@
+name: Test release archives
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: v0.0.0-preflight
+
+jobs:
+  package:
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Build the selected revision in a disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/barn-release.XXXXXXXX")
+          git clone --no-local --quiet . "$dir"
+          cd "$dir"
+          git checkout --detach "$GITHUB_SHA"
+          make dist VERSION="$VERSION"
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          echo "ARCHIVES=$dir/dist" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archives
+          path: ${{ env.ARCHIVES }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  smoke:
+    needs: package
+    name: Test ${{ matrix.target }} on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-amd64, runner: ubuntu-latest}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm}
+          - {target: darwin-amd64, runner: macos-15-intel}
+          - {target: darwin-arm64, runner: macos-15}
+          - {target: windows-amd64, runner: windows-2022}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: archives
+          path: dist
+      - name: Verify and exercise the native package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" scripts/smoke_release.py --dist dist --target "$TARGET" --db Test.db \
+            --version "$VERSION" --revision "$GITHUB_SHA" 2>&1 | tee smoke.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.target }}
+          path: smoke.log
+          if-no-files-found: error
