@@ -191,6 +191,8 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 		if saved.ReadingPlayer != types.ObjNothing {
 			t.SetReadingPlayer(saved.ReadingPlayer)
 		}
+		// Break deadline ties in file order, as for restored forks.
+		t.SetQueueSeq(s.scheduler.queueSeq.Add(1))
 		s.taskManager.RegisterTask(t)
 	}
 	for {
