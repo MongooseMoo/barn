@@ -200,8 +200,9 @@ thirty minutes, the package tests built with Go's race detector, in random
 package and test order and on two to eight processors. Each data race and crash
 becomes an issue naming both accesses and the command that ran it. A test that
 only fails is reported when it fails again alone; otherwise it is listed as
-`unconfirmed` in the `fuzz-failure-RaceHunt` artifact. Two tests that measure
-time or allocations are skipped, because the race detector changes both.
+`unconfirmed` in the `fuzz-failure-RaceHunt` artifact. The race detector changes
+times and allocation counts, so two tests that measure them are skipped, and a
+failed test that counts allocations is always listed as `unconfirmed`.
 
 `ElleHunt` (`scripts/elle_hunt.py`) runs beside it for thirty minutes. Each run
 takes a seed no cycle used before, runs concurrent tasks on random reads, writes

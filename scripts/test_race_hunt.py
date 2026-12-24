@@ -59,14 +59,14 @@ class ReportTests(unittest.TestCase):
 
 
 class HuntTests(unittest.TestCase):
-    def hunt(self, results):
+    def hunt(self, results, package="engine"):
         """A hunt whose test runs give these (status, output) results in turn."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         hunt = race_hunt.Hunt(ROOT, Path(directory.name), time.monotonic() + 60, "go version test")
         results = iter(results)
         hunt.execute = lambda *_: next(results)
-        hunt.run("binary", "engine", 2, 7)
+        hunt.run("binary", package, 2, 7)
         return hunt
 
     def test_a_failure_is_reported_only_when_it_repeats(self):
@@ -82,6 +82,16 @@ class HuntTests(unittest.TestCase):
         self.assertEqual(len(self.hunt([(1, test_output(RULE, BLOCK, RULE, RACED))]).saved), 1)
         cut = self.hunt([(None, "")])
         self.assertEqual((cut.runs, cut.saved), ([], []))
+
+    def test_a_failed_allocation_count_is_not_a_finding_but_its_race_is(self):
+        # Issue #2571: 4096=3 allocations under the race detector.
+        name = "TestTraceAllocationsDoNotGrowPerArgument"
+        failed = (1, test_output(f"--- FAIL: {name} (0.00s)\n    tracer_test.go:131: 1=1 4096=3\n"))
+        counted = self.hunt([failed, failed], "trace")
+        self.assertEqual((counted.saved, [item["test"] for item in counted.unconfirmed]), ([], [name]))
+        raced = self.hunt([(1, test_output(RULE, BLOCK, RULE, RACED.replace("TestRaced", name)))], "trace")
+        self.assertEqual((len(raced.saved), raced.unconfirmed), (1, []))
+        self.assertFalse(race_hunt.counts_allocations(ROOT / "trace", "TestTraceWriteErrorDoesNotEmitDebugFallback"))
 
     def test_skipped_tests_exist(self):
         for package, name in race_hunt.MEASURING.items():
