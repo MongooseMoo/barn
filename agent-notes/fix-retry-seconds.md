@@ -9,7 +9,7 @@ as it already gets the ticks. Toast runs the slice once, so on Toast the work
 of a discarded attempt does not exist.
 
 - [x] The test fails without the fix and passes with it | `go test ./engine -run TestDiscardedAttemptsAreNotChargedSeconds` | Done when: ok | Evidence: ok; without the fix "Task ran out of seconds" on the fourth attempt
-- [ ] The real world's startup task finishes on Barn | the two-suite run on the saved world | Done when: no "ran out of seconds" in its log
+- [x] The real world's startup task finishes on Barn | the two-suite run on the saved world | Done when: no "ran out of seconds" in its log | Evidence: none in two runs; one in each run before
 - [ ] CI is green | `gh pr checks --watch` | Done when: no failing check
 - [ ] Merged | `gh pr view --json state` | Done when: MERGED
 
