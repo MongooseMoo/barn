@@ -529,13 +529,16 @@ func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pc
 			return ctx.spaceResult()
 		}
 		last = loc[1]
-		if !global || loc[0] == last && last == len(source) {
+		if !global || last == start && last == len(source) {
 			break
 		}
-		start = last
-		if loc[0] == last {
+		// pcrs retries an empty match found beyond the search offset.
+		// Advance past a character only when the search made no progress.
+		if last == start {
 			_, width := utf8.DecodeRuneInString(source[start:])
 			start += width
+		} else {
+			start = last
 		}
 	}
 	if last == 0 && out.Len() == 0 {
@@ -675,11 +678,20 @@ func isHexDigit(c byte) bool {
 }
 
 func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bool) {
-	if len(spec) < 4 || spec[0] != 's' {
+	if len(spec) < 4 {
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim)
+	// pcrs discards the first field. Its first byte can itself be
+	// the delimiter or quote the delimiter that follows it.
+	next := 2
+	if spec[0] == delim || spec[0] == '\\' {
+		_, next, ok = readDelimited(spec, 0, delim)
+		if !ok {
+			return "", "", "", false
+		}
+	}
+	pattern, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
 	}
