@@ -42,9 +42,13 @@ func TestSurplusSlotSeeds(t *testing.T) {
 			t.Fatalf("seed %d: %v\n%s", count, err, raw)
 		}
 		want := make([]store.PropertyView, count)
-		for i := 6; i < count; i++ {
-			p, ok := db.Objects[0].Property(inheritedSlotPlaceholder(i))
-			if !ok || p.Owner != types.ObjID(100+i) || p.Perms != store.PropertyPerms(i%8) || p.Clear != (i%3 == 1) ||
+		for i := range count {
+			name := inheritedSlotPlaceholder(i)
+			if i < 6 {
+				name = string("abcdef"[i])
+			}
+			p, ok := db.Objects[0].Property(name)
+			if !ok || p.Owner != types.ObjID(100+i) || p.Perms != store.PropertyPerms(i%8) || p.Clear != (i >= 6 && i%3 == 1) ||
 				(!p.Clear && p.Value != types.NewInt(int64(i))) {
 				t.Fatalf("seed %d slot %d: %+v", count, i, p)
 			}
@@ -55,7 +59,7 @@ func TestSurplusSlotSeeds(t *testing.T) {
 			t.Fatalf("seed %d: %v\n%s", count, err, raw)
 		}
 		for stage, world := range []persistedState{one, two} {
-			for i := 6; i < count; i++ {
+			for i := range count {
 				if got, ok := world.snapshot.Objects[0].Property(want[i].Name); !ok || got != want[i] {
 					t.Fatalf("seed %d reload %d slot %d: got %+v, want %+v\n%s", count, stage+1, i, got, want[i], raw)
 				}
