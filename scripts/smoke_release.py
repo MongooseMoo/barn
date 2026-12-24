@@ -19,7 +19,8 @@ def run(cwd, exe, *args, status=0):
     print(f"{cwd} $ {exe.name} {args!r}", flush=True)
     result = subprocess.run([exe, *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                             encoding="utf-8", errors="replace", timeout=120)
-    print(f"exit {result.returncode}\n{result.stdout[:1600]}\n{result.stderr[:1600]}", flush=True)
+    limit = 1600 if result.returncode == status else None
+    print(f"exit {result.returncode}\n{result.stdout[:limit]}\n{result.stderr[:limit]}", flush=True)
     require(result.returncode == status, f"expected exit {status}, got {result.returncode}")
     return result.stdout + result.stderr
 
