@@ -27,6 +27,10 @@ WORLDS = "Compare Barn-written worlds in Toast"
 # accept() writes the worlds comparison's results with the differ's unless told.
 SAME = object()
 CROSS_ENGINE = "ToastCrossEngineCheckpoint"
+RACES = "RaceHunt"
+HUNT = "Hunt data races"
+ELLE = "ElleHunt"
+ELLE_HUNT = "Hunt isolation anomalies"
 RESUME = "Resume retained suspended stacks on the other engine"
 CLEAN_BUILTIN_CENSUS = {"newly_zero": [], "newly_covered": []}
 
@@ -88,7 +92,8 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         result = self.execute("configure", env)
         self.assertEqual(json.loads(result["output"]["runner"])["group"], "barn-bug-discovery")
         for key, value in [("FUZZ_RUNNER_LABELS", ""), ("FUZZ_RUNNER_LABELS", '["self-hosted","barn"]'),
-                           ("FUZZ_RUNNER_POLICY_VERIFIED", "false"), ("FUZZ_MAX_PARALLEL", "8")]:
+                           ("FUZZ_RUNNER_POLICY_VERIFIED", "false"), ("FUZZ_MAX_PARALLEL", "0"),
+                           ("FUZZ_MAX_PARALLEL", "2.5"), ("FUZZ_MAX_PARALLEL", "257")]:
             with self.subTest(key=key, value=value):
                 result = self.execute("configure", {**env, key: value})
                 self.assertIn("error", result)
@@ -96,7 +101,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("error", self.execute("configure", env, ref="refs/heads/topic"))
 
     def test_dedicated_accepts_each_supported_parallelism(self):
-        for value in ("1", "2", "4"):
+        for value in ("1", "4", "19", "256"):
             with self.subTest(value=value):
                 result = self.execute("configure", {**CONFIG, "COMPUTE_MODE": "dedicated-once",
                                                     "FUZZ_MAX_PARALLEL": value})
@@ -277,7 +282,8 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("    if: github.event_name == 'schedule' && vars.FUZZ_CONTINUOUS_ENABLED == 'true'", controller)
 
     def accept(self, jobs, lanes, outcome="success", campaign="native-and-toast", memories=None,
-               cross_engine="default", builtins=CLEAN_BUILTIN_CENSUS, worlds=SAME):
+               cross_engine="default", builtins=CLEAN_BUILTIN_CENSUS, worlds=SAME, races="default",
+               elle="default"):
         """Accept a cycle of jobs. The cross-engine comparison, unless jobs
         names it, is skipped with no results in a native-only cycle and passed
         otherwise; cross_engine is its results outcome (None: no file). The
@@ -289,8 +295,22 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
             jobs = jobs + [job(CROSS_ENGINE, "skipped" if campaign == "native-only" else "success")]
         if not any(entry["name"] == "ToastReadsBarnDatabase" for entry in jobs):
             jobs = jobs + [job("ToastReadsBarnDatabase", "skipped" if campaign == "native-only" else "success")]
+        if not any(entry["name"] == RACES for entry in jobs):
+            jobs = jobs + [job(RACES, "skipped" if campaign == "native-only" else "success")]
+        if not any(entry["name"] == ELLE for entry in jobs):
+            jobs = jobs + [job(ELLE, "skipped" if campaign == "native-only" else "success")]
+        if elle == "default":
+            elle = None if campaign == "native-only" else "success"
+        if races == "default":
+            races = None if campaign == "native-only" else "success"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if races is not None:
+                (root / "race-hunt").mkdir()
+                (root / "race-hunt/results.json").write_text(json.dumps({"summary": {"outcome": races}}))
+            if elle is not None:
+                (root / "elle-hunt").mkdir()
+                (root / "elle-hunt/results.json").write_text(json.dumps({"summary": {"outcome": elle}}))
             for target, census in lanes.items():
                 lane = root / ".fuzz/retained/vm" / target
                 lane.mkdir(parents=True)
@@ -400,6 +420,30 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
                                   campaign="native-only", cross_engine="success")
         self.assertIn(f"{CROSS_ENGINE}: native-only requires a skipped comparison", native_only["error"])
 
+    def test_hunt_finding_is_accepted_and_an_unfinished_hunt_is_not(self):
+        lanes = {"FuzzA": {"completed_executions": 5, "campaign": "clean"}}
+        base = [job("FuzzA"), job("ToastDifferential")]
+        for hunt, step, key in ((RACES, HUNT, "races"), (ELLE, ELLE_HUNT, "elle")):
+            self.assertNotIn("error", self.accept(base + [job(hunt, "failure", step)], lanes, **{key: "finding"}))
+            for name, entry, outcome in (("setup", job(hunt, "failure", step), None),
+                                         ("no run finished", job(hunt, "failure", step), "inconclusive"),
+                                         ("success with a finding", job(hunt), "finding")):
+                with self.subTest(name, hunt=hunt):
+                    self.assertIn(hunt, self.accept(base + [entry], lanes, **{key: outcome}).get("error", ""))
+
+    def test_hunt_jobs_are_the_ones_accept_judges(self):
+        fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        for key, following, name, step, out in (("races", "isolation", RACES, HUNT, "race-hunt"),
+                                                ("isolation", "accept", ELLE, ELLE_HUNT, "elle-hunt")):
+            with self.subTest(name):
+                hunt = fuzz.split(f"\n  {key}:\n")[1].split(f"\n  {following}:\n")[0]
+                self.assertIn(f"\n    name: {name}\n", hunt)
+                self.assertIn(f"- name: {step}\n        id: campaign\n", hunt)
+                self.assertIn(f'--logs "$RUNNER_TEMP/fuzz-logs" --out {out}', hunt)
+                self.assertIn(f"name: fuzz-failure-{name}\n          path: {out}/", hunt)
+                self.assertIn("- *failure-reporter", hunt)
+                self.assertIn(f"name: fuzz-failure-{name}\n          path: {out}\n", fuzz.split("\n  accept:\n")[1])
+
     def test_builtin_census_change_rejects_the_cycle(self):
         jobs, lanes = [job("FuzzA"), job("ToastDifferential")], {"FuzzA": {"completed_executions": 5, "campaign": "clean"}}
         for builtins, message in (
@@ -507,7 +551,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
 
     def test_cross_engine_job_is_the_comparison_accept_judges(self):
         fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text()
-        cross = fuzz.split("\n  cross-engine:\n")[1].split("\n  accept:\n")[0]
+        cross = fuzz.split("\n  cross-engine:\n")[1].split("\n  races:\n")[0]
         accept = fuzz.split("\n  accept:\n")[1].split("\n  successor:\n")[0]
         self.assertIn(f"\n    name: {CROSS_ENGINE}\n", cross)
         self.assertNotIn("\n    strategy:", cross)
@@ -519,9 +563,19 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("--out fuzz-cross-engine ", cross)
         self.assertIn(f"name: fuzz-failure-{CROSS_ENGINE}\n          path: fuzz-cross-engine/", cross)
         self.assertIn("- *failure-reporter", cross)
-        self.assertIn("name: fuzz-corpus-FuzzSuspendedStackCheckpoint", cross)
+        # Run 51527597777 lost the native runner after restore, before capture.
+        # The snapshot is separate from the census used to accept the cycle.
+        native = fuzz.split("\n  fuzz:\n")[1].split("\n  differential:\n")[0]
+        snapshot = native.index("name: fuzz-replay-FuzzSuspendedStackCheckpoint")
+        self.assertLess(native.index("Replay retained corpus"), snapshot)
+        self.assertLess(snapshot, native.index("Fuzz ${{ matrix.target }}"))
+        self.assertIn("path: ${{ steps.replay.outputs.replay }}", native)
+        self.assertIn("pattern: fuzz-corpus-FuzzSuspendedStackCheckpoint", cross)
+        self.assertIn("hashFiles('.fuzz/retained/vm/FuzzSuspendedStackCheckpoint/manifest.json') == ''", cross)
+        self.assertIn("name: fuzz-replay-FuzzSuspendedStackCheckpoint", cross)
+        self.assertNotIn("fuzz-replay", accept)
         self.assertIn(".fuzz/retained/vm/FuzzSuspendedStackCheckpoint/inputs", cross)
-        self.assertIn("needs: [route, fuzz, differential, worlds, cross-engine]", accept)
+        self.assertIn("needs: [route, fuzz, differential, worlds, cross-engine, races, isolation]", accept)
         self.assertIn(f"name: fuzz-failure-{CROSS_ENGINE}\n          path: fuzz-cross-engine\n", accept)
         compute = (ROOT / "scripts/fuzz_compute.cjs").read_text()
         self.assertIn(f"{{name: '{CROSS_ENGINE}', step: '{RESUME}',\n   results: 'fuzz-cross-engine/results.json'}}",
@@ -562,9 +616,9 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         lanes = dict(re.findall(r"^          - \{ package: \S+, target: (\w+), minutes: (\d+) \}$", text, re.M))
         saturated = {"FuzzTCPReadInput", "FuzzSuspensionCompletionHistory",
                      "FuzzMapUpdatesPreserveSnapshotsAndInsertionOrder", "FuzzStructuredParseFormatRoundTrip",
-                     "FuzzVerifyProgram", "FuzzParseHTTPChunkedBody"}
+                     "FuzzVerifyProgram", "FuzzParseHTTPChunkedBody",
+                     "FuzzParseHTTPChunkedBodyValidEncoding"}
         self.assertEqual(len(lanes), text.count("          - { package: "))
-        self.assertEqual(len(lanes), 19)
         for target, minutes in lanes.items():
             self.assertEqual(int(minutes), 5 if target in saturated else 30, target)
         # CampaignStepTests runs the step itself for the deadline and -parallel.
@@ -575,6 +629,16 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         fuzz = text.split("\n  fuzz:\n")[1].split("\n  differential:\n")[0]
         limit = int(re.search(r"^    timeout-minutes: (\d+)$", fuzz, re.M)[1])
         self.assertGreaterEqual(limit, max(map(int, lanes.values())) + 10 + 5)
+
+    def test_every_native_fuzz_target_has_a_lane(self):
+        text = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        lanes = set(re.findall(r"^          - \{ package: \./(\S+), target: (\w+), ", text, re.M))
+        files = subprocess.run(["git", "ls-files", "*_test.go"], cwd=ROOT, check=True,
+                               capture_output=True, text=True).stdout.split()
+        targets = {(str(Path(name).parent.as_posix()), target) for name in files
+                   for target in re.findall(r"^func (Fuzz\w+)\(\w+ \*testing\.F\)", (ROOT / name).read_text(encoding="utf-8"), re.M)}
+        self.assertIn(("engine", "FuzzForcedRetryEquivalence"), targets)
+        self.assertEqual(lanes, targets)
 
     def test_campaign_keeps_the_original_seed_for_quarantine(self):
         text = (ROOT / ".github/workflows/fuzz.yml").read_text()

@@ -205,6 +205,7 @@ type VMFrameSnapshot struct {
 	StoredVerb          string
 	Caller              types.ObjID
 	CallerValue         *types.Value // the caller when it is not an object number; nil otherwise
+	PlayerVariable      *types.ObjID // the inherited player variable when the program has no player slot (vm.StackFrame.PlayerVariable); nil otherwise
 	VerbLoc             types.ObjID
 	Args                []types.Value
 	ExceptStack         []bytecode.Handler
@@ -231,6 +232,9 @@ type VMErrorSnapshot struct {
 	Code    types.ErrorCode
 	Value   types.Value
 	Reason  types.ExceptionReason
+	// Optional private rows parallel to Value[4]. Only flags and text,
+	// never extra object references, survive outside the MOO traceback.
+	TraceDetails types.Value
 }
 
 // ValidExceptionReason rejects metadata that cannot originate at these guards.

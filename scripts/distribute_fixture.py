@@ -5,7 +5,7 @@ the workstation's C: drive. The workstation runners read it there; the
 checkpoint comparison (toast-reads-mongoose-checkpoint.yml) also runs on hosts
 that need their own copy at the same path:
 
-  * the mongoose.world guests barn-ci and barn-ci-02 to -06 (merge queue):
+  * the mongoose.world guests barn-ci and barn-ci-02 to -05 (merge queue):
     root:runner 0440 in /var/lib/barn-fixtures, symlinked at the pin path;
   * hylozoist (pull requests): the same path on its C: drive, read by its WSL.
 
@@ -47,7 +47,6 @@ GUESTS = {
     "barn-ci-03": 22825,
     "barn-ci-04": 22826,
     "barn-ci-05": 22827,
-    "barn-ci-06": 22828,
 }
 GUEST_STORE = "/var/lib/barn-fixtures"
 HYLOZOIST = "hylozoist.home.q-continuum.net"

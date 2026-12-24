@@ -103,28 +103,13 @@ func (vm *VM) executeGe() error {
 // listIndex is Toast's ismember(element, list, 0) for a list: the one-based
 // position of the first case-insensitively equal element, or 0.
 func (vm *VM) listIndex(element, list types.Value) int {
-	items := list.Elements()
-	switch element.Type() {
-	case types.TYPE_INT:
-		// Only 0 and 1 can match a boolean. Other integers can stay
-		// in the strict path when float promotion is disabled.
-		needle := element.Int()
-		if !vm.promoting() && needle != 0 && needle != 1 {
-			for i, item := range items {
-				if item.Type() == types.TYPE_INT && item.Int() == needle {
-					return i + 1
-				}
-			}
-			return 0
-		}
-	case types.TYPE_FLOAT, types.TYPE_BOOL:
-		// These types can participate in mixed-type equality below.
-	default:
-		if element.Type() == types.TYPE_STR {
-			return list.ListIndexOfString(element.Str(), false)
-		}
+	if element.Type() == types.TYPE_STR {
+		return list.ListIndexOfString(element.Str(), false)
 	}
-	for i, item := range items {
+	if i, ok := list.ListIndexOfScalar(element, vm.promoting()); ok {
+		return i
+	}
+	for i, item := range list.Elements() {
 		if vm.valuesEqual(element, item) {
 			return i + 1
 		}

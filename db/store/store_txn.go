@@ -199,6 +199,7 @@ type StoreTxn struct {
 	// Immutable scalar reads kept hot across repeated calls. See Valid and
 	// ObjectFlags. Rebinding the view or dropping marks invalidates both.
 	lastValid, lastFlags *Object
+	lastAncestors        *ancestorListMemo
 	walk                 *txnWalkScratch
 	staged               *txnStagedWrites
 	meta                 *txnMeta

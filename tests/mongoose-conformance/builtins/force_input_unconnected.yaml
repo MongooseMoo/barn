@@ -1,0 +1,85 @@
+name: force_input_unconnected
+description: >
+  A line forced on an object without a connection runs as that object's
+  command, and queue_info() reports the object's queue while it holds a line
+  or the object owns queued tasks.
+requires: {config: [managed_server], builtins: [force_input, queue_info, queued_tasks]}
+tests:
+  - name: force_input_runs_a_command_for_an_object_without_a_connection
+    steps:
+      - run: |
+          w = create($nothing);
+          add_property(#0, "fi_worker", w, {player, "rw"});
+          add_property(w, "log", {}, {player, "rw"});
+          for name in ({"work", "arm", "ask", "rest"})
+            add_verb(w, {player, "rxd", name}, {"any", "any", "any"});
+          endfor
+          set_verb_code(w, "work", {"this.log = {@this.log, {player == this, verb, argstr, callers()}};"});
+          set_verb_code(w, "arm", {"set_task_perms(this);", "fork (3600)", "endfork", "#0.fi_worker.log = {task_id()};"});
+          set_verb_code(w, "ask", {"this.log = {`read() ! ANY'};"});
+          set_verb_code(w, "rest", {"suspend(0);", "this.log = {@this.log, \"rested\"};"});
+          w.w = 1;
+          w.wizard = 1;
+          return queue_info(w);
+        as: wizard
+        expect: {value: 0}
+      - run: |
+          w = #0.fi_worker;
+          force_input(w, "work some rock");
+          force_input(w, "nonsense");
+          force_input(w, "work again");
+          force_input(w, "rest");
+          for i in [1..100]
+            suspend(0.05);
+            if (length(w.log) == 3) break; endif
+          endfor
+          suspend(0.1);
+          return {w.log, queue_info(w)};
+        as: wizard
+        expect: {value: [[[1, work, some rock, []], [1, work, again, []], rested], 0]}
+      - run: |
+          w = #0.fi_worker;
+          w.log = {};
+          force_input(w, "arm");
+          for i in [1..100]
+            suspend(0.05);
+            if (w.log) break; endif
+          endfor
+          suspend(0.1);
+          q = queue_info(w);
+          for t in (queued_tasks())
+            if (t[5] == w) kill_task(t[1]); endif
+          endfor
+          suspend(0.1);
+          return {q["last_input_task_id"] == w.log[1], q["num_bg_tasks"], q["total_input_length"],
+                  q["connected"] == false, q["handler"], q["reading"] == false, queue_info(w)};
+        as: wizard
+        expect: {value: [1, 1, 0, 1, "#0", 1, 0]}
+      - run: |
+          w = #0.fi_worker;
+          w.log = {};
+          force_input(w, "ask");
+          for i in [1..100]
+            suspend(0.05);
+            if (w.log) break; endif
+          endfor
+          return w.log;
+        as: wizard
+        expect: {value: [E_INVARG]}
+      - run: |
+          w = #0.fi_worker;
+          w.log = {};
+          force_input(w, "ask");
+          force_input(w, "the answer");
+          for i in [1..100]
+            suspend(0.05);
+            if (w.log) break; endif
+          endfor
+          return w.log;
+        as: wizard
+        expect: {value: [the answer]}
+    cleanup:
+      - run: |
+          try recycle(#0.fi_worker); except (ANY) endtry
+          try delete_property(#0, "fi_worker"); except (ANY) endtry
+        as: wizard

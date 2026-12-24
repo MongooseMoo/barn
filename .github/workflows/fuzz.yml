@@ -72,6 +72,7 @@ jobs:
       GOCACHE: ${{ github.workspace }}/.fuzz/go-cache/${{ github.run_id }}-${{ matrix.target }}
       BARN_FUZZ_CORPUS: ''
       FUZZ_TARGET: ${{ matrix.target }}
+      REPLAY_LOG: /dev/shm/barn-fuzz-${{ github.run_id }}-${{ matrix.target }}/replay-${{ github.run_attempt }}.log
       FUZZ_PACKAGE: ${{ matrix.package }}
       FUZZ_MINUTES: ${{ matrix.minutes }}
     strategy:
@@ -100,6 +101,9 @@ jobs:
           - { package: ./task, target: FuzzSuspensionCompletionHistory, minutes: 5 }
           - { package: ./types, target: FuzzMapUpdatesPreserveSnapshotsAndInsertionOrder, minutes: 5 }
           - { package: ./db/store, target: FuzzStoreCommitsMatchSerialReplay, minutes: 30 }
+          - { package: ./engine, target: FuzzForcedRetryEquivalence, minutes: 30 }
+          - { package: ./builtins, target: FuzzPcreRE2MatchesRegexp2, minutes: 30 }
+          - { package: ./builtins, target: FuzzParseHTTPChunkedBodyValidEncoding, minutes: 5 }
     steps:
       - name: Check /dev/null is a device
         run: |
@@ -129,8 +133,26 @@ jobs:
           key: fuzz-public-v1-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-public-v1-${{ matrix.target }}-
       - name: Replay retained corpus into native cache
+        id: replay
         run: |
-          python3 scripts/fuzz_retention.py restore --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)"
+          # A full native cache can also prevent writing a log on the work
+          # disk. Keep the replay diagnostic in the lane's existing tmpfs.
+          mkdir -p "$(dirname "$REPLAY_LOG")"
+          python3 scripts/fuzz_retention.py restore --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)" 2>&1 | tee "$REPLAY_LOG"
+          rm -f -- "$REPLAY_LOG"
+
+      # If this runner disappears during fuzzing, the comparison can still
+      # run on this cycle's validated starting inputs. This has no census.
+      - name: Preserve suspended stacks before fuzzing
+        if: matrix.target == 'FuzzSuspendedStackCheckpoint' && steps.replay.outputs.replay != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-replay-FuzzSuspendedStackCheckpoint
+          path: ${{ steps.replay.outputs.replay }}
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 1
 
       - name: Fuzz ${{ matrix.target }}
         id: campaign
@@ -181,7 +203,7 @@ jobs:
               go version
               # Keep the original failing seed so quarantine can remove its
               # exact bytes from the disposable cache before retrying.
-              env -u GITHUB_TOKEN "${observer[@]}" go test ${{ matrix.package }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime="${remaining}s" -fuzzminimizetime=0 -parallel=4 -timeout="$((remaining + 600))s" && rc=0 || rc=$?
+              env -u GITHUB_TOKEN "${observer[@]}" go test ${{ matrix.package }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime="${remaining}s" -fuzzminimizetime=0 -parallel="${BARN_FUZZ_WORKERS:-4}" -timeout="$((remaining + 600))s" && rc=0 || rc=$?
               # A dead worker's panic or fatal error goes into the log, where
               # fuzz_report.py reads its first error and Barn frames.
               find "$BARN_FUZZ_CRASH_DIR" -type f -size +0 -exec cat {} +
@@ -312,6 +334,7 @@ jobs:
             exit 1
           fi
           logs="$RUNNER_TEMP/fuzz-logs" args=()
+          if [ -f "${REPLAY_LOG:-}" ]; then args+=(--log "$REPLAY_LOG"); fi
           for log in "$logs"/run-*.log; do [ -e "$log" ] && args+=(--log "$log"); done
           for log in "$logs"/reported-*.log; do [ -e "$log" ] && args+=(--reported-log "$log"); done
           python3 scripts/fuzz_report.py "${args[@]}" --package "$FUZZ_PACKAGE" --target "$FUZZ_TARGET" \
@@ -585,8 +608,16 @@ jobs:
       - name: Download this cycle's suspended-stack corpus
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: fuzz-corpus-FuzzSuspendedStackCheckpoint
+          pattern: fuzz-corpus-FuzzSuspendedStackCheckpoint
+          merge-multiple: true
           path: .fuzz/retained
+
+      - name: Recover this cycle's starting inputs if the native runner was lost
+        if: hashFiles('.fuzz/retained/vm/FuzzSuspendedStackCheckpoint/manifest.json') == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fuzz-replay-FuzzSuspendedStackCheckpoint
+          path: .fuzz/retained/vm/FuzzSuspendedStackCheckpoint/inputs
 
       - name: Download the full generation if the suspended-stack corpus rotated
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -652,8 +683,126 @@ jobs:
 
       - *failure-reporter
 
+  # The package tests under the race detector, in random order and on random
+  # processor counts. ci.yml race-tests three packages, once each.
+  races:
+    needs: route
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.route.outputs.campaign == 'native-and-toast' }}
+    name: RaceHunt
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    timeout-minutes: 60
+    env:
+      GOCACHE: ${{ github.workspace }}/.fuzz/go-cache/${{ github.run_id }}-RaceHunt
+      FUZZ_TARGET: RaceHunt
+      FUZZ_PACKAGE: ./scripts
+    steps:
+      - *check-null
+      - *comparison-checkout
+      - *comparison-go
+      - name: Hunt data races
+        id: campaign
+        run: |
+          export TMPDIR="/dev/shm/barn-fuzz-$GITHUB_RUN_ID-RaceHunt"
+          rm -rf "$RUNNER_TEMP/fuzz-logs"
+          mkdir -p "$TMPDIR"
+          python3 scripts/race_hunt.py --minutes 30 --seed "$GITHUB_RUN_ID" \
+            --jobs "$(( (${BARN_FUZZ_WORKERS:-4} + 3) / 4 ))" --logs "$RUNNER_TEMP/fuzz-logs" --out race-hunt
+
+      - name: Keep the finding logs with the evidence
+        if: always()
+        run: |
+          mkdir -p race-hunt
+          rm -rf race-hunt/bin
+          if [ -d "$RUNNER_TEMP/fuzz-logs" ]; then cp -r "$RUNNER_TEMP/fuzz-logs" race-hunt/logs; fi
+
+      - name: Upload race evidence
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failure-RaceHunt
+          path: race-hunt/
+          if-no-files-found: error
+          retention-days: 30
+
+      - *failure-reporter
+
+      - name: Remove this job's disposable build cache
+        if: always()
+        run: |
+          chmod -R u+w "$GOCACHE" && rm -rf -- "$GOCACHE"
+          rm -rf -- "/dev/shm/barn-fuzz-$GITHUB_RUN_ID-RaceHunt"
+
+  # Random transaction histories from seeds no cycle used before, checked for
+  # serializability. elle.yml checks the same three seeds on every change.
+  isolation:
+    needs: route
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.route.outputs.campaign == 'native-and-toast' }}
+    name: ElleHunt
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    timeout-minutes: 60
+    env:
+      GOCACHE: ${{ github.workspace }}/.fuzz/go-cache/${{ github.run_id }}-ElleHunt
+      FUZZ_TARGET: ElleHunt
+      FUZZ_PACKAGE: ./scripts
+    steps:
+      - *check-null
+      - *comparison-checkout
+      - *comparison-go
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          # Runners that share a home directory must not share ~/.m2.
+          settings-path: ${{ runner.temp }}
+      - name: Load pinned checker
+        id: checker
+        uses: ./.github/actions/elle-cli # zizmor: ignore[self-repository] actionlint in this audit rejects the $/ form.
+      - name: Hunt isolation anomalies
+        id: campaign
+        env:
+          ELLE_JAR: ${{ steps.checker.outputs.jar }}
+        run: |
+          export TMPDIR="/dev/shm/barn-fuzz-$GITHUB_RUN_ID-ElleHunt"
+          rm -rf "$RUNNER_TEMP/fuzz-logs"
+          mkdir -p "$TMPDIR"
+          python3 scripts/elle_hunt.py --minutes 30 --seed "$GITHUB_RUN_ID" --jar "$ELLE_JAR" \
+            --jobs "$(( (${BARN_FUZZ_WORKERS:-4} + 3) / 4 ))" --logs "$RUNNER_TEMP/fuzz-logs" --out elle-hunt
+
+      - name: Keep the finding logs with the evidence
+        if: always()
+        run: |
+          mkdir -p elle-hunt
+          if [ -d "$RUNNER_TEMP/fuzz-logs" ]; then cp -r "$RUNNER_TEMP/fuzz-logs" elle-hunt/logs; fi
+
+      - name: Upload isolation evidence
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-failure-ElleHunt
+          path: elle-hunt/
+          if-no-files-found: error
+          retention-days: 30
+
+      - *failure-reporter
+
+      - name: Remove this job's disposable build cache
+        if: always()
+        run: |
+          chmod -R u+w "$GOCACHE" && rm -rf -- "$GOCACHE"
+          rm -rf -- "/dev/shm/barn-fuzz-$GITHUB_RUN_ID-ElleHunt"
+
   accept:
-    needs: [route, fuzz, differential, worlds, cross-engine]
+    needs: [route, fuzz, differential, worlds, cross-engine, races, isolation]
     # Findings keep their jobs red. This job instead judges whether the cycle
     # completed measured work with its evidence kept; replenishment needs it.
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.route.result == 'success' }}
@@ -687,6 +836,16 @@ jobs:
         with:
           name: fuzz-failure-ToastCrossEngineCheckpoint
           path: fuzz-cross-engine
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.route.outputs.campaign == 'native-and-toast'
+        with:
+          name: fuzz-failure-RaceHunt
+          path: race-hunt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.route.outputs.campaign == 'native-and-toast'
+        with:
+          name: fuzz-failure-ElleHunt
+          path: elle-hunt
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           FUZZ_CAMPAIGN: ${{ needs.route.outputs.campaign }}

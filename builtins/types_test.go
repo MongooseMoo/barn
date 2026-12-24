@@ -3,6 +3,7 @@ package builtins
 import (
 	"testing"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -156,6 +157,44 @@ func TestTostrHidesAnonymousObjectIdentity(t *testing.T) {
 	if got := result.Val.Str(); got != "*anonymous*" {
 		t.Fatalf("tostr(anonymous) = %q, want %q", got, "*anonymous*")
 	}
+}
+
+func TestWaifLiteralFollowsTaskImage(t *testing.T) {
+	ctx := newTestExecution()
+	ctx.Store = dbstore.NewStore()
+	w := types.NewWaif(12, 34)
+	args := []types.Value{types.NewList([]types.Value{w})}
+	check := func(want string) {
+		t.Helper()
+		got := builtinToliteral(ctx, args)
+		if !got.IsNormal() || got.Val.Str() != want {
+			t.Fatalf("nested literal = %v, want %q", got, want)
+		}
+	}
+	const live = "{[[class = #12, owner = #34]]}"
+	const dead = "{[[class = #-1, owner = #34]]}"
+	for _, commit := range []bool{false, true} {
+		ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+		check(live)
+		before := builtinValueHash(ctx, args)
+		if id, ec := ctx.StoreTxn.SyncWaifProperties(w); id != types.ObjNothing || ec != types.E_NONE {
+			t.Fatalf("class = %v, error = %v", id, ec)
+		}
+		check(dead)
+		after := builtinValueHash(ctx, args)
+		if !before.IsNormal() || !after.IsNormal() || before.Val.Equal(after.Val) {
+			t.Fatalf("hash before %v, after %v", before, after)
+		}
+		if commit {
+			if ec := ctx.StoreTxn.Commit(); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+		}
+		ctx.StoreTxn.Release()
+	}
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	check(dead)
 }
 
 func TestWaifStringAndLiteralForms(t *testing.T) {

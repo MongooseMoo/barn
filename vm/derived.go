@@ -10,7 +10,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// registerLoop translates a straight-line range body on its first back edge.
+// registerLoop translates a range body on its first back edge.
 // The program stays immutable. Every exit maps to the canonical range check:
 // scratch results become visible together only after a complete iteration.
 // The dispatcher executes any declined iteration, including the first one
@@ -22,6 +22,7 @@ type registerLoop struct {
 	ticks              int64
 	next, end, visible byte
 	typeFailed         bool
+	branches           bool
 	inputs             []registerInput
 	ops                []registerOp
 	stores             []registerStore
@@ -57,6 +58,9 @@ const (
 	regStringPrepend
 	regIndexSet
 	regRequireFalse
+	regJump
+	regJumpFalse
+	regJumpTrue
 	registerCount    = 32
 	registerCallArgs = 4
 )
@@ -109,6 +113,8 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			ticks += bytecode.StaticTicks(bytecode.TickKind(op))
 		}
 		switch op {
+		case bytecode.OP_JUMP_IF_FALSE_WIDE, bytecode.OP_AND_WIDE, bytecode.OP_OR_WIDE, bytecode.OP_NOT:
+			return l.deriveBranches(frame, pc+18, stop)
 		case bytecode.OP_GET_VAR:
 			slot := code[at]
 			at++
@@ -257,16 +263,21 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			// The call checks its whole argument list. When that is over the
 			// limit the iteration declines, and this check runs in its place.
 			at++
-		case bytecode.OP_NEG:
+		case bytecode.OP_NEG, bytecode.OP_BITNOT:
 			if sp < 1 || next >= registerCount-1 {
 				return false
 			}
-			l.inputs = append(l.inputs, registerInput{slot: -1, value: types.NewInt(0), reg: next})
-			l.ops = append(l.ops, registerOp{fkSub, next, stack[sp-1], next + 1})
+			kind, left := uint8(fkSub), int64(0)
+			if op == bytecode.OP_BITNOT {
+				kind, left = fkBitXor, -1
+			}
+			l.inputs = append(l.inputs, registerInput{slot: -1, value: types.NewInt(left), reg: next})
+			l.ops = append(l.ops, registerOp{kind, next, stack[sp-1], next + 1})
 			stack[sp-1] = next + 1
 			next += 2
 		case bytecode.OP_ADD, bytecode.OP_SUB, bytecode.OP_MUL, bytecode.OP_DIV, bytecode.OP_MOD,
 			bytecode.OP_BITAND, bytecode.OP_BITOR, bytecode.OP_BITXOR,
+			bytecode.OP_SHL, bytecode.OP_SHR, bytecode.OP_POW,
 			bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_EQ, bytecode.OP_NE, bytecode.OP_LE, bytecode.OP_GE:
 			if sp < 2 {
 				return false
@@ -376,10 +387,14 @@ func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 		if in.slot >= 0 {
 			v = locals[in.slot]
 		}
-		if v.IsUnbound() || v.MayHoldFinalizable() {
+		if (!l.branches && v.IsUnbound()) || v.MayHoldFinalizable() {
 			return
 		}
 		regs[in.reg] = v
+	}
+	if l.branches {
+		l.runBranches(vm, frame, &regs, first.Int(), last.Int(), budget)
+		return
 	}
 	if len(l.verbs) != 0 && !l.admitVerbs(vm, frame, &regs) {
 		return

@@ -1,0 +1,2 @@
+# Database records use LF delimiters. A carriage return is part of the value.
+*.db -text

@@ -265,6 +265,7 @@ type StackFrame struct {
 	StoredVerbNames   []string             // Lazy live-frame form; verb name slices are immutable under copy-on-write storage
 	Caller            types.ObjID          // Calling object
 	CallerValue       *types.Value         // The caller when it is not an object number (a waif, anonymous object or primitive), for a frame no frame below it called: a fork child or a restored root; nil otherwise
+	PlayerVariable    *types.ObjID         // The player variable a fork body inherited when it differs from Player and the program has no player slot (a restored fork of a wizard verb that set player); nil otherwise
 	VerbLoc           types.ObjID          // Object where the current verb is defined (for pass())
 	Args              []types.Value        // Original args passed to this verb
 	LoopStack         []bytecode.LoopState // Nested loop state
@@ -453,6 +454,10 @@ const (
 	fkBitAnd
 	fkBitOr
 	fkBitXor
+	fkShl
+	fkShr
+	fkPow
+	fkBitNot
 	fkLt
 	fkGt
 	fkEq
@@ -505,6 +510,10 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_BITAND] = fkBitAnd
 	t[bytecode.OP_BITOR] = fkBitOr
 	t[bytecode.OP_BITXOR] = fkBitXor
+	t[bytecode.OP_SHL] = fkShl
+	t[bytecode.OP_SHR] = fkShr
+	t[bytecode.OP_POW] = fkPow
+	t[bytecode.OP_BITNOT] = fkBitNot
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
@@ -659,6 +668,20 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		r = a | b
 	case fkBitXor:
 		r = a ^ b
+	case fkShl, fkShr:
+		if uint64(b) > 64 {
+			return 0, false
+		}
+		if kind == fkShl {
+			r = a << uint(b)
+		} else {
+			r = int64(uint64(a) >> uint(b))
+		}
+	case fkPow:
+		if b < 0 {
+			return 0, false
+		}
+		r = intPowNonnegative(a, b)
 	case fkLt:
 		r = boolInt(a < b)
 	case fkGt:
@@ -887,7 +910,7 @@ func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
 	var pending VMException
 	var vmStack []types.ActivationFrame
 	if errors.As(err, &pending) {
-		vmStack = vm.activationFramesForException(pending.Value)
+		vmStack = activationFramesForException(pending)
 	}
 	if len(vmStack) == 0 {
 		vmStack = vm.snapshotActivationFrames(vm.CurrentLine())
@@ -1084,7 +1107,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkShl, fkShr, fkPow, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -1102,11 +1125,15 @@ dispatch:
 					ip++
 					continue
 				}
-			case fkNeg:
+			case fkNeg, fkBitNot:
 				if vm.SP > 0 {
 					i := vm.SP - 1
 					if v := vm.Stack[i]; v.Type() == types.TYPE_INT && vm.fastTick() {
-						vm.Stack[i] = types.NewInt(-v.Int())
+						if op == bytecode.OP_BITNOT {
+							vm.Stack[i] = types.NewInt(^v.Int())
+						} else {
+							vm.Stack[i] = types.NewInt(-v.Int())
+						}
 						ip++
 						continue
 					}
@@ -2039,19 +2066,25 @@ restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
+	var traceDetails types.Value
 	if vmErr, ok := asVMException(err); ok {
 		exceptionValue = vmErr.Value
+		traceDetails = vmErr.TraceDetails
 	}
 	// An abort has no exception value to build and no handler catches it.
 	_, aborting := err.(unreportedAbort)
 
 	code := raisedCode(errCode, exceptionValue)
-	if _, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
+	if caught, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
 		// Resolve the boundary and capture the visible entries before unwinding.
+		var details *types.Value
+		if caught && maxDepth == 0 {
+			details = &traceDetails
+		}
 		if maxDepth == 0 {
 			maxDepth = vm.tracebackBoundary(code)
 		}
-		traceback := vm.buildTraceback(maxDepth)
+		traceback := vm.exceptionTraceback(maxDepth, details)
 
 		// Build or augment the 4-element exception value: {code, message, value, traceback}
 		if exceptionValue.IsNone() {
@@ -2104,7 +2137,7 @@ restartUnwind:
 				// remains below it until control actually leaves that cleanup.
 				pendingError := err
 				if exceptionValue.Type() == types.TYPE_LIST && exceptionValue.Len() == 4 {
-					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason}
+					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason, TraceDetails: traceDetails}
 				}
 				pending := pendingReason{Kind: task.PendingError, FinallyIP: handler.HandlerIP, Error: pendingError, Uncaught: vm.uncaught(code)}
 				if aborting {

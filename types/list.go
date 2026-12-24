@@ -98,10 +98,11 @@ func (s *sliceList) cachedFinalizableState() int8 {
 }
 
 // The finalizable word keeps the cached finalizable state in its low byte and
-// listStrictSelfEqual above it.
+// separate self-equality proofs above it.
 const (
 	listFinalizableMask int32 = 0xff
 	listStrictSelfEqual int32 = 1 << 8
+	listSelfEqual       int32 = 1 << 9
 )
 
 // StrictSelfEqualProven reports whether this list has already compared equal
@@ -196,14 +197,17 @@ func (s *sliceList) set(i int, v Value) *sliceList {
 	if i < 1 || i > len(s.elements) {
 		return s // Out of bounds - return unchanged
 	}
-	newElems := make([]Value, len(s.elements))
-	copy(newElems, s.elements)
-	newElems[i-1] = v
 	var out *sliceList
-	if size := int(s.byteSize.Load()); size > 0 {
-		out = newSliceListSized(newElems, size-cachedValueBytes(s.elements[i-1])+cachedValueBytes(v))
+	if len(s.elements) == 2 {
+		out = newSliceList2(s.elements[0], s.elements[1])
 	} else {
+		newElems := make([]Value, len(s.elements))
+		copy(newElems, s.elements)
 		out = newSliceList(newElems)
+	}
+	out.elements[i-1] = v
+	if size := s.byteSize.Load(); size > 0 {
+		out.byteSize.Store(size - int64(cachedValueBytes(s.elements[i-1])) + int64(cachedValueBytes(v)))
 	}
 	fin := s.finalizableState()
 	if fin == finalizableMaybe && s.elements[i-1].MayHoldFinalizable() {
@@ -275,9 +279,23 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	if start > end {
 		return emptyList
 	}
-	newElems := make([]Value, end-start+1)
+	n := end - start + 1
+	capacity := n
+	// Dropping the front is the first half of {@l[2..$], x}. Let the
+	// first append claim one spare slot under the usual alias rules.
+	if start == 2 && end == len(s.elements) {
+		capacity++
+	}
+	newElems := make([]Value, n, capacity)
 	copy(newElems, s.elements[start-1:end])
 	out := newSliceList(newElems)
+	if capacity > n {
+		out.watermark = new(atomic.Int64)
+		out.watermark.Store(int64(n))
+		if size := s.byteSize.Load(); size > 0 {
+			out.byteSize.Store(size - int64(cachedValueBytes(s.elements[0])))
+		}
+	}
 	// A derived slice from a cold list needs a resolved proof. Scan only
 	// the selected elements, since the source can be much larger.
 	state := s.cachedFinalizableState()
@@ -289,6 +307,9 @@ func (s *sliceList) slice(start, end int) *sliceList {
 }
 
 func (s *sliceList) equal(other *sliceList) bool {
+	if s == other && s.finalizable.Load()&listSelfEqual != 0 {
+		return true
+	}
 	if len(s.elements) != len(other.elements) {
 		return false
 	}
@@ -300,6 +321,9 @@ func (s *sliceList) equal(other *sliceList) bool {
 		if !a.Equal(b) {
 			return false
 		}
+	}
+	if s == other {
+		s.finalizable.Or(listSelfEqual)
 	}
 	return true
 }
@@ -577,16 +601,19 @@ func (v Value) Get(index int) Value {
 // Set returns a new list with the 1-based element set (COW).
 func (v Value) Set(index int, value Value) Value {
 	length := v.listLength()
-	if length >= indexedListMinLength {
+	if length >= 8 {
 		if index < 1 || index > length {
 			return v
 		}
-		if value.Type() == TYPE_INT && !v.MayHoldFinalizable() {
+		if !value.MayHoldFinalizable() && !v.MayHoldFinalizable() {
 			previous := v.Get(index)
-			if previous.Type() == TYPE_INT {
-				if previous == value {
-					return v
-				}
+			if previous == value {
+				return v
+			}
+			if value.Type() != TYPE_INT || previous.Type() != TYPE_INT {
+				return v.setListSlot(index, value)
+			}
+			if length >= indexedListMinLength {
 				return v.setListInteger(index, value)
 			}
 		}
@@ -687,7 +714,7 @@ func (v Value) Reverse() Value {
 // WAIF slot values. Use ValueBytes or a ValueSizer to include those values.
 func (v Value) ByteSize() int {
 	if v.n != 0 {
-		return v.indexedList().base.byteSizeOf()
+		return v.indexedList().byteSizeOf()
 	}
 	return v.denseList().byteSizeOf()
 }

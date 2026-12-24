@@ -1,7 +1,7 @@
 {
   "profile_id": "toast-stock-wsl-testdb",
   "implementation": "toaststunt",
-  "implementation_ref": "03af4fa2b53b418999f03566b646ee42bc7ea647",
+  "implementation_ref": "8efc1fc4a86b1f2fea5267c98c3046a8cce85795",
   "binary_path": "/root/src/toaststunt/build-release/moo",
   "build_system": "cmake",
   "runtime_os": "linux",

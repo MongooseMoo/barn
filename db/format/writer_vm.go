@@ -113,7 +113,14 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 	}
 
 	bound := orderedBoundLocalIndices(frame)
-	if err := w.writeIntLine("", int64(len(bound)), " variables"); err != nil {
+	// A player variable the program has no slot for follows the named
+	// locals; placeLocals takes it back out at restore.
+	inheritedPlayer := frame.PlayerVariable != nil && frame.Program.BuiltinSlots.Player == 0
+	count := len(bound)
+	if inheritedPlayer {
+		count++
+	}
+	if err := w.writeIntLine("", int64(count), " variables"); err != nil {
 		return err
 	}
 	for _, i := range bound {
@@ -122,6 +129,14 @@ func (w *Writer) writeVMFrame(frame task.VMFrameSnapshot, activation types.Activ
 			return err
 		}
 		if err := w.writeValue(frame.Locals[i]); err != nil {
+			return err
+		}
+	}
+	if inheritedPlayer {
+		if err := w.writeString("player"); err != nil {
+			return err
+		}
+		if err := w.writeValue(types.NewObj(*frame.PlayerVariable)); err != nil {
 			return err
 		}
 	}
@@ -507,10 +522,14 @@ func handlersValue(handlers []bytecode.Handler) types.Value {
 }
 
 func pendingErrorValue(pending task.VMErrorSnapshot) types.Value {
-	return types.NewList([]types.Value{
+	fields := []types.Value{
 		types.NewBool(pending.Present),
 		types.NewInt(int64(pending.Code)),
 		pending.Value,
 		types.NewInt(int64(pending.Reason)),
-	})
+	}
+	if pending.TraceDetails.Type() == types.TYPE_LIST {
+		fields = append(fields, pending.TraceDetails)
+	}
+	return types.NewList(fields)
 }

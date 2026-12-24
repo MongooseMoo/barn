@@ -34,6 +34,10 @@ func readingServer(t *testing.T) (*ConnectionManager, *InputProcessor) {
 // move pauses conn, sends its state through gob, and serves its socket from
 // a new connection manager.
 func move(t *testing.T, conn *Connection, current bool) (*Connection, *InputProcessor) {
+	return moveDuring(t, conn, current, nil)
+}
+
+func moveDuring(t *testing.T, conn *Connection, current bool, during func()) (*Connection, *InputProcessor) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -51,6 +55,9 @@ func move(t *testing.T, conn *Connection, current bool) (*Connection, *InputProc
 	var decoded connectionState
 	if err := gob.NewDecoder(&encoded).Decode(&decoded); err != nil {
 		t.Fatal(err)
+	}
+	if during != nil {
+		during()
 	}
 	conn.resumeReader(false)
 	cm, p := readingServer(t)
@@ -204,7 +211,83 @@ func TestRestoreConnectionIdentity(t *testing.T) {
 	}
 }
 
+func TestConnectionLifecycleAcrossHandover(t *testing.T) {
+	type registrations struct {
+		players, all []types.ObjID
+		count        int64
+		lookup       map[types.ObjID]int64
+	}
+	run := func(transfer bool) []registrations {
+		cm, p := readingServer(t)
+		socket, _ := socketPair(t)
+		c := cm.NewConnectionFromTransport(NewTCPTransport(socket))
+		var trace []registrations
+		record := func(move bool) {
+			if transfer && move {
+				state, err := c.state(cm.isCurrent(c))
+				if err != nil {
+					t.Fatal(err)
+				}
+				next, processor := readingServer(t)
+				next.nextConnID = cm.nextConnID
+				c, err = next.restoreConnection(arrivedSocket{conn: socket}, state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cm, p = next, processor
+			}
+			r := registrations{cm.ConnectedPlayers(false), cm.ConnectedPlayers(true), cm.ConnectionCount(), make(map[types.ObjID]int64)}
+			for _, key := range []types.ObjID{-2, -3, 9, 10} {
+				if conn := cm.GetConnection(key); conn != nil {
+					r.lookup[key] = conn.(*Connection).ID
+				}
+			}
+			trace = append(trace, r)
+		}
+		record(true)
+		p.loginPlayer(c, 9, false)
+		record(true)
+		if err := cm.SwitchPlayer(9, 10); err != nil {
+			t.Fatal(err)
+		}
+		record(true)
+		record(true)
+		old := c.ID
+		socket, _ = socketPair(t)
+		c = cm.NewConnectionFromTransport(NewTCPTransport(socket))
+		p.loginPlayer(c, 10, false)
+		record(false)
+		p.processDisconnect(command.InputEvent{ConnID: old})
+		record(false)
+		if cm.GetConnection(types.ObjID(-old)) != nil || cm.GetConnection(9) != nil || cm.GetConnection(10) != c {
+			t.Errorf("disconnect old: expected only replacement %d, got %+v", c.ID, trace[len(trace)-1])
+		}
+		record(true)
+		if cm.GetConnection(10) != c {
+			t.Fatal("lost replacement connection")
+		}
+		p.processDisconnect(command.InputEvent{ConnID: c.ID})
+		record(false)
+		return trace
+	}
+	want, got := run(false), run(true)
+	for i, step := range []string{"pre-login", "login", "switch", "repeat", "replace", "disconnect old", "move replacement", "disconnect replacement"} {
+		if !reflect.DeepEqual(want[i], got[i]) {
+			t.Errorf("%s: uninterrupted=%+v transferred=%+v", step, want[i], got[i])
+		}
+	}
+}
+
 func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
+	wantLines, wantReply := bufferedExchange(t, false)
+	gotLines, gotReply := bufferedExchange(t, true)
+	if !reflect.DeepEqual(gotLines, wantLines) || gotReply != wantReply {
+		t.Errorf("uninterrupted lines=%q reply=%q, transferred lines=%q reply=%q", wantLines, wantReply, gotLines, gotReply)
+	}
+}
+
+func bufferedExchange(t *testing.T, transfer bool) ([]string, string) {
+	t.Helper()
 	socket, client := socketPair(t)
 	cm, p := readingServer(t)
 	now := time.Now().Round(0)
@@ -236,12 +319,23 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 			t.Fatal("the reader never waited for room")
 		}
 	}
-	moved, next := move(t, conn, true)
+	during := func() {
+		if _, err := fmt.Fprintln(client, "during transfer"); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, "during transfer")
+	}
+	moved, next := conn, p
+	if transfer {
+		moved, next = moveDuring(t, conn, cm.isCurrent(conn), during)
+	} else {
+		during()
+	}
 	if moved.ID != 9 || next.connManager.playerConns[5] != moved {
 		t.Error("the connection is not registered as it was")
 	}
 	var got []string
-	for len(p.inputQueue) > 0 {
+	for transfer && len(p.inputQueue) > 0 {
 		got = append(got, (<-p.inputQueue).Line)
 	}
 	for len(got) < len(want) {
@@ -255,6 +349,18 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("read %q, want %q", got, want)
+	}
+	if _, err := fmt.Fprintln(client, "after transfer"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case input := <-next.inputQueue:
+		input.Complete()
+		if input.Line != "after transfer" {
+			t.Fatalf("extra line after transfer: %q", input.Line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no line after transfer")
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -280,6 +386,9 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := make([]byte, len("held\xffout"))
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "held\xffout" {
 		t.Errorf("client got %q, %v", reply, err)
 	}
@@ -294,4 +403,5 @@ func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("nothing was read after the pause")
 	}
+	return got, string(reply)
 }

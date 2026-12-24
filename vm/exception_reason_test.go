@@ -24,6 +24,9 @@ func reasonFrameProgram(t *testing.T, code string) (*VM, types.Result) {
 	machine := NewVM(store, newTestSessionWithTaskManager(registry))
 	machine.Context = task.NewContext()
 	machine.Task = task.NewState(1, 0, 30_000, 10)
+	machine.Task.PushFrame(types.ActivationFrame{
+		This: types.ObjNothing, ThisValue: types.None, VerbLoc: types.ObjNothing, IsEvalFrame: true,
+	})
 	machine.MaxStackDepth = 1
 	machine.Resumable = true
 	return machine, machine.Run(program)
@@ -128,6 +131,9 @@ func TestExceptionReasonPendingFinallyRetryAndCheckpoint(t *testing.T) {
 	if !ok || pending.Reason != types.ExceptionReasonFrameDepth || pending.Value.Len() != 4 {
 		t.Fatalf("pending error = %#v, want unchanged four-field tuple and frame reason", frame.PendingReasons[len(frame.PendingReasons)-1].Error)
 	}
+	if pending.TraceDetails.Type() != types.TYPE_LIST || pending.TraceDetails.Len() == 0 || !pending.TraceDetails.Get(1).Get(1).Truthy() {
+		t.Fatal("missing pending traceback details")
+	}
 	snapshot := machine.PersistenceVMSnapshot()
 	checkpoint := machine.CheckpointForRetry()
 	frame.PendingReasons[len(frame.PendingReasons)-1].Error = VMException{Code: types.E_MAXREC, Value: types.None}
@@ -155,6 +161,9 @@ func TestExceptionReasonPendingFinallyRetryAndCheckpoint(t *testing.T) {
 	saved := loaded.SuspendedTasks[0].Snapshot.VM
 	if saved.Frames[0].PendingReasons[0].Error.Reason != types.ExceptionReasonFrameDepth {
 		t.Fatal("checkpoint lost pending native reason")
+	}
+	if !saved.Frames[0].PendingReasons[0].Error.TraceDetails.Equal(pending.TraceDetails) {
+		t.Fatal("checkpoint changed pending traceback details")
 	}
 	ctx := task.NewContext()
 	ctx.Store = machine.Store

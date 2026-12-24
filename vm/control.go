@@ -62,14 +62,23 @@ func NewForkVM(store *dbstore.Store, session *builtins.Session, taskID int64, fo
 }
 
 // InheritForkEnvironment gives a fork child's frame the forking activation's
-// args and caller, which its environment carries under the built-in names
-// when the body does not name them.
+// args, caller and player variable, which its environment carries under the
+// built-in names when the body does not name them.
 func InheritForkEnvironment(frame *StackFrame, variables map[string]types.Value) {
 	if args, ok := variables["args"]; ok && args.Type() == types.TYPE_LIST {
 		frame.Args = splicedArgs(args)
 	}
 	if caller, ok := variables["caller"]; ok && caller.Type() != types.TYPE_OBJ {
 		frame.CallerValue = &caller
+	}
+	// A body that never names player still passes the forking activation's
+	// player variable to the verbs it calls (Toast's fork copies rt_env;
+	// call_verb2 reads it for a wizard). Only a value other than the
+	// activation's player needs keeping.
+	if player, ok := variables["player"]; ok && player.Type() == types.TYPE_OBJ &&
+		player.Obj() != frame.Player && frame.Program.BuiltinSlots.Player == 0 {
+		inherited := player.Obj()
+		frame.PlayerVariable = &inherited
 	}
 }
 

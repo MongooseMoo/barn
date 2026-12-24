@@ -65,5 +65,6 @@ func (slice *taskSliceExecution) CheckpointExternalIO(machine *vm.VM) {
 	state.rebuildVM = func() *vm.VM { cp.Restore(machine); return machine }
 	slice.retryState = state
 	slice.sliceEntryTicks = machine.Ticks
+	slice.sliceEntryCPU = slice.task.CPUSpent()
 	slice.suffixStart = time.Now()
 }

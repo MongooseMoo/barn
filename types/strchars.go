@@ -83,9 +83,25 @@ func SplitChars(s string) []string {
 	return chars
 }
 
+// StrSlice returns characters [from, to) of a string with validated bounds.
+// A contiguous slice of one-byte characters cannot contain a multibyte rune.
+// Preserve that fact so each new offset needs no scan or weak cache entry.
+func (v Value) StrSlice(from, to int) Value {
+	s := v.Str()
+	if !v.StrIsSingleByte() {
+		return NewStr(CharSlice(s, from, to))
+	}
+	part := NewStr(s[from:to])
+	part.singleByte = from != to
+	return part
+}
+
 // StrCharLen returns the character count of a TYPE_STR value.
 func (v Value) StrCharLen() int {
 	_ = payloadTag[v.tag^int32(TYPE_STR)]
+	if v.singleByte {
+		return int(v.n)
+	}
 	if v.n == 0 {
 		if v.ref == nil {
 			return 0

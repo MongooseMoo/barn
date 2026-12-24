@@ -489,9 +489,7 @@ func (s *Server) mainLoop(signals <-chan os.Signal) error {
 			if err := s.panicError(); err != nil {
 				return s.shutdownAfterPanic(err, true)
 			}
-			if err := s.checkpoint(); err != nil {
-				slog.Error("checkpoint failed", slog.Any("err", err))
-			}
+			_ = s.checkpoint() // The error is logged before the completion hook.
 		case conn := <-s.successors:
 			if err := s.panicError(); err != nil {
 				_ = conn.Close()
@@ -596,6 +594,13 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 	start := time.Now()
 
 	if err := s.dumpCheckpoint(begin, ordinary, mode); err != nil {
+		// Other tasks can observe the hook's effects immediately. Make the
+		// diagnostic available before the hook reports failure to the world.
+		if mode == checkpointRunning {
+			slog.Error("checkpoint failed", slog.Any("err", err))
+		} else {
+			slog.Error("final checkpoint failed", slog.Any("err", err))
+		}
 		_ = s.callCheckpointFinished(false)
 		flightrecorder.Checkpoint(time.Since(start))
 		return err
@@ -715,16 +720,15 @@ func (s *Server) shutdownWithCheckpoint(begin checkpointFactory) error {
 
 	// Final checkpoint (unless checkpointing was explicitly disabled)
 	if s.checkpointInterval > 0 || signalShutdown {
-		var err error
 		if signalShutdown {
 			start := time.Now()
-			err = s.dumpCheckpoint(begin, true, checkpointTerminal)
+			err := s.dumpCheckpoint(begin, true, checkpointTerminal)
 			flightrecorder.Checkpoint(time.Since(start))
+			if err != nil {
+				slog.Error("final checkpoint failed", slog.Any("err", err))
+			}
 		} else {
-			err = s.checkpointWith(begin, true, checkpointTerminal)
-		}
-		if err != nil {
-			slog.Error("final checkpoint failed", slog.Any("err", err))
+			_ = s.checkpointWith(begin, true, checkpointTerminal)
 		}
 	} else {
 		slog.Info("final checkpoint skipped (checkpointing disabled)")

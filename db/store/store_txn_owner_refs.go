@@ -83,14 +83,15 @@ func (tx *StoreTxn) OwnerReferences(owner types.ObjID) (objects []types.ObjID, v
 	}
 	s.owners.searches.Add(1)
 	var candidates []types.ObjID
+	bases := make(map[*propBase]bool)
 	s.mu.RLock()
 	s.dir.forEachLiveObject(func(obj *Object) {
-		if objectOwnsAny(obj, owner) {
+		if mayHoldOwner(obj, owner, bases) {
 			candidates = append(candidates, obj.id)
 		}
 	})
 	s.anonObjects.all(func(slot *objectSlot) bool {
-		if obj := slot.ptr.Load(); validLiveObject(obj) && objectOwnsAny(obj, owner) {
+		if obj := slot.ptr.Load(); validLiveObject(obj) && mayHoldOwner(obj, owner, bases) {
 			candidates = append(candidates, obj.id)
 		}
 		return true
@@ -132,7 +133,11 @@ func (tx *StoreTxn) OwnerReferences(owner types.ObjID) (objects []types.ObjID, v
 	return objects, verbs, props
 }
 
-func objectOwnsAny(obj *Object, owner types.ObjID) bool {
+// mayHoldOwner reports whether obj, a verb or a property slot of it can have
+// this owner. It is always true when one does. bases remembers the answer for
+// each shared base during one search: far more objects than bases exist, and
+// almost all their slots are in the base.
+func mayHoldOwner(obj *Object, owner types.ObjID, bases map[*propBase]bool) bool {
 	if obj.owner == owner {
 		return true
 	}
@@ -141,10 +146,19 @@ func objectOwnsAny(obj *Object, owner types.ObjID) bool {
 			return true
 		}
 	}
-	for _, prop := range obj.properties.all() {
-		if prop.owner == owner {
+	s := obj.properties.s
+	if s == nil {
+		return false
+	}
+	if s.base != nil {
+		holds, known := bases[s.base]
+		if !known {
+			holds = slices.Contains(s.base.owners, owner)
+			bases[s.base] = holds
+		}
+		if holds {
 			return true
 		}
 	}
-	return false
+	return s.set.hasOwner(owner) || s.over.hasOwner(owner)
 }

@@ -36,13 +36,20 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	conn := resolveConnection(ctx, player)
-	if len(args) == 0 {
-		inputConn, ok := conn.(lastInputTaskConnection)
-		if !ok || inputConn.LastInputTaskID() != ctx.Task.ID {
-			return types.Err(types.E_PERM)
+	var connectionID, lastInputTaskID int64
+	offline := false
+	if conn == nil {
+		_, _, lastInputTaskID, offline = offlineInput(ctx, player)
+	} else {
+		connectionID = conn.ConnectionID()
+		if inputConn, ok := conn.(lastInputTaskConnection); ok {
+			lastInputTaskID = inputConn.LastInputTaskID()
 		}
 	}
-	if conn == nil {
+	if len(args) == 0 && lastInputTaskID != ctx.Task.ID {
+		return types.Err(types.E_PERM)
+	}
+	if conn == nil && !offline {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -64,14 +71,18 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 			FlushPendingEffects(ctx)
 		}
 	}
-	if nonblocking {
+	if nonblocking || offline {
 		if line, ok := ctx.Session.takeHeldCommand(player); ok {
 			return types.Ok(types.NewStr(line))
 		}
 		if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
-			if line, found := queue.ReadPendingInput(player, conn.ConnectionID()); found {
+			if line, found := queue.ReadPendingInput(player, connectionID); found {
 				return types.Ok(types.NewStr(line))
 			}
+		}
+		if offline {
+			// No line can arrive (tasks.cc is_out_of_input).
+			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewInt(0))
 	}
@@ -289,7 +300,13 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	port := args[1].Int()
-	if port < 0 || port > 65535 {
+	// Toast reports a failed service lookup for a negative port as E_QUOTA.
+	if port < 0 {
+		return types.Err(types.E_QUOTA)
+	}
+	// Deliberate difference from Toast on Linux: never wrap a service
+	// number to 16 bits and listen on a port the caller did not request.
+	if port > 65535 {
 		return types.Err(types.E_INVARG)
 	}
 

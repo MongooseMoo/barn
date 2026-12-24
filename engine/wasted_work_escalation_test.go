@@ -148,6 +148,27 @@ func TestForkedRunCheapLostAttemptRetriesOptimistically(t *testing.T) {
 	}
 }
 
+// A task the server started itself (#0:server_started resuming after a
+// suspend) is neither a fork nor a command. It escalates like a fork: nobody
+// waits for it, and optimistic reruns would repeat its whole slice up to
+// escalateAfterAttempts times.
+func TestServerTaskEscalatesAfterExpensiveLostAttempt(t *testing.T) {
+	f := newWastedWorkFixture(t, func(_ int, ctx *builtins.Execution) bool {
+		return !ctx.StoreTxn.IsCommitGateExempt()
+	})
+	queued := NewTaskFull(8122, 0, compileTestProgram(t, f.s.registry, "suspend(0);\n"+wastedWorkBody(2*escalateAfterWastedTicks)+"return before;\n"), wastedWorkTicksLimit, 120)
+	queued.This, queued.VerbName = 0, "server_started"
+	makeTestWizard(queued.Context, f.store)
+	runSQLiteTaskToCompletion(t, f.s, queued)
+	if len(f.used) != 2 || f.store.CommitRetries() != 1 || f.store.CommitEscalations() != 1 {
+		t.Fatalf("attempts=%d retries=%d escalations=%d, want 2, 1 and 1", len(f.used), f.store.CommitRetries(), f.store.CommitEscalations())
+	}
+	if queued.Result.Flow != types.FlowReturn || queued.Result.Val.Int() != 10 || readRootV(t, f.store) != 11 {
+		t.Fatalf("result=%+v v=%d, want return 10 and v=11", queued.Result, readRootV(t, f.store))
+	}
+	assertCommitGateReleased(t, f.store)
+}
+
 // A player command that loses after executing at least
 // escalateAfterWastedTicks retries optimistically: escalating heavy commands
 // serialized the server at 16 players.
