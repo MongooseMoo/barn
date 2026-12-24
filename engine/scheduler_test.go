@@ -755,3 +755,23 @@ func TestDispatchRunsBatchableWorkBesideALongSoloSlice(t *testing.T) {
 		t.Fatalf("task %d settled, want %d", id, soloNext)
 	}
 }
+
+// A scan can read the clock, then wait while a slice resumes one task, forks
+// another and ends. Both are ready to that scan, the resumed one first.
+func TestScanThatPredatesResumeSelectsItBeforeTheFork(t *testing.T) {
+	s := newScheduler(1, func(*Task) bool { return false }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	began := time.Now()
+	resumer := testTask(1, began)
+	target := testTask(2, began)
+	target.SetVM(&vm.VM{}) // Readiness marker, never executed.
+	target.SuspendIndefinite()
+	fork := testTask(3, began)
+	s.Enqueue(fork)
+	for !time.Now().After(began) {
+	}
+	s.ResumeAtRow(target, 1, types.NewInt(0), &resumer.State, 0, began.Add(-1))
+	if ready := s.Ready(began, nil); len(ready) != 2 || ready[0] != target || ready[1] != fork {
+		t.Fatalf("ready = %v, want the resumed task, then the fork", ready)
+	}
+}
