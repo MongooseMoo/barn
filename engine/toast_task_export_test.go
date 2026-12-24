@@ -814,3 +814,33 @@ func TestReloadedForkBodyKeepsItsVerbsVariables(t *testing.T) {
 		rt.Stop()
 	}
 }
+
+// Toast leaves the ":" of a waif verb's name out of the verb variable and
+// keeps it in the activation (execute.cc call_verb2).
+func TestExportedWaifVerbVariableHasNoColon(t *testing.T) {
+	store := newToastExportStore(t, nil)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	outcome := rt.Eval(2, []string{
+		`player.programmer = 1;`,
+		`c = create(#-1);`,
+		`add_verb(c, {player, "xd", "new"}, {"this", "none", "this"});`,
+		`set_verb_code(c, "new", {"return new_waif();"});`,
+		`add_verb(c, {player, "xd", ":nap"}, {"this", "none", "this"});`,
+		`set_verb_code(c, ":nap", {"suspend(100);"});`,
+		`#0.log = c:new();`,
+	})
+	if outcome.Panic != nil || outcome.Result.Flow != types.FlowReturn {
+		t.Fatalf("setup eval: %+v", outcome)
+	}
+	suspended := pauseBarnTask(t, rt, "#0.log:nap();")
+	rt.Stop()
+	frames := suspended[0].VM.Frames
+	frame := frames[len(frames)-1]
+	if frame.Native == nil || frame.Verb != ":nap" {
+		t.Fatalf("top frame is verb %q, native %v; want :nap in Toast's form", frame.Verb, frame.Native)
+	}
+	index := slices.Index(frame.Program.VarNames, "verb")
+	if index < 0 || !frame.Locals[index].Equal(types.NewStr("nap")) {
+		t.Fatalf("variables %v = %v, want verb = \"nap\"", frame.Program.VarNames, frame.Locals)
+	}
+}

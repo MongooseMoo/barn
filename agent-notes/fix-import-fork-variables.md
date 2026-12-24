@@ -26,6 +26,10 @@ Fix in `compiler/native_import.go` and `compiler/lower.go`, test in
   task_stack() with variables shows them.
 - The body is now lowered with the whole verb's variables declared first. The
   built-in variables are left out: the frame holds those outside its locals.
+- The same comparison showed a waif verb's `verb` variable written with its
+  ":". Toast keeps the ":" only in the activation (execute.cc call_verb2), so
+  the export now leaves it out; test `TestExportedWaifVerbVariableHasNoColon`.
+- Two tasks still differ in `player`; pull request 2400 fixes those.
 - Limit: a fork-body task saved by an earlier Barn in Barn's own frame form is
   matched against its recompiled program, whose variable list has changed.
   Tasks saved in Toast's form, the normal case, are not affected.
