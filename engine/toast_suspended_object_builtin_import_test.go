@@ -1,18 +1,21 @@
 package engine
 
 import (
-	"sort"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
 const (
 	toastSuspendedObjectBuiltinFixture = "testdata/toast-suspended-object-builtin.db"
 	toastSuspendedObjectBuiltinHash    = "1f9137836d83264523564fc0ff74060ae58c7676e434d20d42bc109d70f00152"
-	toastObjectContinuationDropMessage = "dropped suspended task: Toast create/recreate/recycle continuation (#981)"
+	toastObjectContinuationDropMessage = "dropped suspended task: Toast create/recreate/recycle continuation of an anonymous object (#981)"
 )
 
 // toastSuspendedObjectBuiltinTasks returns the fixture's object-builtin task
@@ -38,11 +41,53 @@ func toastSuspendedObjectBuiltinTasks(t *testing.T, store *dbstore.Store) ([]int
 	return builtinTasks, other.Int()
 }
 
-// Toast boots a checkpoint holding a task suspended inside a verb that create,
-// recreate or recycle called (directly or through call_function), and Barn
-// cannot convert Toast's state for it (#981). Barn boots, drops only those
-// tasks with an ERROR record, and restores every other task.
-func TestToastSuspendedObjectBuiltinTasksAreDroppedAtBoot(t *testing.T) {
+// resumeToastSuspendedObjectBuiltins restores all six tasks and runs the five
+// object-builtin ones to completion. Each hook must continue past suspend(),
+// create and recreate must return an object and recycle an integer to the fork
+// that called them, and both recycled objects must be gone.
+func resumeToastSuspendedObjectBuiltins(t *testing.T, database *dbformat.Database, store *dbstore.Store) {
+	t.Helper()
+	builtinTasks, other := toastSuspendedObjectBuiltinTasks(t, store)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	defer rt.Stop()
+	rt.Session().LoadServerOptionsFromStore(store)
+	rt.Session().LoadProtectedBuiltinsFromStore(store)
+	if err := rt.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetTask(other) == nil {
+		t.Fatalf("unrelated suspended task %d was not restored", other)
+	}
+	entered := strings.Repeat(`, "hook entered"`, 5)[2:]
+	want := "{" + entered
+	for index, returned := range []string{
+		`"create", 1`, `"recreate", 1`, `"recycle", 0`, `"call_function create", 1`, `"call_function recycle", 0`,
+	} {
+		restored := rt.GetTask(builtinTasks[index])
+		if restored == nil {
+			t.Fatalf("task %d (%s) was not restored", builtinTasks[index], returned)
+		}
+		if err := rt.ResumeTask(builtinTasks[index], types.NewInt(0)); err != nil {
+			t.Fatal(err)
+		}
+		driveNativeImportedContinuation(t, rt, restored)
+		want += `, "hook continued", {"builtin returned", ` + returned + `}`
+		marks, code := store.DirectTxn().PropertyValue(0, "oc_marks")
+		if code != types.E_NONE || marks.String() != want+"}" {
+			t.Fatalf("after %s: marks=%s error=%s, want %s}", returned, marks, code, want)
+		}
+	}
+	for object, valid := range map[types.ObjID]bool{11: true, 12: false, 13: false, 14: true, 15: true} {
+		if store.DirectTxn().Valid(object) != valid {
+			t.Errorf("#%d valid=%t, want %t", object, !valid, valid)
+		}
+	}
+}
+
+// Toast saves create's, recreate's and recycle's continuation as the object's
+// number on the frame of the verb each called. Barn finishes the builtin from
+// it, called directly or through call_function.
+func TestToastSuspendedObjectBuiltinTasksFinish(t *testing.T) {
 	database := loadNativeImportFixture(t, toastSuspendedObjectBuiltinFixture, toastSuspendedObjectBuiltinHash)
 	if len(database.SuspendedTasks) != 6 {
 		t.Fatalf("native suspended tasks=%d, want 6", len(database.SuspendedTasks))
@@ -51,12 +96,90 @@ func TestToastSuspendedObjectBuiltinTasksAreDroppedAtBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resumeToastSuspendedObjectBuiltins(t, database, store)
+}
+
+// Barn writes those tasks as Toast does: importing Toast's checkpoint and
+// writing it out again gives every frame Toast's pcs, stack and builtin state,
+// and the tasks finish from that file too.
+func TestToastSuspendedObjectBuiltinTasksExportToastState(t *testing.T) {
+	database := loadNativeImportFixture(t, toastSuspendedObjectBuiltinFixture, toastSuspendedObjectBuiltinHash)
+	toast := make(map[int64]*task.VMSnapshot)
+	for _, saved := range loadNativeImportFixture(t, toastSuspendedObjectBuiltinFixture, toastSuspendedObjectBuiltinHash).SuspendedTasks {
+		toast[saved.Snapshot.ID] = saved.Snapshot.VM
+	}
+	store, err := database.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := newTestRuntimeWithBuiltins(t, store)
+	rt.Session().LoadServerOptionsFromStore(store)
+	rt.Session().LoadProtectedBuiltinsFromStore(store)
+	if err := rt.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
+		rt.Stop()
+		t.Fatal(err)
+	}
+	_, suspended := rt.TaskSnapshots()
+	rt.Stop()
+	if len(suspended) != len(toast) {
+		t.Fatalf("checkpoint holds %d tasks, want %d", len(suspended), len(toast))
+	}
+	for _, snapshot := range suspended {
+		want := toast[snapshot.ID]
+		if len(snapshot.VM.Frames) != len(want.Frames) {
+			t.Fatalf("task %d has %d frames, want %d", snapshot.ID, len(snapshot.VM.Frames), len(want.Frames))
+		}
+		for index, frame := range snapshot.VM.Frames {
+			if frame.Native == nil {
+				t.Fatalf("task %d frame %d was not written in Toast's form", snapshot.ID, index)
+			}
+			expected := want.Frames[index]
+			if frame.IP != expected.IP || frame.BuiltinPC != expected.BuiltinPC || len(frame.Stack) != len(expected.Stack) {
+				t.Errorf("task %d frame %d pc/builtin pc/stack = %d/%d/%v, want Toast's %d/%d/%v", snapshot.ID, index,
+					frame.IP, frame.BuiltinPC, frame.Stack, expected.IP, expected.BuiltinPC, expected.Stack)
+			}
+			// Under call_function Barn no longer knows recreate from create;
+			// this file's call is to create.
+			if !reflect.DeepEqual(frame.Native.Builtin, expected.Native.Builtin) {
+				t.Errorf("task %d frame %d builtin = %+v, want Toast's %+v", snapshot.ID, index, frame.Native.Builtin, expected.Native.Builtin)
+			}
+		}
+	}
+	path := filepath.Join(t.TempDir(), "barn.db")
+	if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := dbformat.LoadDatabase(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadedStore, err := reloaded.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeToastSuspendedObjectBuiltins(t, reloaded, reloadedStore)
+}
+
+// Toast saves an anonymous object as its address in the process that wrote the
+// file. Barn drops only the tasks that continue with one, with an ERROR record,
+// and restores every other task.
+func TestToastSuspendedAnonymousObjectBuiltinTasksAreDroppedAtBoot(t *testing.T) {
+	database := loadNativeImportFixture(t, toastSuspendedObjectBuiltinFixture, toastSuspendedObjectBuiltinHash)
+	store, err := database.NewStoreFromDatabase()
+	if err != nil {
+		t.Fatal(err)
+	}
 	builtinTasks, other := toastSuspendedObjectBuiltinTasks(t, store)
+	for _, saved := range database.SuspendedTasks {
+		if saved.Snapshot.ID != other {
+			// The verb's this, as Toast saves it for an anonymous object.
+			saved.Snapshot.VM.Frames[1].ThisValue = types.NewAnon(900)
+		}
+	}
 	rt := newTestRuntimeWithBuiltins(t, store)
 	defer rt.Stop()
 	rt.Session().LoadServerOptionsFromStore(store)
 	rt.Session().LoadProtectedBuiltinsFromStore(store)
-
 	var loadErr error
 	records := captureRecords(t, func() { loadErr = rt.LoadSuspendedTasks(database.SuspendedTasks) })
 	if loadErr != nil {
@@ -67,50 +190,22 @@ func TestToastSuspendedObjectBuiltinTasksAreDroppedAtBoot(t *testing.T) {
 	}
 	for _, id := range builtinTasks {
 		if rt.GetTask(id) != nil {
-			t.Errorf("object-builtin task %d was restored, want dropped", id)
+			t.Errorf("task %d was restored, want dropped", id)
 		}
 	}
-
-	var dropped []int64
-	var builtinNames []string
+	if len(records) != len(builtinTasks) {
+		t.Fatalf("%d records, want %d: %v", len(records), len(builtinTasks), records)
+	}
 	for _, record := range records {
-		if record["msg"] != toastObjectContinuationDropMessage {
+		if reason, _ := record["reason"].(string); record["msg"] != toastObjectContinuationDropMessage ||
+			record["level"] != "ERROR" || !strings.Contains(reason, "anonymous object") {
 			t.Errorf("unexpected record %#v", record)
-			continue
 		}
-		if record["level"] != "ERROR" {
-			t.Errorf("drop record level=%v, want ERROR", record["level"])
-		}
-		id, _ := record["task_id"].(float64)
-		dropped = append(dropped, int64(id))
-		name, _ := record["builtin"].(string)
-		builtinNames = append(builtinNames, name)
-		if _, ok := record["programmer"]; !ok {
-			t.Errorf("drop record does not name the programmer: %#v", record)
-		}
-		if reason, _ := record["reason"].(string); !strings.Contains(reason, "#981") {
-			t.Errorf("drop record reason=%q, want it to cite #981", reason)
-		}
-	}
-	sort.Slice(dropped, func(i, j int) bool { return dropped[i] < dropped[j] })
-	want := append([]int64(nil), builtinTasks...)
-	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
-	if len(dropped) != len(want) {
-		t.Fatalf("dropped tasks=%v, want %v", dropped, want)
-	}
-	for index := range want {
-		if dropped[index] != want[index] {
-			t.Fatalf("dropped tasks=%v, want %v", dropped, want)
-		}
-	}
-	sort.Strings(builtinNames)
-	if got := strings.Join(builtinNames, " "); got != "call_function(create) call_function(recycle) create recreate recycle" {
-		t.Errorf("dropped builtins=%q", got)
 	}
 }
 
-// Only Toast's exact create/recreate/recycle state is dropped. Any other
-// builtin state Barn cannot convert still refuses the checkpoint.
+// Only Toast's exact create/recreate/recycle state is converted. Any other
+// builtin state still refuses the checkpoint.
 func TestToastSuspendedObjectBuiltinWithOtherStateStillRefuses(t *testing.T) {
 	database := loadNativeImportFixture(t, toastSuspendedObjectBuiltinFixture, toastSuspendedObjectBuiltinHash)
 	changed := 0

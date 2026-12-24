@@ -9,7 +9,6 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent / "cross-engine-checkpoint.sh"
-CONVERTED = "barn-first-toast-loadable-suite"
 
 # Stands in for cross-engine-session.sh: records its direction and the
 # arguments that tell the suite sessions from the local ones.
@@ -20,13 +19,6 @@ for arg in "$@"; do
     case "$arg" in --candidate-root=*) kind=local ;; esac
 done
 echo "$direction-$kind" >> "$(dirname "$0")/../sessions.log"
-if [ "$direction" = barn-first-toast-loadable ]; then
-    echo "wrote probe.db.new: 0 queued, 0 suspended or interrupted tasks, 0 connections, ${PROBE_OMISSIONS:-0} tasks omitted for Toast" >> "$TOAST_LOADABLE_LOG"
-    for op in create "${SECOND_OPERATION:-recreate}"; do
-        echo "omitted task 18: #-1:, this #-1: frame 1 (#4:initialize): $op: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint"
-        echo "wrote back.db.new: 0 queued, 1 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast"
-    done >> "$TOAST_LOADABLE_LOG"
-fi
 if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
     mkdir -p "$BARN_CHECKPOINT_LOG_DIR/1234"
     printf '%s\n' '{"time":"now","level":"INFO","msg":"initiating shutdown","message":"private input"}' \
@@ -65,7 +57,7 @@ class CrossEngineCheckpointTests(unittest.TestCase):
     def test_without_a_selector_all_four_sessions_run_in_order(self):
         result, sessions = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sessions, ["barn-first-suite", CONVERTED, "barn-first-local", "toast-first-suite", "toast-first-local"])
+        self.assertEqual(sessions, ["barn-first-suite", "barn-first-local", "toast-first-suite", "toast-first-local"])
 
     def test_a_selector_runs_only_that_session(self):
         for session in ("barn-first-suite", "barn-first-local", "toast-first-suite", "toast-first-local"):
@@ -73,26 +65,12 @@ class CrossEngineCheckpointTests(unittest.TestCase):
                 (self.root / "sessions.log").unlink(missing_ok=True)
                 result, sessions = self.run_script("--session", session)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(sessions, [session, CONVERTED] if session == "barn-first-suite" else [session])
-
-    def test_transfer_requires_both_expected_omissions(self):
-        result, _ = self.run_script("--session", "barn-first-suite", env={**os.environ, "SECOND_OPERATION": "create"})
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("unexpected checkpoint omissions", result.stderr)
-
-    def test_probe_must_keep_every_task(self):
-        result, _ = self.run_script("--session", "barn-first-suite", env={**os.environ, "PROBE_OMISSIONS": "1"})
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("unexpected checkpoint omissions", result.stderr)
-
-    def test_failed_transfer_fails_barn_first_suite(self):
-        result, _ = self.run_script("--session", "barn-first-suite", env={**os.environ, "FAIL_SESSION": CONVERTED})
-        self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(sessions, [session])
 
     def test_a_failed_session_fails_the_script_after_the_rest_ran(self):
         result, sessions = self.run_script(env={**os.environ, "FAIL_SESSION": "barn-first-local"})
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(len(sessions), 5)
+        self.assertEqual(len(sessions), 4)
 
     def test_failed_session_keeps_only_barn_lifecycle_records(self):
         evidence = self.root / "evidence"
@@ -102,7 +80,7 @@ class CrossEngineCheckpointTests(unittest.TestCase):
             "BARN_CHECKPOINT_EVIDENCE_DIR": str(evidence),
         })
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(len(sessions), 5)
+        self.assertEqual(len(sessions), 4)
         retained = evidence / "barn-first-local.jsonl"
         self.assertEqual(list(evidence.iterdir()), [retained])
         records = [json.loads(line) for line in retained.read_text().splitlines()]

@@ -49,7 +49,7 @@ func (s *Runtime) LoadSuspendedTasks(suspended []*dbformat.SuspendedTask) error 
 		case errors.As(err, &objectContinuation):
 			// Toast boots this checkpoint; Barn cannot resume the task, so it
 			// is dropped as a program mismatch is, and the server keeps booting.
-			slog.Error("dropped suspended task: Toast create/recreate/recycle continuation (#981)",
+			slog.Error("dropped suspended task: Toast create/recreate/recycle continuation of an anonymous object (#981)",
 				savedTaskAttrs(saved.Snapshot,
 					slog.String("builtin", objectContinuation.Builtin),
 					slog.String("reason", objectContinuation.Error()))...)

@@ -46,7 +46,7 @@ not been run.
 
    ```
    read: 0 queued, 13 suspended or interrupted tasks, 0 connections
-   omitted task 18: #-1:, this #-1: frame 1 (#4:initialize): create: stock Toast does not resume a create, recreate or recycle continuation from its checkpoint
+   omitted task 18: #-1:, this #-1: frame 1 (#4:initialize): create: Toast has no form for a create, recreate or recycle continuation of an anonymous object
    ...
    wrote back.db.new: 0 queued, 6 suspended or interrupted tasks, 0 connections, 7 tasks omitted for Toast
    ```
@@ -64,10 +64,11 @@ not been run.
 
    `back.db.new.waifids` is Barn's sidecar; Toast does not read it.
 
-3. **Start Toast on the copy** with the Mongoose build the live game runs,
-   `1a5957fc8fe57162d10b4e8e8324b586b8510b6c`
-   (`profiles/toast/mongoose-1a5957f-wsl-testdb.json`,
-   `docs/mongoose-conformance.md`):
+3. **Start Toast on the copy** with a build of the `mongoose` branch at
+   `b9feffe652680a0010111232e554f09cd6d86b7b` or later
+   (MongooseMoo/toaststunt#28). An older build, `1a5957f` included, overruns
+   its stack when it loads a task suspended inside `recycle()` and does not
+   finish `create()`, `recreate()` or `recycle()` correctly after the load:
 
    ```
    moo back.db.new toast-out.db PORT
@@ -81,9 +82,10 @@ saved frame as its own and stops the whole load at the first one it cannot
 read. Reasons that a test has produced (`internal/dbtool/toast_loadable_test.go`):
 
 - A task suspended inside a verb that `create()`, `recreate()` or `recycle()`
-  called (`initialize`, the object's `recycle`), directly or through
-  `call_function`: `ErrToastLosesObjectContinuation`. Stock Toast does not
-  resume its own form of these continuations correctly (issue #981).
+  called on an anonymous object (`initialize`, the object's `recycle`),
+  directly or through `call_function`: `ErrToastLosesObjectContinuation`.
+  Toast's form holds only an object number. For a numbered object the task is
+  written in Toast's form (issue #981).
 - A task suspended in a WAIF's `_set_index` verb (`w[i] = v`):
   "instruction position N is not paused at a call".
 
@@ -102,9 +104,8 @@ yet.
 
 A left-out task is gone on Toast: it does not resume, and whatever it would
 have done after its suspension does not happen. The objects it created or was
-recycling stay as they were at the checkpoint (an object whose `recycle` verb
-was suspended is still valid; an object `create()` made before `initialize`
-suspended exists).
+recycling stay as they were at the checkpoint (an anonymous object whose
+`recycle` verb was suspended is still valid).
 
 Queued (forked, not yet started) tasks are written as source and always kept.
 

@@ -340,10 +340,10 @@ func TestBarnSuspendedTaskShapesCheckpointAsToastFrames(t *testing.T) {
 
 const (
 	toastFormProgram = "#0.log = {@#0.log, \"toast\"};\nsuspend(100);\n#0.log = {@#0.log, \"toast resumed\"};"
-	// Paused in the :initialize a create calls (barnFormVerbs), a continuation
-	// stock Toast does not resume from its checkpoint, so Barn keeps the task
-	// in its own frame form.
-	barnFormProgram = "#0.other = {@#0.other, \"body\"};\ncreate(#0);\n#0.other = {@#0.other, \"resumed\"};"
+	// Paused in the :initialize a create of an anonymous object calls
+	// (barnFormVerbs), a continuation Toast has no form for, so Barn keeps the
+	// task in its own frame form.
+	barnFormProgram = "#0.other = {@#0.other, \"body\"};\ncreate(#0, 1);\n#0.other = {@#0.other, \"resumed\"};"
 )
 
 // barnFormVerbs are the verbs barnFormProgram needs: the new child's
@@ -436,10 +436,10 @@ func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
 		dbstore.VerbRead|dbstore.VerbExecute,
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
 		[]string{
-			// The create's :initialize suspends: Barn keeps the task in its
+			// The anonymous create's :initialize suspends: Barn keeps the task in its
 			// own frame form.
 			"m = 1;",
-			"create(#0);",
+			"create(#0, 1);",
 			"#0.log = {m, 1 / 0};",
 		}))
 	if code != types.E_NONE {
