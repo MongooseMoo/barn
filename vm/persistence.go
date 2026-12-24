@@ -486,7 +486,7 @@ func (e *ToastObjectContinuationError) Error() string {
 // with a verb that create(), recreate() or recycle() called on an anonymous
 // object: Toast's form holds only an object number (see
 // ToastObjectContinuationError). The task stays in Barn's frame form.
-var ErrToastLosesObjectContinuation = errors.New("Toast has no form for a create, recreate or recycle continuation of an anonymous object")
+var ErrToastLosesObjectContinuation = errors.New("no Toast form for a create, recreate or recycle continuation of an anonymous object")
 
 // exportObjectContinuation returns the Toast builtin mark of the verb frame at
 // index when create(), recreate() or recycle() called it, or nil when none did.

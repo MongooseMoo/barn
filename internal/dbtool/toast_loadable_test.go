@@ -39,9 +39,9 @@ var barnFrameTaskShapes = []struct {
 	{"call_function recreate", `call_function("recreate", #0.gone2, #0.p);`, ""},
 	{"recycle", "recycle(#0.rc);", ""},
 	{"call_function recycle", `call_function("recycle", #0.rc2);`, ""},
-	{"create anonymous", "create(#0.p, 1);", ":initialize): create: Toast has no form"},
-	{"call_function create anonymous", `call_function("create", #0.p, 1);`, ":initialize): call_function: Toast has no form"},
-	{"recycle anonymous", "recycle(create(#0.rcp, 1));", ":recycle): recycle: Toast has no form"},
+	{"create anonymous", "create(#0.p, 1);", ":initialize): create: no Toast form"},
+	{"call_function create anonymous", `call_function("create", #0.p, 1);`, ":initialize): call_function: no Toast form"},
+	{"recycle anonymous", "recycle(create(#0.rcp, 1));", ":recycle): recycle: no Toast form"},
 	{"WAIF index set", "w = #0.wv; w[1] = 2;", "is not paused at a call"},
 }
 
