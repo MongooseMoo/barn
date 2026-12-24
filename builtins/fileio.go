@@ -1266,7 +1266,9 @@ func (g *fileGrepLine) take(piece []byte) {
 			g.overlap = append(g.overlap, piece...)
 			search = g.overlap
 		}
-		g.matched = bytes.Contains(search, g.needle)
+		// Toast uses strindex with strncasecmp on the raw file bytes.
+		// Keep the original bytes intact for the result and the next piece.
+		g.matched = indexFoldSingleByte(search, g.needle) >= 0
 		if !g.matched {
 			if piece[len(piece)-1] == '\n' {
 				return

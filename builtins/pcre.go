@@ -101,7 +101,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var out []types.Value
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
 	remaining := listLimit - types.ListBytes(nil)
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var loc []int
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
@@ -267,18 +267,29 @@ func pcreTextOptions(text string) uint32 {
 // A global search reuses its subject and capture storage. Both engines
 // report byte ranges, with -1 for nonparticipating groups.
 type pcreSearch struct {
-	subject []byte
-	data    *pcre2.MatchData
-	loc     []int
+	deadline time.Time // zero for no deadline
+	text     string
+	subject  []byte
+	data     *pcre2.MatchData
+	loc      []int
+	// goSubject is subject as Go's regexp must see it, once a search needs it.
+	goSubject []byte
 }
 
 func (s *pcreSearch) find(re *pcrePattern, text string, start int) ([]int, int) {
 	if s.data == nil {
 		s.data = pcre2.NewMatchData(re.code)
-		s.subject = []byte(text)
+		s.text, s.subject = text, []byte(text)
 		s.loc = make([]int, len(s.data.Ovector()))
 	}
-	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, pcreMatchContext)
+	limits := pcreMatchContext
+	if re.startsIndependent {
+		limits = pcreQuickContext
+	}
+	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, limits)
+	if rc == pcre2.PCRE2_ERROR_MATCHLIMIT && re.startsIndependent {
+		rc = s.findByStart(re, start)
+	}
 	if rc < 0 {
 		return nil, rc
 	}
@@ -497,7 +508,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 }
 
 func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var out strings.Builder
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 	last := 0
@@ -529,13 +540,16 @@ func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pc
 			return ctx.spaceResult()
 		}
 		last = loc[1]
-		if !global || loc[0] == last && last == len(source) {
+		if !global || last == start && last == len(source) {
 			break
 		}
-		start = last
-		if loc[0] == last {
+		// pcrs retries an empty match found beyond the search offset.
+		// Advance past a character only when the search made no progress.
+		if last == start {
 			_, width := utf8.DecodeRuneInString(source[start:])
 			start += width
+		} else {
+			start = last
 		}
 	}
 	if last == 0 && out.Len() == 0 {
@@ -675,11 +689,20 @@ func isHexDigit(c byte) bool {
 }
 
 func parseSedReplaceSpec(spec string) (pattern, replacement, flags string, ok bool) {
-	if len(spec) < 4 || spec[0] != 's' {
+	if len(spec) < 4 {
 		return "", "", "", false
 	}
 	delim := spec[1]
-	pattern, next, ok := readDelimited(spec, 2, delim)
+	// pcrs discards the first field. Its first byte can itself be
+	// the delimiter or quote the delimiter that follows it.
+	next := 2
+	if spec[0] == delim || spec[0] == '\\' {
+		_, next, ok = readDelimited(spec, 0, delim)
+		if !ok {
+			return "", "", "", false
+		}
+	}
+	pattern, next, ok = readDelimited(spec, next, delim)
 	if !ok {
 		return "", "", "", false
 	}

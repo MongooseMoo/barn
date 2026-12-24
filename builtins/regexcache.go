@@ -77,6 +77,12 @@ type pcrePattern struct {
 	groups    []string
 	groupKeys []types.Value
 
+	options           uint32 // code's compile options
+	startsIndependent bool
+	// starts builds the pattern's start finder on first use; it returns nil
+	// for a pattern without a Go form.
+	starts func() *pcreStarts
+
 	re2             *regexp.Regexp
 	re2Contextual   bool
 	re2Dollar       bool
@@ -105,7 +111,9 @@ func pcreGroupKeys(groups []string) []types.Value {
 }
 
 func (p *pcrePattern) MatchString(s string) bool {
-	return pcre2.Match(p.code, []byte(s), 0, 0, pcre2.NewMatchData(p.code), pcreMatchContext) >= 0
+	var search pcreSearch
+	_, rc := search.find(p, s, 0)
+	return rc >= 0
 }
 
 // As in Toast's init_global_match_context, limits apply to each search.
@@ -157,7 +165,11 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 		groups[slot-1] = string(name)
 		table = table[size:]
 	}
-	p := &pcrePattern{code: code, groups: groups, groupKeys: pcreGroupKeys(groups)}
+	p := &pcrePattern{
+		code: code, groups: groups, groupKeys: pcreGroupKeys(groups),
+		options: options, startsIndependent: pcreStartsIndependent(pattern),
+		starts: sync.OnceValue(func() *pcreStarts { return newPcreStarts(pattern, options) }),
+	}
 	if key.pcreOptions == 0 {
 		compilePCRERE2(p, pattern, caseSensitive)
 	}
@@ -179,6 +191,11 @@ type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
 	rightmost bool
+	// Forward searches run directly on the first use. Only repeated
+	// patterns pay for parsing the program again to derive scan hints.
+	deferScan bool
+	used      atomic.Bool
+	scanOnce  sync.Once
 	// firstBytes marks possible starts for match and rmatch. It is nil for
 	// patterns that can match empty or use Go's own literal prefix search.
 	firstBytes *[256]bool
@@ -195,6 +212,13 @@ type mooRegexp struct {
 
 func (re *mooRegexp) find(subject string) ([]int, error) {
 	if re.extended == nil {
+		if re.deferScan {
+			if !re.used.Load() && !re.used.Swap(true) {
+				// Do not read the hints while another caller installs them.
+				return re.findFrom(subject, 0), nil
+			}
+			re.scanOnce.Do(func() { setScanFacts(re, re.String(), false) })
+		}
 		start := 0
 		if re.firstBytes != nil {
 			start = re.firstCandidate(subject)
@@ -389,8 +413,10 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 	}
 	entry := compileMOORegexp(pat, extended, false)
 	if !extended && entry.err == nil {
-		if prefix, _ := entry.moo.LiteralPrefix(); anchored || prefix == "" {
-			setScanFacts(entry.moo, pat, anchored)
+		if anchored {
+			setScanFacts(entry.moo, pat, true)
+		} else if prefix, _ := entry.moo.LiteralPrefix(); prefix == "" {
+			entry.moo.deferScan = true
 		}
 	}
 	return entry

@@ -88,6 +88,14 @@ match; a commit that validated its reads must give every operation the result it
 gives at the commit point; a transaction with nothing staged must keep reading
 its snapshot; reads carried across a boundary must still hold at the final commit.
 
+`engine/FuzzForcedRetryEquivalence` runs one generated program twice through the
+task runtime. In the second run a rival commit between statements makes the
+program's task slices lose their commits and run again. Player output,
+tracebacks and the whole written database must equal the undisturbed run's.
+
+Every `Fuzz` function in the repository has a lane in `fuzz.yml`;
+`scripts/test_fuzz_compute.py` fails when one is missing.
+
 ## Import a larger local corpus
 
 Use the existing `lambdamoo-db-py` reader to extract verbs from additional
@@ -151,7 +159,8 @@ verb bodies accidentally when retaining local-corpus failures.
 These targets implement [Barn #414](https://github.com/MongooseMoo/barn/issues/414).
 PR CI runs no timed fuzzing. `.github/workflows/fuzz.yml` gives each native
 target the `minutes` of its matrix entry (thirty, or five for lanes whose
-coverage has stopped growing), with four Go fuzz workers per target. The default
+coverage has stopped growing). A runner sets the Go fuzz workers per target with
+`BARN_FUZZ_WORKERS` in its environment; without it a target gets four. The default
 `dedicated-once` mode and `dedicated-continuous` mode run exclusively on the
 server's `barn-bug-discovery` runner group. This includes routing, acceptance
 and controller jobs. Legacy workstation routing and its nightly-task installer
@@ -170,7 +179,7 @@ The `compute-mode` dispatch input accepts `dedicated-once` and
 `FUZZ_RUNNER_POLICY_VERIFIED=true` and nonempty JSON `FUZZ_RUNNER_LABELS`
 including `self-hosted` and `barn-fuzz`. Missing configuration fails before
 fuzz workload routing, without a workstation fallback. `FUZZ_MAX_PARALLEL`
-defaults to two and accepts one, two or four. The policy marker records the
+is the number of targets fuzzed at once; it defaults to two and accepts 1 to 256. The policy marker records the
 operator's verified group enforcement; it is not itself enforcement. Ordinary
 PR CI and repair workflows keep their existing runner ownership.
 
@@ -185,6 +194,14 @@ dedicated campaign with:
 ```sh
 gh workflow run fuzz.yml --ref master -f compute-mode=dedicated-once -f campaign=native-only
 ```
+
+A `native-and-toast` cycle also runs `RaceHunt` (`scripts/race_hunt.py`): for
+thirty minutes, the package tests built with Go's race detector, in random
+package and test order and on two to eight processors. Each data race and crash
+becomes an issue naming both accesses and the command that ran it. A test that
+only fails is reported when it fails again alone; otherwise it is listed as
+`unconfirmed` in the `fuzz-failure-RaceHunt` artifact. Two tests that measure
+time or allocations are skipped, because the race detector changes both.
 
 Each native job starts with an isolated public-only fuzz cache and clears
 `BARN_FUZZ_CORPUS`. `scripts/fuzz_retention.py` restores retained records,
@@ -209,6 +226,10 @@ ordering or a shared workstation cache. It consumes raw VM/compiler source and
 the existing structured source targets through their production renderer.
 World-history and task-history choices have their own replay producers and are
 not passed to that source decoder or the cross-engine lane.
+The suspended-stack lane saves its validated replay inputs before fuzzing.
+If the native runner disappears before publishing its corpus, the cross-engine
+comparison can use that run's starting inputs. A missing native census still
+fails cycle acceptance. If neither artifact exists the comparison fails too.
 Artifacts expire and GitHub can evict caches: preserve confirmed findings with
 their regression fixes before expiry. The helper does not determine privacy
 from arbitrary input bytes; do not feed local private corpora to public jobs.

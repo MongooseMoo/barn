@@ -48,7 +48,7 @@ jobs:
   tested:
     name: Check for an earlier pass
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && ((github.event.pull_request.head.repo.full_name == github.repository && vars.PR_RUNNER_LABELS) || '["ubuntu-latest"]')) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       pins: ${{ steps.pins.outputs.digest }}
@@ -78,7 +78,7 @@ jobs:
   record:
     name: Record pass
     needs: [tested, compare]
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && ((github.event.pull_request.head.repo.full_name == github.repository && vars.PR_RUNNER_LABELS) || '["ubuntu-latest"]')) || vars.GATE_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -93,10 +93,12 @@ jobs:
     name: Toast loads Barn's Mongoose checkpoint and sees the same world
     needs: tested
     if: needs.tested.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # Every runner pool provides a copy of the pinned fixture at the same path.
+    # Every runner this job selects provides the pinned fixture at the same path.
     # Pull requests use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
-    # include machines kept out of the workstation pool's goodput series.
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && vars.MERGE_QUEUE_RUNNER_LABELS) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    # include machines kept out of the workstation pool's goodput series. The
+    # merge queue names the runners that hold the fixture with
+    # MERGE_CHECKPOINT_RUNNER_LABELS, so its other jobs can use runners without it.
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && (vars.MERGE_CHECKPOINT_RUNNER_LABELS || vars.MERGE_QUEUE_RUNNER_LABELS)) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

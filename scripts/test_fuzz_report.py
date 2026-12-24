@@ -576,6 +576,7 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
                     "FUZZ_PACKAGE": "./vm", "FUZZ_TARGET": "FuzzT", "FUZZ_MINUTES": "30",
                     "CAMPAIGN_OUTCOME": "failure",
                     "ARTIFACT_URL": "https://artifact"}
+        self.env.pop("BARN_FUZZ_WORKERS", None)
         workflow = (ROOT / ".github/workflows/fuzz.yml").read_text()
         self.campaign = step_script(workflow, "Fuzz ${{ matrix.target }}")
         self.reporter = step_script(workflow, "Open failure issues")
@@ -629,6 +630,16 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
             self.assertTrue(240 < fuzztime <= 300, line)
             self.assertIn(f"-timeout={fuzztime + 600}s", line)
             self.assertIn(" -parallel=4 ", line)
+
+    def test_a_runner_sets_the_number_of_fuzz_workers(self):
+        (self.work / "record").write_bytes(b'go test fuzz v1\nstring("x")\n')
+        self.failing = {("POST", "/issues")}
+        self.env["BARN_FUZZ_WORKERS"] = "10"
+        self.run_step(self.campaign)
+        attempts = [line for line in (self.work / "arguments").read_text().splitlines() if line != "version"]
+        self.assertTrue(attempts)
+        for line in attempts:
+            self.assertIn(" -parallel=10 ", line)
 
     def test_test_temp_files_are_on_tmpfs_and_builds_on_disk(self):
         # Checkpoint fsyncs on the guest's disk held an input past Go's 60 s

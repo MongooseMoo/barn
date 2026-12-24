@@ -298,20 +298,25 @@ func (tx *StoreTxn) Children(objID types.ObjID) ([]types.ObjID, types.ErrorCode)
 
 // NumberedChildren records only the numbered membership exposed by children().
 func (tx *StoreTxn) NumberedChildren(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
-	ids, code := tx.numberedChildrenView(objID)
-	return append([]types.ObjID(nil), ids...), code
+	obj, code := tx.numberedChildrenView(objID)
+	if code != types.E_NONE {
+		return nil, code
+	}
+	return append([]types.ObjID(nil), obj.children.ids()...), types.E_NONE
 }
 
 // NumberedChildrenList boxes the numbered child IDs directly from the read image.
 func (tx *StoreTxn) NumberedChildrenList(objID types.ObjID) (types.Value, types.ErrorCode) {
-	ids, code := tx.numberedChildrenView(objID)
+	obj, code := tx.numberedChildrenView(objID)
 	if code != types.E_NONE {
 		return types.None, code
 	}
-	return types.NewObjectList(ids), types.E_NONE
+	return tx.enumeration(obj, &tx.store.childList, func(o *Object) types.Value {
+		return types.NewObjectList(o.children.ids())
+	}), types.E_NONE
 }
 
-func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, types.ErrorCode) {
+func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) (*Object, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
@@ -322,7 +327,7 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) ([]types.ObjID, type
 			tx.resourceAccess(ConflictChildren, objID, "", false)
 		}
 	}
-	return obj.children.ids(), types.E_NONE
+	return obj, types.E_NONE
 }
 
 // Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
@@ -348,17 +353,53 @@ func (tx *StoreTxn) Descendants(objID types.ObjID, includeSelf bool) ([]types.Ob
 	return append([]types.ObjID{}, ids...), types.E_NONE
 }
 
+type ancestorListMemo struct {
+	id          types.ObjID
+	includeSelf bool
+	version     uint64
+	list        types.Value
+}
+
 // AncestorsList is Ancestors boxed as the MOO list ancestors() returns, built
 // straight from the walk so no intermediate ID slice is allocated. self is the
 // receiver value: with includeSelf an anonymous receiver heads the list as
 // itself, since a numbered ID cannot name it.
 func (tx *StoreTxn) AncestorsList(objID types.ObjID, includeSelf bool, self types.Value) (types.Value, types.ErrorCode) {
+	// A snapshot keeps the first walk's parent reads until its view or
+	// read set changes. The shared direct transaction has no such marks.
+	// Sample its dispatch generation under the structural reader lock so
+	// a reparent cannot stamp the generation in the middle of the sample.
+	cacheable := !tx.locked && self.Type() != types.TYPE_ANON
+	var version uint64
+	if cacheable {
+		memo := tx.lastAncestors
+		if tx.direct {
+			s := tx.store
+			shard := s.mu.lockReader()
+			version = s.dispatch.shapeChangeTS.Load()
+			memo = s.directAncestors.Load()
+			shard.RUnlock()
+		}
+		if memo != nil && memo.id == objID && memo.includeSelf == includeSelf && memo.version == version {
+			return memo.list, types.E_NONE
+		}
+	}
 	var inline [ancestorWalkInline]types.ObjID
 	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
 	if ec != types.E_NONE {
 		return types.None, ec
 	}
-	return hierarchyList(ids, self, includeSelf), types.E_NONE
+	list := hierarchyList(ids, self, includeSelf)
+	if cacheable {
+		memo := &ancestorListMemo{id: objID, includeSelf: includeSelf, version: version, list: list}
+		if tx.direct {
+			// A concurrent shape change makes this old version ineligible.
+			tx.store.directAncestors.Store(memo)
+		} else {
+			tx.lastAncestors = memo
+		}
+	}
+	return list, types.E_NONE
 }
 
 // DescendantsList is the child-direction counterpart of AncestorsList.

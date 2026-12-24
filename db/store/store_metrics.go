@@ -250,6 +250,46 @@ func (s *Store) dropEmptyTopSlot() (max, highWater types.ObjID, dropped bool) {
 	return top - 1, top - 1, true
 }
 
+// ReturnCreatedIDs gives back the numbers of the objects this transaction
+// created and did not publish, so the next create() is max_object() + 1 again,
+// as if the abandoned attempt had not run (Toast db_objects.cc
+// db_create_object). A number another transaction published, or staged after a
+// reset_max_object(), is its own. One below a number still allocated is kept
+// until that one is returned too; it is a gap if that one is published.
+func (tx *StoreTxn) ReturnCreatedIDs() {
+	if tx == nil || tx.direct || tx.staged == nil || len(tx.staged.createdObjects) == 0 {
+		return
+	}
+	s := tx.store
+	// The write lock keeps commits out, as in dropEmptyTopSlot.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ids.returned == nil {
+		s.ids.returned = make(map[types.ObjID]struct{})
+	}
+	for id := range tx.staged.createdObjects {
+		if s.load(id) == tx.staged.createdOver[id] {
+			s.ids.returned[id] = struct{}{}
+		}
+	}
+	for {
+		top := s.highWater()
+		if _, ok := s.ids.returned[top]; !ok {
+			break
+		}
+		// A failed swap means a create allocated past top meanwhile.
+		if s.ids.highWater.CompareAndSwap(int64(top), int64(top-1)) {
+			delete(s.ids.returned, top)
+		}
+	}
+	published := s.maxObjectID()
+	for id := range s.ids.returned {
+		if id < published {
+			delete(s.ids.returned, id)
+		}
+	}
+}
+
 func (s *Store) resetMaxObject() (max, highWater types.ObjID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,6 +311,7 @@ func (s *Store) resetMaxObject() (max, highWater types.ObjID) {
 		return true
 	})
 
+	clear(s.ids.returned)
 	s.ids.highWater.Store(int64(maxAny))
 	s.ids.max.Store(int64(maxNonAnon))
 	return maxNonAnon, maxAny

@@ -8,6 +8,45 @@ import (
 	"weak"
 )
 
+func TestQueueSliceAppend(t *testing.T) {
+	items := make([]Value, 50)
+	items[0], items[1] = NewStr("removed"), NewStr("kept")
+	source := NewList(items)
+	source.ByteSize()
+	var memo ListSliceMemo
+	for i := range 3 {
+		tail := source.SliceWithMemo(2, source.Len(), &memo)
+		first := tail.Append(NewInt(7))
+		second := tail.Append(NewInt(8))
+		if tail.Len() != 49 || first.Get(50).Int() != 7 || second.Get(50).Int() != 8 ||
+			first.Get(1).Str() != "kept" || source.Get(1).Str() != "removed" ||
+			first.ByteSize() != ListBytes(first.Elements()) {
+			t.Fatal("queue update changed an alias or its cached size")
+		}
+		if i == 0 && &first.Elements()[0] != &tail.Elements()[0] {
+			t.Fatal("append copied a fresh queue slice")
+		}
+	}
+	final := source.Slice(2, 50)
+	withAnon := final.Append(NewAnon(12))
+	if !withAnon.MayHoldFinalizable() || &final.Elements()[0] == &withAnon.Elements()[0] {
+		t.Fatal("retained prefix shares a finalizable suffix")
+	}
+}
+
+func BenchmarkQueueSliceAppend(b *testing.B) {
+	for _, size := range []int{50, 500} {
+		b.Run(NewInt(int64(size)).String(), func(b *testing.B) {
+			list := NewList(make([]Value, size))
+			var memo ListSliceMemo
+			b.ReportAllocs()
+			for b.Loop() {
+				list = list.SliceWithMemo(2, size, &memo).Append(NewInt(1))
+			}
+		})
+	}
+}
+
 func TestListSliceMemoCopiesAndKeepsOnlyWeakReferences(t *testing.T) {
 	var memo ListSliceMemo
 	makeSlice := func() (Value, weak.Pointer[sliceList], weak.Pointer[byte]) {

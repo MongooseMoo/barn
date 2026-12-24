@@ -10,20 +10,25 @@ import (
 // StringPrefix returns up to maxBytes bytes of the MOO literal representation.
 // A byte limit can end in the middle of a UTF-8 rune.
 func (v Value) StringPrefix(maxBytes int) string {
-	return v.literalPrefix(maxBytes, false)
+	return v.literalPrefix(maxBytes, false, nil)
 }
 
 // PublicLiteralPrefix returns up to maxBytes bytes of the toliteral() spelling.
 // It hides anonymous object IDs and describes waifs by class and owner.
 func (v Value) PublicLiteralPrefix(maxBytes int) string {
-	return v.literalPrefix(maxBytes, true)
+	return v.literalPrefix(maxBytes, true, nil)
 }
 
-func (v Value) literalPrefix(maxBytes int, public bool) string {
+// PublicLiteralWithClasses uses the caller's view for every nested WAIF.
+func (v Value) PublicLiteralWithClasses(maxBytes int, class func(Value) ObjID) string {
+	return v.literalPrefix(maxBytes, true, class)
+}
+
+func (v Value) literalPrefix(maxBytes int, public bool, class func(Value) ObjID) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	f := literalFormatter{limit: maxBytes, public: public}
+	f := literalFormatter{limit: maxBytes, public: public, class: class}
 	f.value(v)
 	return f.text.String()
 }
@@ -32,6 +37,7 @@ type literalFormatter struct {
 	text   strings.Builder
 	limit  int
 	public bool
+	class  func(Value) ObjID
 }
 
 func (f *literalFormatter) write(s string) bool {
@@ -110,7 +116,11 @@ func (f *literalFormatter) value(v Value) {
 			f.write(v.String())
 			return
 		}
-		if f.write("[[class = ") && f.writeInt("#", int64(v.Class())) &&
+		class := v.Class()
+		if f.class != nil {
+			class = f.class(v)
+		}
+		if f.write("[[class = ") && f.writeInt("#", int64(class)) &&
 			f.write(", owner = ") && f.writeInt("#", int64(v.Owner())) {
 			f.write("]]")
 		}

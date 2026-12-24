@@ -110,12 +110,18 @@ func (t *Task) VM() *vm.VM {
 	return t.machine
 }
 
+// A live fork has a validated body and captured locals. Source-restored
+// forks instead arrive with their recompiled frame already installed.
+func (t *Task) hasForkBody() bool {
+	return t.IsForked && t.ForkInfo != nil && t.ForkInfo.Body != nil
+}
+
 // catalogContinuation reads the scheduling state and saved continuation
 // markers under the same lock.
 func (t *Task) catalogContinuation() (task.TaskState, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.Status, t.machine != nil || t.StmtIndex > 0
+	return t.Status, t.machine != nil || t.StmtIndex > 0 || t.hasForkBody()
 }
 
 func (t *Task) SetVM(machine *vm.VM) {

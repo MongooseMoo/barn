@@ -949,6 +949,11 @@ func mapIdentical(a, b Value) bool {
 		}
 		return true
 	}
+	if aIndexed && bIndexed {
+		if same, decided := identicalIndex(a.goMap().index, b.goMap().index); decided {
+			return same
+		}
+	}
 	ae, be := a.mapInsertionEntries(), b.mapInsertionEntries()
 	for i := range ae {
 		if !ae[i].key.Identical(be[i].key) || !ae[i].val.Identical(be[i].val) {
@@ -956,6 +961,38 @@ func mapIdentical(a, b Value) bool {
 		}
 	}
 	return true
+}
+
+// identicalIndex skips immutable shared branches. Matching sequence numbers
+// prove matching insertion order. Different numbering (e.g. after a deletion)
+// or different trie layouts require the ordered comparison instead.
+func identicalIndex(a, b *mapIndex) (same, decided bool) {
+	if a == b {
+		return true, true
+	}
+	if a == nil || b == nil || len(a.entries) != len(b.entries) {
+		return false, false
+	}
+	if a.entries != nil {
+		for i, left := range a.entries {
+			right := b.entries[i]
+			if left.hash != right.hash || left.entry.seq != right.entry.seq {
+				return false, false
+			}
+			if !left.entry.key.Identical(right.entry.key) || !left.entry.val.Identical(right.entry.val) {
+				return false, true
+			}
+		}
+		return true, true
+	}
+	for i, child := range a.children {
+		if child != b.children[i] {
+			if same, decided := identicalIndex(child, b.children[i]); !same {
+				return false, decided
+			}
+		}
+	}
+	return true, true
 }
 
 func (v Value) mapKeys() []Value {

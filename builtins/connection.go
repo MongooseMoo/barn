@@ -300,7 +300,13 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	port := args[1].Int()
-	if port < 0 || port > 65535 {
+	// Toast reports a failed service lookup for a negative port as E_QUOTA.
+	if port < 0 {
+		return types.Err(types.E_QUOTA)
+	}
+	// Deliberate difference from Toast on Linux: never wrap a service
+	// number to 16 bits and listen on a port the caller did not request.
+	if port > 65535 {
 		return types.Err(types.E_INVARG)
 	}
 

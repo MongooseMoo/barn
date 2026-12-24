@@ -3,6 +3,7 @@ package builtins
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"math"
 	"net"
@@ -1835,6 +1836,32 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewInt(seconds))
 }
 
+// OpenSSL uses the IANA names for TLS 1.3, and shorter names for older suites.
+var opensslSuite = strings.NewReplacer(
+	"TLS_RSA_WITH_", "", "TLS_", "", "_WITH_", "-", "AES_", "AES",
+	"_CBC_", "-", "CHACHA20_POLY1305_SHA256", "CHACHA20-POLY1305",
+	"3DES_EDE_CBC", "DES-CBC3", "RC4_128", "RC4", "_", "-",
+)
+
+func connectionTLSInfo(conn Connection) types.Value {
+	if socket, ok := conn.(interface{ NegotiatedTLS() (uint16, uint16) }); ok {
+		if version, cipher := socket.NegotiatedTLS(); version != 0 {
+			suite := tls.CipherSuiteName(cipher)
+			if version < tls.VersionTLS13 {
+				suite = opensslSuite.Replace(suite)
+			}
+			name := strings.Replace(tls.VersionName(version), "TLS ", "TLSv", 1)
+			name = strings.TrimSuffix(name, ".0")
+			return types.NewMap([][2]types.Value{
+				{types.NewStr("active"), types.NewInt(1)},
+				{types.NewStr("cyphersuite"), types.NewStr(suite)},
+				{types.NewStr("version"), types.NewStr(name)},
+			})
+		}
+	}
+	return types.NewMap([][2]types.Value{{types.NewStr("active"), types.NewInt(0)}})
+}
+
 // connection_info(player) -> map.
 func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 	player, ok := parseConnectionTarget(args[0])
@@ -1889,6 +1916,7 @@ func builtinConnectionInfo(ctx *Execution, args []types.Value) types.Result {
 		{types.NewStr("destination_port"), types.NewInt(destPort)},
 		{types.NewStr("protocol"), types.NewStr(protocol)},
 		{types.NewStr("outbound"), types.NewInt(outboundInt)},
+		{types.NewStr("TLS"), connectionTLSInfo(conn)},
 	})
 	return types.Ok(result)
 }

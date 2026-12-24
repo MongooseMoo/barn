@@ -247,14 +247,36 @@ func tofloatValue(val types.Value) (types.Value, bool) {
 // builtinToliteral converts a value to its MOO literal string representation
 // toliteral(value) -> str
 func builtinToliteral(ctx *Execution, args []types.Value) types.Result {
-	// Render at most one byte past the quota so an exact fit still succeeds.
 	ctx.Session.UpdateContextLimits(ctx.Context)
+	return taskLiteral(ctx, args[0], ctx.MaxStringConcat)
+}
+
+// The literal and its digests see the same private WAIF images, including
+// invalidations observed earlier in the task. Formatting does not itself
+// reconcile properties or mark an untouched WAIF invalid.
+func taskLiteral(ctx *Execution, value types.Value, limit int) types.Result {
+	// Render at most one byte past the quota so an exact fit still succeeds.
 	maxBytes := math.MaxInt
-	if limit := ctx.MaxStringConcat; limit > 0 && limit < math.MaxInt {
+	if limit > 0 && limit < math.MaxInt {
 		maxBytes = limit + 1
 	}
-	resultStr := args[0].PublicLiteralPrefix(maxBytes)
-	if ctx.CheckStringLimit(len(resultStr)) != types.E_NONE {
+	ec := types.E_NONE
+	resultStr := value.PublicLiteralWithClasses(maxBytes, func(w types.Value) types.ObjID {
+		if ec != types.E_NONE {
+			return types.ObjNothing
+		}
+		var class types.ObjID
+		tx := readTxn(ctx)
+		if tx == nil {
+			return w.Class()
+		}
+		class, ec = tx.WaifClass(w)
+		return class
+	})
+	if ec != types.E_NONE {
+		return types.Err(ec)
+	}
+	if limit > 0 && len(resultStr) > limit {
 		return ctx.spaceResult()
 	}
 

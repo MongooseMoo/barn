@@ -3,6 +3,8 @@ package store
 import (
 	"slices"
 	"sync/atomic"
+
+	"github.com/MongooseMoo/barn/types"
 )
 
 // Each edit owns the nodes it allocated. A clone can freeze the edit from
@@ -180,6 +182,22 @@ func (c *propChunk[K]) remove(edit *propEdit, key K) (*propChunk[K], bool) {
 		c.right = right
 	}
 	return c.rebalance(edit), true
+}
+
+// hasOwner reports whether a slot stored here has this owner.
+func (c *propChunk[K]) hasOwner(owner types.ObjID) bool {
+	if c == nil {
+		return false
+	}
+	if c.left != nil {
+		return c.left.hasOwner(owner) || c.right.hasOwner(owner)
+	}
+	for i := range c.slots {
+		if slot := &c.slots[i]; slot.prop.owner == owner && !slot.removed {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *propChunk[K]) walk(yield func(propSlot[K]) bool) bool {

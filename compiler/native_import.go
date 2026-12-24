@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/internal/moonames"
 	"github.com/MongooseMoo/barn/ir"
 	"github.com/MongooseMoo/barn/parser"
 	"github.com/MongooseMoo/barn/task"
@@ -97,6 +98,13 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 	}
 	if selected == nil {
 		return nil, nil, nil, nil, fmt.Errorf("native root vector %d does not exist", vector)
+	}
+	if vector != -1 {
+		for _, name := range layout.VariableNames {
+			if moonames.BuiltinVariableSpelling(strings.ToUpper(name)) == "" {
+				opts.variables = append(opts.variables, name)
+			}
+		}
 	}
 	elseIfArms := parser.ElseIfArms(text, program)
 	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, opts)

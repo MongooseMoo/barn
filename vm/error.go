@@ -93,9 +93,10 @@ func newMooErrorf(code types.ErrorCode, format string, args ...any) MooError {
 // VMException carries a structured exception value alongside an error code.
 // Used for propagating builtin raise() payloads into except variables.
 type VMException struct {
-	Code   types.ErrorCode
-	Value  types.Value
-	Reason types.ExceptionReason
+	Code         types.ErrorCode
+	Value        types.Value
+	Reason       types.ExceptionReason
+	TraceDetails types.Value
 }
 
 func (e VMException) Error() string {

@@ -776,9 +776,9 @@ func snapshotPendingReasons(pending []pendingReason) []task.PendingReasonSnapsho
 			encoded.Present, encoded.Reason, encoded.Code = true, exceptionReason(reason.Error), errorCode(reason.Error)
 			switch value := reason.Error.(type) {
 			case VMException:
-				encoded.Value = value.Value
+				encoded.Value, encoded.TraceDetails = value.Value, value.TraceDetails
 			case *VMException:
-				encoded.Value = value.Value
+				encoded.Value, encoded.TraceDetails = value.Value, value.TraceDetails
 			}
 		}
 	}
@@ -790,7 +790,7 @@ func restorePendingReasons(pending []task.PendingReasonSnapshot) []pendingReason
 	for index, reason := range pending {
 		result[index] = pendingReason{Kind: reason.Kind, FinallyIP: reason.FinallyIP, Value: reason.Value, TargetIP: reason.TargetIP, HandlerDepth: reason.HandlerDepth, Stack: append([]types.Value(nil), reason.Stack...)}
 		if reason.Error.Present {
-			result[index].Error = VMException{Code: reason.Error.Code, Value: reason.Error.Value, Reason: reason.Error.Reason}
+			result[index].Error = VMException{Code: reason.Error.Code, Value: reason.Error.Value, Reason: reason.Error.Reason, TraceDetails: reason.Error.TraceDetails}
 		}
 	}
 	return result
