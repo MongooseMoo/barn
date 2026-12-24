@@ -258,6 +258,10 @@ func TestConnectionLifecycleAcrossHandover(t *testing.T) {
 		p.loginPlayer(c, 10, false)
 		record(false)
 		p.processDisconnect(command.InputEvent{ConnID: old})
+		record(false)
+		if cm.GetConnection(types.ObjID(-old)) != nil || cm.GetConnection(9) != nil || cm.GetConnection(10) != c {
+			t.Errorf("disconnect old: expected only replacement %d, got %+v", c.ID, trace[len(trace)-1])
+		}
 		record(true)
 		if cm.GetConnection(10) != c {
 			t.Fatal("lost replacement connection")
@@ -267,7 +271,7 @@ func TestConnectionLifecycleAcrossHandover(t *testing.T) {
 		return trace
 	}
 	want, got := run(false), run(true)
-	for i, step := range []string{"pre-login", "login", "switch", "repeat", "replace", "disconnect old", "disconnect replacement"} {
+	for i, step := range []string{"pre-login", "login", "switch", "repeat", "replace", "disconnect old", "move replacement", "disconnect replacement"} {
 		if !reflect.DeepEqual(want[i], got[i]) {
 			t.Errorf("%s: uninterrupted=%+v transferred=%+v", step, want[i], got[i])
 		}
