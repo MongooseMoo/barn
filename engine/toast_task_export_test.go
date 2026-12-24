@@ -773,3 +773,44 @@ func TestQueuedForkCheckpointsDefinerTypeWhereToastReadsDebug(t *testing.T) {
 		})
 	}
 }
+
+// A frame paused in a fork body holds its whole verb's variables, as Toast's
+// does: tid and x are not named in the body, and a task loaded from a
+// checkpoint and written again must still carry them.
+func TestReloadedForkBodyKeepsItsVerbsVariables(t *testing.T) {
+	store := newToastExportStore(t, nil)
+	rt := newTestRuntimeWithBuiltins(t, store)
+	suspended := pauseBarnTask(t, rt, "x = {7};\nfork tid (0)\ny = 1;\nsuspend(100);\n#0.log = y;\nendfork\nreturn {tid, x};")
+	rt.Stop()
+	for range 2 {
+		if len(suspended) != 1 || len(suspended[0].VM.Frames) != 1 || suspended[0].VM.Frames[0].Native == nil {
+			t.Fatal("the fork was not written in Toast's form")
+		}
+		frame := suspended[0].VM.Frames[0]
+		for name, want := range map[string]types.Value{
+			"x": types.NewList([]types.Value{types.NewInt(7)}), "tid": types.NewInt(suspended[0].ID), "y": types.NewInt(1),
+		} {
+			index := slices.Index(frame.Program.VarNames, name)
+			if index < 0 || !frame.Locals[index].Equal(want) {
+				t.Fatalf("frame variables %v = %v, want %s = %s", frame.Program.VarNames, frame.Locals, name, want)
+			}
+		}
+		path := filepath.Join(t.TempDir(), "barn.db")
+		if err := dbformat.WriteCheckpoint(path, store, nil, suspended, nil); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := dbformat.LoadDatabase(path + ".new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if store, err = reloaded.NewStoreFromDatabase(); err != nil {
+			t.Fatal(err)
+		}
+		rt = newTestRuntimeWithBuiltins(t, store)
+		if err := rt.LoadSuspendedTasks(reloaded.SuspendedTasks); err != nil {
+			t.Fatal(err)
+		}
+		_, suspended = rt.TaskSnapshots()
+		rt.Stop()
+	}
+}
