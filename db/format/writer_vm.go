@@ -522,10 +522,14 @@ func handlersValue(handlers []bytecode.Handler) types.Value {
 }
 
 func pendingErrorValue(pending task.VMErrorSnapshot) types.Value {
-	return types.NewList([]types.Value{
+	fields := []types.Value{
 		types.NewBool(pending.Present),
 		types.NewInt(int64(pending.Code)),
 		pending.Value,
 		types.NewInt(int64(pending.Reason)),
-	})
+	}
+	if pending.TraceDetails.Type() == types.TYPE_LIST {
+		fields = append(fields, pending.TraceDetails)
+	}
+	return types.NewList(fields)
 }

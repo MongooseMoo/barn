@@ -888,7 +888,7 @@ func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
 	var pending VMException
 	var vmStack []types.ActivationFrame
 	if errors.As(err, &pending) {
-		vmStack = vm.activationFramesForException(pending.Value)
+		vmStack = activationFramesForException(pending)
 	}
 	if len(vmStack) == 0 {
 		vmStack = vm.snapshotActivationFrames(vm.CurrentLine())
@@ -2040,19 +2040,25 @@ restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
+	var traceDetails types.Value
 	if vmErr, ok := asVMException(err); ok {
 		exceptionValue = vmErr.Value
+		traceDetails = vmErr.TraceDetails
 	}
 	// An abort has no exception value to build and no handler catches it.
 	_, aborting := err.(unreportedAbort)
 
 	code := raisedCode(errCode, exceptionValue)
-	if _, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
+	if caught, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
 		// Resolve the boundary and capture the visible entries before unwinding.
+		var details *types.Value
+		if caught && maxDepth == 0 {
+			details = &traceDetails
+		}
 		if maxDepth == 0 {
 			maxDepth = vm.tracebackBoundary(code)
 		}
-		traceback := vm.buildTraceback(maxDepth)
+		traceback := vm.exceptionTraceback(maxDepth, details)
 
 		// Build or augment the 4-element exception value: {code, message, value, traceback}
 		if exceptionValue.IsNone() {
@@ -2105,7 +2111,7 @@ restartUnwind:
 				// remains below it until control actually leaves that cleanup.
 				pendingError := err
 				if exceptionValue.Type() == types.TYPE_LIST && exceptionValue.Len() == 4 {
-					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason}
+					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason, TraceDetails: traceDetails}
 				}
 				pending := pendingReason{Kind: task.PendingError, FinallyIP: handler.HandlerIP, Error: pendingError, Uncaught: vm.uncaught(code)}
 				if aborting {
