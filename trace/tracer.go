@@ -1,10 +1,10 @@
 package trace
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -17,6 +17,32 @@ type Tracer struct {
 	filters []string
 	writer  io.Writer
 	mu      sync.Mutex
+	// buf is the record being formatted; guarded by mu. Records are built
+	// here rather than through fmt, whose pooled printers can be dropped
+	// (always under the race detector), so a record's allocations do not
+	// depend on pool state.
+	buf []byte
+}
+
+// verbRecord starts a record with prefix, the object, and the quoted verb
+// name. The caller holds t.mu.
+func (t *Tracer) verbRecord(prefix string, objID types.ObjID, verbName string) []byte {
+	b := append(t.buf[:0], prefix...)
+	b = strconv.AppendInt(b, int64(objID), 10)
+	b = append(b, ':')
+	return strconv.AppendQuote(b, verbName)
+}
+
+func appendObj(b []byte, obj types.ObjID) []byte {
+	return strconv.AppendInt(append(b, '#'), int64(obj), 10)
+}
+
+// emit terminates the record and writes it in one call, keeping the grown
+// buffer for the next record. The caller holds t.mu.
+func (t *Tracer) emit(b []byte) {
+	b = append(b, '\n')
+	t.buf = b
+	_, _ = t.writer.Write(b)
 }
 
 // Global tracer instance
@@ -71,8 +97,12 @@ func (t *Tracer) VerbCall(objID types.ObjID, verbName string, argCount int, play
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE] CALL #%d:%q argc=%d player=#%d caller=#%d\n",
-		objID, verbName, argCount, player, caller)
+	b := t.verbRecord("[TRACE] CALL #", objID, verbName)
+	b = append(b, " argc="...)
+	b = strconv.AppendInt(b, int64(argCount), 10)
+	b = appendObj(append(b, " player="...), player)
+	b = appendObj(append(b, " caller="...), caller)
+	t.emit(b)
 }
 
 // VerbReturn logs the type of a verb result, never its value.
@@ -84,8 +114,10 @@ func (t *Tracer) VerbReturn(objID types.ObjID, verbName string, resultType types
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE] RETURN #%d:%q type=%s\n",
-		objID, verbName, resultType.String())
+	b := t.verbRecord("[TRACE] RETURN #", objID, verbName)
+	b = append(b, " type="...)
+	b = append(b, resultType.String()...)
+	t.emit(b)
 }
 
 // Exception logs an exception
@@ -97,8 +129,10 @@ func (t *Tracer) Exception(objID types.ObjID, verbName string, err types.ErrorCo
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE] EXCEPTION #%d:%q %s\n",
-		objID, verbName, err.String())
+	b := t.verbRecord("[TRACE] EXCEPTION #", objID, verbName)
+	b = append(b, ' ')
+	b = append(b, err.String()...)
+	t.emit(b)
 }
 
 // Notify logs a notify() call
@@ -110,7 +144,8 @@ func (t *Tracer) Notify(player types.ObjID) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE]   NOTIFY #%d\n", player)
+	b := append(t.buf[:0], "[TRACE]   NOTIFY "...)
+	t.emit(appendObj(b, player))
 }
 
 // Connection logs a connection event
@@ -122,8 +157,12 @@ func (t *Tracer) Connection(event string, connID int64, player types.ObjID) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE] CONN %s conn=%d player=#%d\n",
-		event, connID, player)
+	b := append(t.buf[:0], "[TRACE] CONN "...)
+	b = append(b, event...)
+	b = append(b, " conn="...)
+	b = strconv.AppendInt(b, connID, 10)
+	b = appendObj(append(b, " player="...), player)
+	t.emit(b)
 }
 
 // Global convenience functions
