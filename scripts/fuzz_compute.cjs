@@ -40,9 +40,9 @@ function configure({context, core}) {
 const ACCEPT = 'Accept discovery cycle';
 const DIFFERENTIAL = 'ToastDifferential';
 const SUCCESSOR = 'Submit continuous successor';
-// The jobs that compare Barn with Toast: the one step that may fail, and the
-// results file their artifact carries, whose summary.outcome is success,
-// divergence or inconclusive.
+// The jobs that compare Barn with Toast, and the race hunt: the one step that
+// may fail, and the results file their artifact carries, whose summary.outcome
+// is success, inconclusive, or divergence (finding, for the race hunt).
 const COMPARISONS = [
   {name: DIFFERENTIAL, step: 'Compare retained public source on Barn and Toast',
    results: 'fuzz-differential/results.json'},
@@ -51,6 +51,8 @@ const COMPARISONS = [
    results: 'toast-reads-barn-db/results.json'},
   {name: 'ToastCrossEngineCheckpoint', step: 'Resume retained suspended stacks on the other engine',
    results: 'fuzz-cross-engine/results.json'},
+  // The package tests under Go's race detector (scripts/race_hunt.py).
+  {name: 'RaceHunt', step: 'Hunt data races', results: 'race-hunt/results.json', found: 'finding'},
 ];
 const NOT_LANES = new Set(['Validate compute routing', ACCEPT, SUCCESSOR, ...COMPARISONS.map(c => c.name)]);
 
@@ -108,7 +110,7 @@ async function accept({github, context, core}) {
     if (job.conclusion === 'failure' && failed.length === 0) problems.push(`${job.name}: failure without a failed step`);
   }
   const outcomes = {};
-  for (const {name, step, results} of COMPARISONS) {
+  for (const {name, step, results, found = 'divergence'} of COMPARISONS) {
     const comparison = jobs.find(job => job.name === name);
     const outcome = fs.existsSync(results) ? JSON.parse(fs.readFileSync(results, 'utf8')).summary?.outcome : undefined;
     outcomes[name] = selected === 'native-only' ? 'not-run-native-only' : outcome ?? null;
@@ -124,7 +126,7 @@ async function accept({github, context, core}) {
       const stepFailed = failed.includes(step);
       if (failed.some(s => s !== step) || (comparison.conclusion === 'failure') !== stepFailed) {
         problems.push(`${name}: a step other than the comparison failed`);
-      } else if (outcome !== (stepFailed ? 'divergence' : 'success')) {
+      } else if (outcome !== (stepFailed ? found : 'success')) {
         problems.push(`${name}: outcome ${outcome ?? 'missing'} with step ${stepFailed ? 'failure' : 'success'}`);
       }
     }
