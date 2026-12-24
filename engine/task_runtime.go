@@ -347,12 +347,20 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	// A fork takes its limits when it first runs, not when it was created:
 	// Toast's run_interpreter reads bg_ticks and bg_seconds as the task starts.
 	// Taken before the retry state so a re-run attempt keeps them.
-	if entryVM != nil && t.IsForked && !entryVM.IsYielded() {
+	if t.IsForked && t.ForkInfo != nil && (entryVM == nil || !entryVM.IsYielded()) {
 		ticks, seconds := backgroundTaskLimits(s.store)
 		t.ResetExecutionBudget(ticks, seconds, time.Now())
-		entryVM.TickLimit = ticks
+		if entryVM != nil {
+			entryVM.TickLimit = ticks
+		}
 	}
 	slice.retryState = s.captureTaskRetryState(t)
+	// The first attempt uses the same constructor as a lost commit. Until
+	// this lease the queued child needs only its captured environment.
+	if entryVM == nil && slice.retryState.rebuildVM != nil {
+		entryVM = slice.retryState.rebuildVM()
+		t.SetVM(entryVM)
+	}
 	defer func() {
 		if machine := t.VM(); machine != nil {
 			machine.ReleaseRetryCheckpoint()
@@ -415,7 +423,7 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 			// Resume after suspend
 			result = bcVM.Resume()
 		} else {
-			// First run for forked child task (VM was pre-configured by CreateForkedTask)
+			// First run for a forked child.
 			result = bcVM.ExecuteLoop()
 		}
 	} else {
@@ -697,7 +705,7 @@ func taskIsConflictRetryable(t *Task) bool {
 	if saved := t.VM(); saved != nil {
 		return saved.IsYielded() || t.IsForked && t.ForkInfo != nil
 	}
-	return !t.IsForked && t.ForkInfo == nil && t.Program != nil
+	return t.hasForkBody() || !t.IsForked && t.ForkInfo == nil && t.Program != nil
 }
 
 func holdsCommand(t *Task) bool {
@@ -721,7 +729,7 @@ func (s *Runtime) forkFirstRunRebuilder(t *Task, ticks int64) func() *vm.VM {
 		return nil
 	}
 	saved := t.VM()
-	if saved == nil || saved.IsYielded() {
+	if saved != nil && saved.IsYielded() {
 		return nil
 	}
 	forkProg := vm.ForkBodyProgram(t.ForkInfo)

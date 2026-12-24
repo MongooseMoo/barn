@@ -319,7 +319,6 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	ticks, seconds := backgroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, forkInfo.Player, nil, ticks, seconds)
 	s.populateContextDependencies(t.Context)
-	t.SetVM(vm.NewForkVM(s.store, s.session, taskID, forkInfo, forkProg, ticks))
 
 	now := time.Now()
 	delay := forkInfo.Delay
@@ -352,9 +351,6 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	t.Context.Player = forkInfo.Player
 	t.Context.Programmer = programmer
 	t.Context.Verb = forkInfo.Verb
-	if childVM := t.VM(); childVM != nil {
-		childVM.Task = &t.State
-	}
 
 	// Push initial activation frame for the fork body.
 	// This matches MOO: forked tasks include a frame for the verb
