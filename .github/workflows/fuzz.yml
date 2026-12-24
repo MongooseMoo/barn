@@ -759,7 +759,7 @@ jobs:
           settings-path: ${{ runner.temp }}
       - name: Load pinned checker
         id: checker
-        uses: ./.github/actions/elle-cli
+        uses: ./.github/actions/elle-cli # zizmor: ignore[self-repository] actionlint in this audit rejects the $/ form.
       - name: Hunt isolation anomalies
         id: campaign
         env:
