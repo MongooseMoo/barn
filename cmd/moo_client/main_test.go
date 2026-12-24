@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +16,56 @@ import (
 
 	"github.com/MongooseMoo/barn/internal/cli"
 )
+
+func TestCommandDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+		exit int
+	}{
+		{"success", nil, "look\r\n", cli.ExitOK},
+		{"first", []string{"--banner-wait", "1500"}, "", cli.ExitFailed},
+		{"second", []string{"--inter-cmd", "1500", "-c", "next"}, "look\r\n", cli.ExitFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			log := filepath.Join(t.TempDir(), "events.jsonl")
+			args := []string{"--host", "127.0.0.1", "--port", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port),
+				"--max-duration", "1", "--event-log", log, "-c", "look"}
+			exit := make(chan int, 1)
+			go func() { exit <- cli.Execute(newRootCommand(), append(args, tc.args...), io.Discard, io.Discard) }()
+			peer, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(peer)
+			if code := <-exit; err != nil || string(got) != tc.want || code != tc.exit {
+				t.Fatalf("received %q (%v) exit %d, want %q exit %d", got, err, code, tc.want, tc.exit)
+			}
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := strings.Count(tc.want, "\n")
+			attempts := writes
+			if tc.exit != cli.ExitOK {
+				attempts++
+			}
+			if strings.Count(string(data), `"event":"send"`) != attempts || strings.Count(string(data), `"event":"sent"`) != writes {
+				t.Fatalf("want %d attempts and %d writes, got %s", attempts, writes, data)
+			}
+		})
+	}
+}
 
 func TestMooClientConnectsToIPv6Host(t *testing.T) {
 	if os.Getenv("MOO_CLIENT_IPV6_HELPER") == "1" {
