@@ -275,9 +275,23 @@ func (s *sliceList) slice(start, end int) *sliceList {
 	if start > end {
 		return emptyList
 	}
-	newElems := make([]Value, end-start+1)
+	n := end - start + 1
+	capacity := n
+	// Dropping the front is the first half of {@l[2..$], x}. Let the
+	// first append claim one spare slot under the usual alias rules.
+	if start == 2 && end == len(s.elements) {
+		capacity++
+	}
+	newElems := make([]Value, n, capacity)
 	copy(newElems, s.elements[start-1:end])
 	out := newSliceList(newElems)
+	if capacity > n {
+		out.watermark = new(atomic.Int64)
+		out.watermark.Store(int64(n))
+		if size := s.byteSize.Load(); size > 0 {
+			out.byteSize.Store(size - int64(cachedValueBytes(s.elements[0])))
+		}
+	}
 	// A derived slice from a cold list needs a resolved proof. Scan only
 	// the selected elements, since the source can be much larger.
 	state := s.cachedFinalizableState()
