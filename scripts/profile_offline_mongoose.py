@@ -160,8 +160,11 @@ class OwnedServer:
                                      stdout=self.log_file, stderr=subprocess.STDOUT)
         self.pidfd = os.pidfd_open(self.proc.pid)
         self.start_ticks = process_state(self.proc.pid)["start_ticks"]
+        seconds = bench.wait_port(self.host, self.port, 180.0, self.proc)
+        # Not before: /proc/<pid>/cmdline reads empty until exec has written the
+        # new argv, which can be after Popen returns. A listening server is past it.
         self.verify_owned()
-        return bench.wait_port(self.host, self.port, 180.0, self.proc)
+        return seconds
 
     def verify_owned(self) -> None:
         pid = self.proc.pid

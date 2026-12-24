@@ -15,7 +15,8 @@ with another outcome on Barn is known by name.
 
 ## State
 
-Two suites match on both servers. All suites are running in four shares, Toast first.
+Every suite is running in four shares on a second machine: Toast, Barn, Toast
+again, with 300 seconds a suite.
 
 ## Decisions and why
 
@@ -26,7 +27,7 @@ Two suites match on both servers. All suites are running in four shares, Toast f
 - A failing test is a result: many fail for want of a network or programs, and
   only a difference between the servers matters.
 - Toast runs twice. A test whose outcome varies there is listed apart.
-- Results of a real world stay on this machine and out of this repository.
+- Results of a real world stay on the owner's machines and out of this repository.
 
 ## Surprises
 
@@ -34,6 +35,10 @@ Two suites match on both servers. All suites are running in four shares, Toast f
   Toast loads such a task as suspended and due at once (`read_task_queue`), so
   the check now expects that.
 - uv's Python 3.13 build has no `os.pidfd_open`; the runner needs Debian's.
+
+- Two of four Toast runs started at once failed `verify_owned`: it read
+  `/proc/PID/cmdline` before exec had filled it. It now runs after the port
+  opens, as Barn's already did.
 
 ## Next step
 
