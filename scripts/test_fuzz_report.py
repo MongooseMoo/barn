@@ -665,6 +665,22 @@ echo "fuzz: elapsed: 1s, execs: 10 (10/sec), new interesting: 0 (total: 1)"
         # Through bash: on Windows, Python's /dev/shm is not Git Bash's.
         self.assertEqual(self.run_step("test ! -e /dev/shm/barn-fuzz-1-FuzzT").returncode, 0)
 
+    def test_failed_replay_reports_storage_error_without_a_campaign(self):
+        workflow = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        self.addCleanup(self.run_step, step_script(workflow, "Remove this job's disposable build cache"))
+        error = "OSError: [Errno 28] No space left on device: '/work/barn/barn/.fuzz/go-cache/51561524018-FuzzStructuredCompileVerifiable/fuzz/github.com/MongooseMoo/barn/compiler/FuzzStructuredCompileVerifiable/42503ad24ff34f46bf168b8d5d5e313da0ab18a77a8f9dba5773944a24535f78'"
+        (self.work / "scripts/fuzz_retention.py").write_text(f"import sys\nsys.exit({error!r})\n")
+        self.env["REPLAY_LOG"] = "/dev/shm/barn-fuzz-1-FuzzT/replay-1.log"
+        replay = self.run_step(step_script(workflow, "Replay retained corpus into native cache"))
+        self.assertEqual(replay.returncode, 1, replay.stdout + replay.stderr)
+        self.assertIn(error, replay.stdout + replay.stderr)
+        self.env["CAMPAIGN_OUTCOME"] = "skipped"
+        result = self.run_step(self.reporter)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sequence(), ["GET /issues", "POST /issues"])
+        self.assertIn(error, self.api_calls[1][2]["body"])
+        self.assertEqual(self.api_calls[1][2]["labels"], [])
+
     def test_failed_report_is_visible_and_retried_when_the_job_ends(self):
         (self.work / "record").write_bytes(b'go test fuzz v1\nstring("x")\n')
         self.failing = {("POST", "/issues")}
