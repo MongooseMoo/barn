@@ -370,20 +370,7 @@ func (vm *VM) executePow() error {
 			return nil
 		}
 
-		// Non-negative exponent: integer exponentiation.
-		result := int64(1)
-		base := a.Int()
-		exp := b.Int()
-		for exp > 0 {
-			if exp&1 == 1 {
-				result *= base
-			}
-			exp >>= 1
-			if exp > 0 {
-				base *= base
-			}
-		}
-		vm.Push(types.NewInt(result))
+		vm.Push(types.NewInt(intPowNonnegative(a.Int(), b.Int())))
 		return nil
 	}
 
@@ -401,6 +388,20 @@ func (vm *VM) executePow() error {
 
 	vm.Push(types.NewFloat(result))
 	return nil
+}
+
+func intPowNonnegative(base, exp int64) int64 {
+	result := int64(1)
+	for exp > 0 {
+		if exp&1 == 1 {
+			result *= base
+		}
+		exp >>= 1
+		if exp > 0 {
+			base *= base
+		}
+	}
+	return result
 }
 
 // intPowNegative is Toast's do_power for an integer base other than 0 and a

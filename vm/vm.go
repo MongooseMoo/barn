@@ -454,6 +454,10 @@ const (
 	fkBitAnd
 	fkBitOr
 	fkBitXor
+	fkShl
+	fkShr
+	fkPow
+	fkBitNot
 	fkLt
 	fkGt
 	fkEq
@@ -506,6 +510,10 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_BITAND] = fkBitAnd
 	t[bytecode.OP_BITOR] = fkBitOr
 	t[bytecode.OP_BITXOR] = fkBitXor
+	t[bytecode.OP_SHL] = fkShl
+	t[bytecode.OP_SHR] = fkShr
+	t[bytecode.OP_POW] = fkPow
+	t[bytecode.OP_BITNOT] = fkBitNot
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
@@ -660,6 +668,20 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		r = a | b
 	case fkBitXor:
 		r = a ^ b
+	case fkShl, fkShr:
+		if uint64(b) > 64 {
+			return 0, false
+		}
+		if kind == fkShl {
+			r = a << uint(b)
+		} else {
+			r = int64(uint64(a) >> uint(b))
+		}
+	case fkPow:
+		if b < 0 {
+			return 0, false
+		}
+		r = intPowNonnegative(a, b)
 	case fkLt:
 		r = boolInt(a < b)
 	case fkGt:
@@ -1085,7 +1107,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkShl, fkShr, fkPow, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -1103,11 +1125,15 @@ dispatch:
 					ip++
 					continue
 				}
-			case fkNeg:
+			case fkNeg, fkBitNot:
 				if vm.SP > 0 {
 					i := vm.SP - 1
 					if v := vm.Stack[i]; v.Type() == types.TYPE_INT && vm.fastTick() {
-						vm.Stack[i] = types.NewInt(-v.Int())
+						if op == bytecode.OP_BITNOT {
+							vm.Stack[i] = types.NewInt(^v.Int())
+						} else {
+							vm.Stack[i] = types.NewInt(-v.Int())
+						}
 						ip++
 						continue
 					}
