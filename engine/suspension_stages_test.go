@@ -192,12 +192,12 @@ func TestSuspensionCheckpointStages(t *testing.T) {
 					}
 					switch {
 					case interrupted:
-						if pending != types.NewErr(types.E_INTRPT) || saved.ReadyDeadline(now).IsZero() {
-							t.Fatalf("expected runnable interruption, got %v deadline %v", pending, saved.ReadyDeadline(now))
+						if !s[0].IsInterruptedForPersistence() || pending != types.NewErr(types.E_INTRPT) {
+							t.Fatalf("task %d: expected interrupted snapshot and E_INTRPT, got interrupted=%t pending=%v", id, s[0].IsInterruptedForPersistence(), pending)
 						}
 					case stage == "delivered":
-						if !pending.Equal(s[0].WakeValue) || pending.IsNone() {
-							t.Fatalf("pending value %v, want %v", pending, s[0].WakeValue)
+						if s[0].IsInterruptedForPersistence() || !pending.Equal(s[0].WakeValue) || pending.IsNone() {
+							t.Fatalf("task %d: pending value %v, want %v without interruption", id, pending, s[0].WakeValue)
 						}
 					case tc.name == "timer":
 						if diff := saved.ReadyDeadline(now).Sub(deadline); diff < -time.Second || diff > time.Second {

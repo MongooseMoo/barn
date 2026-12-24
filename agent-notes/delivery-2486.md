@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a2a5c7-b9d4-71d0-802b-d3f2a5738aff -->
-- [ ] Resolve #2486 with focused coverage
+- [x] Resolve #2486 with focused coverage | Evidence: The full nine-scenario table at three stages and the tied and distinct one-worker order test passed three runs after #2499.
 - [ ] Publish the issue fix to a separate PR against master
 - [ ] Verify green checks, merge through the queue and verify closure
 
@@ -7,7 +7,7 @@
 Checkpoint suspended tasks before delivery, after delivery and after the next VM slice.
 
 ## State
-The stage table reproduces both stdin defects. Connection read and disconnect cases pass using the input claim before the VM slice. PR #2401 merged and #2480 is closed.
+The stage table reproduced both stdin defects. With #2500 merged, the delivered and completed cases pass, including the immediate deadline check. The order test passed with one worker for tied and distinct times after #2401.
 
 ## Decisions and why
 Keep this fix independent of other issue branches. No deployment.
@@ -16,4 +16,4 @@ Keep this fix independent of other issue branches. No deployment.
 Connection delivery claims the task synchronously. Capture that transition in the delivered case and drive the ordinary input path in the controls.
 
 ## Next step
-Check the one-worker effect order for finite deadlines. Recheck stdin after #2499 and #2500 land.
+Verify PR checks, merge parents and issue closure.
