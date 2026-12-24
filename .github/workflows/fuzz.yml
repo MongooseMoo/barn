@@ -134,7 +134,11 @@ jobs:
       - name: Replay retained corpus into native cache
         id: replay
         run: |
-          python3 scripts/fuzz_retention.py restore --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)"
+          # A full native cache can also prevent writing a log on the work
+          # disk. Keep the replay diagnostic in the lane's existing tmpfs.
+          temp="/dev/shm/barn-fuzz-$GITHUB_RUN_ID-$FUZZ_TARGET"
+          mkdir -p "$temp"
+          python3 scripts/fuzz_retention.py restore --cache "$GOCACHE" --package '${{ matrix.package }}' --target '${{ matrix.target }}' --head "$GITHUB_SHA" --go-version "$(go version)" 2>&1 | tee "$temp/replay.log"
 
       # If this runner disappears during fuzzing, the comparison can still
       # run on this cycle's validated starting inputs. This has no census.
@@ -318,6 +322,7 @@ jobs:
         name: Open failure issues
         if: ${{ failure() && steps.campaign.outcome != 'success' }}
         env:
+          REPLAY_OUTCOME: ${{ steps.replay.outcome }}
           CAMPAIGN_OUTCOME: ${{ steps.campaign.outcome }}
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -329,6 +334,9 @@ jobs:
             exit 1
           fi
           logs="$RUNNER_TEMP/fuzz-logs" args=()
+          if [ "${REPLAY_OUTCOME:-}" = failure ]; then
+            args+=(--log "/dev/shm/barn-fuzz-$GITHUB_RUN_ID-$FUZZ_TARGET/replay.log")
+          fi
           for log in "$logs"/run-*.log; do [ -e "$log" ] && args+=(--log "$log"); done
           for log in "$logs"/reported-*.log; do [ -e "$log" ] && args+=(--reported-log "$log"); done
           python3 scripts/fuzz_report.py "${args[@]}" --package "$FUZZ_PACKAGE" --target "$FUZZ_TARGET" \
