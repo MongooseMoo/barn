@@ -1,6 +1,6 @@
 <!-- codex-stop: 01a2a5c7-b9d4-71d0-802b-d3f2a5738aff -->
 - [x] Verify compatibility cases landed | Evidence: MongooseMoo/moo-conformance-tests #363 passed the full suite, including all three profiles, and merged.
-- [ ] Publish the conformance pin PR
+- [x] Publish the conformance pin PR | Evidence: #2562
 - [ ] Verify conformance shards and merge
 
 # Goal
@@ -13,7 +13,7 @@ Barn PRs #2537, #2538, #2539, #2540, #2542, #2544, #2546 and #2547 merged.
 Adopt the tested main merge from the conformance repository. Keep one pin for all consumers.
 
 ## Surprises
-The pin also picks up the object continuation and raw pattern cases from conformance #341 and #345.
+The pin includes #341 and #345 from the conformance repository. All four Barn shards passed, but job 159342918253 ran #341 against raw Barn checkpoints. Stock Toast rejected both create and recreate with READ_ACTIV: Bad PC for suspended task. Barn has no equivalent Toast continuation for these tasks (#981).
 
 ## Next step
-Follow all required checks through the queue.
+Verify both new cases via the Toast-loadable transfer and every other case on the original checkpoint. Require two conversions with only the two documented omissions. Check CI and merge.

@@ -10,9 +10,10 @@
 #   SUITE    moo-conformance-tests checkout, with its submodules
 #   SESSION  run only this session (CI runs each as its own job); default all four
 #
-# Each direction runs two managed sessions (scripts/cross-engine-session.sh):
+# Each direction runs two groups of managed tests (scripts/cross-engine-session.sh):
 #   - the suite's own tests that restart on the database the server wrote
-#     (its kept_db_restart marker): sessions barn-first-suite, toast-first-suite;
+#     (its kept_db_restart marker): barn-first-suite (raw and converted
+#     checkpoints, see #981 below), toast-first-suite;
 #   - this checkout's tests/mongoose-conformance/server/*checkpoint*.yaml:
 #     sessions barn-first-local, toast-first-local.
 # All selected sessions run even when an earlier one fails; the exit status is
@@ -120,7 +121,32 @@ local=(
     "--server-db-dir=$work/startup"
 )
 
-run barn-first-suite "Barn writes, Toast resumes: suite tests" barn-first "${packaged[@]}"
+# Stock Toast cannot load Barn's frames for suspended object builtins
+# (#981). Exercise only these two new cases through the documented transfer
+# command. Keep every other restart on the unmodified checkpoint.
+transfer="create_initialize_suspended_across_checkpoint or recreate_initialize_suspended_across_checkpoint"
+run barn-first-suite "Barn writes, Toast resumes: suite tests" barn-first "${packaged[@]}" \
+    -k "capability_admission or not ($transfer)"
+case " $selected " in
+    *" barn-first-suite "*)
+        export TOAST_LOADABLE_LOG="$work/transfer.log"
+        run barn-first-suite "Barn writes, Toast resumes: object continuations" barn-first-toast-loadable \
+            "${packaged[@]}" -k "capability_admission or ($transfer)"
+        python3 - "$repo/scripts" "$TOAST_LOADABLE_LOG" <<'PY' || status=1
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from fuzz_cross_engine import KNOWN_981, omissions
+
+summary = omissions(Path(sys.argv[2]).read_text(encoding="utf-8"))
+print("Object continuation transfer:", summary)
+expected = {f"{op}: {KNOWN_981}": 1 for op in ("create", "recreate")}
+if summary != {"conversions": 2, "omitted": 2, "reasons": expected}:
+    sys.exit("unexpected checkpoint omissions")
+PY
+        ;;
+esac
 run barn-first-local "Barn writes, Toast resumes: Barn checkpoint tests" barn-first "${local[@]}"
 run toast-first-suite "Toast writes, Barn resumes: suite tests" toast-first "${packaged[@]}"
 run toast-first-local "Toast writes, Barn resumes: Barn checkpoint tests" toast-first "${local[@]}"
