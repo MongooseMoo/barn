@@ -49,7 +49,7 @@ const maxConflictRetryAttempts = 64
 // reserve those keys first. Non-restorable slices always take the gate.
 const escalateAfterAttempts = 63
 
-// escalateAfterWastedTicks escalates a slice on
+// escalateAfterWastedTicks escalates a slice that no player is waiting for on
 // its next attempt once a single lost attempt executed at least this many
 // ticks (the same per-attempt count the conflict census sums as wasted ticks).
 // The retry gets priority over writers of the lost properties, while
