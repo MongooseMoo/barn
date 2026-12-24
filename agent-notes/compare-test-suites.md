@@ -7,7 +7,7 @@ Plan: step 6 of the switch plan, "Run in-game test suites on both servers from t
 Every suite the world declares runs on both servers from one save, and any test
 with another outcome on Barn is known by name.
 
-- [ ] The scenario and comparison pass their tests | `python -m unittest test_mongoose_suites_scenario test_bench_players` | Done when: OK
+- [x] The scenario and comparison pass their tests | `python -m unittest test_mongoose_suites_scenario test_bench_players` | Done when: OK | Evidence: with the runner's own tests, 64 ran under Linux, OK
 - [ ] Two suites run on both servers | `python scripts/run_mongoose_gameplay.py --scenario suites --suites "#N,#N"` | Done when: both manifests say complete
 - [ ] All suites run, Toast twice | `python scripts/compare_suite_results.py` | Done when: it prints the differences
 - [ ] CI is green | `gh pr checks --watch` | Done when: every check passed
