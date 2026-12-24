@@ -16,6 +16,11 @@ from pathlib import Path
 import sys
 
 
+def placed(error, frames):
+    """An error with the innermost place it was raised at."""
+    return "{} at {}:{}, line {}".format(error, *frames[0]) if frames else error
+
+
 def load(directories):
     """{engine: {test: {outcome: error}}}, and each engine's total test seconds."""
     engines, seconds = {"toast": {}, "barn": {}}, {"toast": 0.0, "barn": 0.0}
@@ -25,10 +30,11 @@ def load(directories):
         for line in (directory / "suites" / "suites.jsonl").read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             for test in row["tests"]:
-                seen.setdefault(f'{row["suite"]}:{test["id"]}', {})[test["outcome"]] = test["error"]
+                seen.setdefault(f'{row["suite"]}:{test["id"]}', {})[test["outcome"]] = placed(
+                    test["error"], test.get("at"))
                 seconds[engine] += test["seconds"]
             if "raised" in row:
-                seen.setdefault(row["suite"], {})["raised"] = row["raised"]
+                seen.setdefault(row["suite"], {})["raised"] = placed(row["raised"], row.get("at"))
             if "unfinished" in row:
                 seen.setdefault(row["suite"], {})["unfinished"] = f'in {row["unfinished"]}'
     return engines, seconds

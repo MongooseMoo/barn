@@ -53,8 +53,10 @@ once from the same checkpoint, then name the tests that Barn answers differently
 python scripts/compare_suite_results.py .tmp/toast-1 .tmp/toast-2 .tmp/barn
 ```
 
-The world has no network and an empty `executables` directory, so tests that
-need either fail on both servers. The runner needs a Python with `os.pidfd_open`.
+`--world-files` takes the tar that `local/world_files.py` in `mongoose-ops`
+writes; without it, tests that open the world's own files fail. The world has no
+network and an empty `executables` directory, so tests that need either fail on
+both servers. The runner needs a Python with `os.pidfd_open`.
 
 `--scenario flight|magic` selects one scenario. `--iterations` counts complete
 sequences, not submitted commands. Seed records controller choices; it does not

@@ -66,6 +66,10 @@ class Compare(unittest.TestCase):
         (directory / "suites" / "suites.jsonl").write_text(json.dumps({"suite": "#1", "tests": rows, **row}) + "\n")
         return str(directory)
 
+    def test_an_error_names_its_innermost_place(self):
+        self.assertEqual(compare.placed("E_FILE: x", [["#5", "open", 7], ["#6", "run", 1]]), "E_FILE: x at #5:open, line 7")
+        self.assertEqual(compare.placed("", []), "")
+
     def test_differences_other_words_and_variation_are_told_apart(self):
         passed, failed = ("passed", ""), ("failed", "E_TYPE: x")
         with tempfile.TemporaryDirectory() as name:

@@ -58,11 +58,13 @@ try
     e = t["error"];
     rows = {@rows, ["id" -> t["id"], "outcome" -> t["outcome"],
       "error" -> e ? tostr(toliteral(e[1]), ": ", e[2]) | "",
+      "at" -> length(e) > 3 ? $list_utils:slice(e[4][1..min(6, $)], {4, 2, 6}) | {},
       "ticks" -> t:get("ticks", -1), "seconds" -> t:get("duration", 0.0)]};
     $command_utils:suspend_if_needed(0);
   endfor
 except e (ANY)
   row["raised"] = tostr(toliteral(e[1]), ": ", e[2]);
+  row["at"] = $list_utils:slice(e[4][1..min(6, $)], {4, 2, 6});
 endtry
 row["tests"] = rows;
 f = file_open("%(results)s", "a-tn");
