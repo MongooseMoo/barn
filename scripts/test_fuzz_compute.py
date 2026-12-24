@@ -88,7 +88,8 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         result = self.execute("configure", env)
         self.assertEqual(json.loads(result["output"]["runner"])["group"], "barn-bug-discovery")
         for key, value in [("FUZZ_RUNNER_LABELS", ""), ("FUZZ_RUNNER_LABELS", '["self-hosted","barn"]'),
-                           ("FUZZ_RUNNER_POLICY_VERIFIED", "false"), ("FUZZ_MAX_PARALLEL", "8")]:
+                           ("FUZZ_RUNNER_POLICY_VERIFIED", "false"), ("FUZZ_MAX_PARALLEL", "0"),
+                           ("FUZZ_MAX_PARALLEL", "2.5"), ("FUZZ_MAX_PARALLEL", "257")]:
             with self.subTest(key=key, value=value):
                 result = self.execute("configure", {**env, key: value})
                 self.assertIn("error", result)
@@ -96,7 +97,7 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("error", self.execute("configure", env, ref="refs/heads/topic"))
 
     def test_dedicated_accepts_each_supported_parallelism(self):
-        for value in ("1", "2", "4"):
+        for value in ("1", "4", "19", "256"):
             with self.subTest(value=value):
                 result = self.execute("configure", {**CONFIG, "COMPUTE_MODE": "dedicated-once",
                                                     "FUZZ_MAX_PARALLEL": value})
