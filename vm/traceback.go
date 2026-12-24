@@ -2,7 +2,6 @@ package vm
 
 import (
 	"math"
-	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -11,6 +10,12 @@ import (
 // activation. A builtin row joins two visible activations and does not
 // consume the activation bound.
 func (vm *VM) buildTraceback(maxDepth int) types.Value {
+	return vm.exceptionTraceback(maxDepth, nil)
+}
+
+// For a pending finally, keep the non-MOO fields alongside the corresponding
+// rows. A cleanup can replace or delete a verb before the error escapes.
+func (vm *VM) exceptionTraceback(maxDepth int, details *types.Value) types.Value {
 	if vm.Context == nil || vm.Task == nil {
 		return types.NewList([]types.Value{})
 	}
@@ -19,6 +24,16 @@ func (vm *VM) buildTraceback(maxDepth int) types.Value {
 		vm.snapshotTaskRuntimeVariables()
 	}
 	var frames []types.Value
+	var metadata []types.Value
+	add := func(frame types.ActivationFrame) {
+		frames = append(frames, frame.ToList(true, includeVariables))
+		if details != nil {
+			metadata = append(metadata, types.NewList([]types.Value{
+				types.NewBool(frame.IsEvalFrame), types.NewBool(frame.IsBuiltinFrame),
+				types.NewStr(frame.TracebackVerb()), types.NewStr(frame.SourceLine),
+			}))
+		}
+	}
 	vm.Task.VisitCallStack(func(stack []types.ActivationFrame) {
 		bottom := max(0, len(stack)-maxDepth)
 		frames = make([]types.Value, 0, len(stack)-bottom)
@@ -27,12 +42,17 @@ func (vm *VM) buildTraceback(maxDepth int) types.Value {
 			if !frame.ServerInitiated || frame.IsEvalFrame {
 				display := *frame
 				if i < len(vm.Frames) {
-					display.LineNumber = stackFrameLine(vm.Frames[i])
+					live := vm.Frames[i]
+					display.LineNumber = stackFrameLine(live)
+					if details != nil {
+						display.SourceLine = vm.sourceLineForFrame(live, display.LineNumber)
+						display.StoredVerb, display.StoredVerbNames = live.StoredVerb, live.StoredVerbNames
+					}
 				}
 				if display.ThisValue.Type() == types.TYPE_ANON {
 					display.ThisValue = types.NewAnon(types.ObjNothing)
 				}
-				frames = append(frames, display.ToList(true, includeVariables))
+				add(display)
 			}
 			// A command eval has no calling builtin. User eval (including
 			// through call_function) has a builtin continuation and can
@@ -41,17 +61,20 @@ func (vm *VM) buildTraceback(maxDepth int) types.Value {
 				break
 			}
 			if i > bottom && frame.BuiltinCaller != "" {
-				builtin := frame.BuiltinActivation()
-				frames = append(frames, builtin.ToList(true, includeVariables))
+				add(frame.BuiltinActivation())
 			}
 		}
 	})
+	if details != nil && len(metadata) != 0 {
+		*details = types.NewList(metadata)
+	}
 	return types.NewList(frames)
 }
 
 // activationFramesForException restores the original stack held across a
 // finally block. The live activations have already unwound when it re-raises.
-func (vm *VM) activationFramesForException(value types.Value) []types.ActivationFrame {
+func activationFramesForException(pending VMException) []types.ActivationFrame {
+	value := pending.Value
 	if value.Type() != types.TYPE_LIST || value.Len() != 4 || value.Get(4).Type() != types.TYPE_LIST {
 		return nil
 	}
@@ -75,13 +98,12 @@ func (vm *VM) activationFramesForException(value types.Value) []types.Activation
 		if entry.Len() >= 7 {
 			frame.RuntimeVariables = entry.Get(7)
 		}
-		if vm.Context != nil && vm.Context.StoreTxn != nil {
-			if verb, _, err := vm.Context.StoreTxn.FindVerb(frame.VerbLoc, frame.Verb); err == nil {
-				frame.StoredVerbNames = verb.Names
-				if frame.LineNumber > 0 && frame.LineNumber <= len(verb.Code) {
-					frame.SourceLine = strings.TrimSpace(verb.Code[frame.LineNumber-1])
-				}
-			}
+		if pending.TraceDetails.Type() == types.TYPE_LIST {
+			row := pending.TraceDetails.Get(i)
+			frame.IsEvalFrame = row.Get(1).Truthy()
+			frame.IsBuiltinFrame = row.Get(2).Truthy()
+			frame.StoredVerb = row.Get(3).Str()
+			frame.SourceLine = row.Get(4).Str()
 		}
 		stack = append(stack, frame)
 	}

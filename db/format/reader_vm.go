@@ -715,16 +715,31 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 
 func decodePendingError(value types.Value) (task.VMErrorSnapshot, error) {
 	var pending task.VMErrorSnapshot
-	if value.Type() != types.TYPE_LIST || (value.Len() != 3 && value.Len() != 4) || value.Get(2).Type() != types.TYPE_INT {
+	if value.Type() != types.TYPE_LIST || value.Len() < 3 || value.Len() > 5 || value.Get(2).Type() != types.TYPE_INT {
 		return pending, fmt.Errorf("invalid pending error metadata")
 	}
 	pending = task.VMErrorSnapshot{Present: value.Get(1).Truthy(), Code: types.ErrorCode(value.Get(2).Int()), Value: value.Get(3)}
-	if value.Len() == 4 {
+	if value.Len() >= 4 {
 		reason := value.Get(4)
 		if reason.Type() != types.TYPE_INT || reason.Int() < 0 || reason.Int() > int64(types.ExceptionReasonSecondsBudget) {
 			return pending, fmt.Errorf("invalid pending error reason")
 		}
 		pending.Reason = types.ExceptionReason(reason.Int())
+	}
+	if value.Len() == 5 {
+		rows := value.Get(5)
+		if !pending.Present || pending.Value.Type() != types.TYPE_LIST || pending.Value.Len() != 4 ||
+			pending.Value.Get(4).Type() != types.TYPE_LIST || rows.Type() != types.TYPE_LIST || rows.Len() != pending.Value.Get(4).Len() {
+			return pending, fmt.Errorf("invalid pending traceback details")
+		}
+		for _, row := range rows.Elements() {
+			if row.Type() != types.TYPE_LIST || row.Len() != 4 ||
+				row.Get(1).Type() != types.TYPE_BOOL || row.Get(2).Type() != types.TYPE_BOOL ||
+				row.Get(3).Type() != types.TYPE_STR || row.Get(4).Type() != types.TYPE_STR {
+				return pending, fmt.Errorf("invalid pending traceback row")
+			}
+		}
+		pending.TraceDetails = rows
 	}
 	if !pending.ValidExceptionReason() {
 		return pending, fmt.Errorf("invalid pending error reason")

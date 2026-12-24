@@ -232,6 +232,9 @@ type VMErrorSnapshot struct {
 	Code    types.ErrorCode
 	Value   types.Value
 	Reason  types.ExceptionReason
+	// Optional private rows parallel to Value[4]. Only flags and text,
+	// never extra object references, survive outside the MOO traceback.
+	TraceDetails types.Value
 }
 
 // ValidExceptionReason rejects metadata that cannot originate at these guards.
