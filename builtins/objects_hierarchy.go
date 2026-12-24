@@ -373,7 +373,11 @@ func builtinIsa(ctx *Execution, args []types.Value) types.Result {
 	objVal := args[0]
 	if objVal.Type() == types.TYPE_WAIF {
 		// Toast bf_isa (objects.cc) tests a waif by its class.
-		objVal = types.NewObj(objVal.Class())
+		class, ec := readTxn(ctx).WaifClass(objVal)
+		if ec != types.E_NONE {
+			return types.Err(ec)
+		}
+		objVal = types.NewObj(class)
 	} else if !isObjectRef(objVal) {
 		return types.Err(types.E_TYPE)
 	}
