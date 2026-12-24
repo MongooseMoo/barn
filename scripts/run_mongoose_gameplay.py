@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run real flight and magic in a private, hash-pinned Mongoose checkpoint copy."""
+"""Run real flight, magic or the world's own tests in a private, hash-pinned Mongoose copy."""
 from __future__ import annotations
 
 import argparse
@@ -344,7 +344,9 @@ def arguments(argv=None):
     parser.add_argument("--sound-db-sha256", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--source-commit")
-    parser.add_argument("--scenario", choices=("both", "flight", "magic"), default="both")
+    parser.add_argument("--scenario", choices=("both", "flight", "magic", "suites"), default="both",
+                        help="both is flight and magic; suites runs the world's own tests")
+    parser.add_argument("--suites", default="all", help="for --scenario suites: all, a share such as 2/6, or #N,#N")
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--deadline-seconds", type=float, default=120)
     parser.add_argument("--warmup-seconds", type=float, default=30)

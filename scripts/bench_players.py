@@ -1251,6 +1251,15 @@ def checkpoint_schedule(path: Path) -> list[list]:
     return sorted(rows)
 
 
+def loaded_schedule(rows: list[list]) -> list[list]:
+    """The schedule Toast holds after loading these saved rows.
+
+    A task saved while it waited for a player's input is loaded as a suspended
+    one that is due at once (read_task_queue in tasks.cc); all others are kept.
+    """
+    return sorted(["suspended", row[1], 0, 0] if row[0] == "interrupted" else row for row in rows)
+
+
 def toast_bootstrap(password: str, action: str) -> str:
     if not re.fullmatch("[a-f0-9]{32}", password) or action not in ("quit", "continue"):
         raise ValueError("invalid disposable account bootstrap")
@@ -1285,10 +1294,11 @@ def bootstrap_control_account(run_dir: Path, db_copy: Path, port: int) -> tuple[
             raise RuntimeError(f"offline control account was not created: {out[-600:]!r}")
         prepared = Path(str(db_copy) + ".boot")
         after = checkpoint_schedule(prepared)
+        preserved = loaded_schedule(before) == after
         (run_dir / "bootstrap-schedule.json").write_text(
-            json.dumps({"before": before, "after": after, "preserved": before == after}, indent=2) + "\n",
+            json.dumps({"before": before, "after": after, "preserved": preserved}, indent=2) + "\n",
             encoding="utf-8")
-        if before != after:
+        if not preserved:
             raise RuntimeError("offline bootstrap changed saved task scheduling; original copy and rejected .boot output retained")
         prepared.replace(db_copy)
     finally:

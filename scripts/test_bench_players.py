@@ -381,6 +381,14 @@ class BootstrapScheduleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed saved task scheduling"):
                 self.bootstrap(Path(directory), [["suspended", 91, 2000000000, 0]], [])
 
+    def test_a_task_saved_while_reading_is_loaded_as_due_now(self):
+        saved = [["interrupted", 7, "interrupted reading task"], ["queued", 9, 1787475465]]
+        with tempfile.TemporaryDirectory() as directory:
+            self.bootstrap(Path(directory), saved, [["queued", 9, 1787475465], ["suspended", 7, 0, 0]])
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(RuntimeError, "changed saved task scheduling"):
+                self.bootstrap(Path(directory), saved, [["queued", 9, 1787475465], ["suspended", 7, 50, 0]])
+
     def test_unchanged_schedule_accepts_prepared_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

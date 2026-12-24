@@ -43,6 +43,19 @@ wsl --list --quiet
 wsl -d Debian --exec unshare --net -- bash -lc 'set -euo pipefail; ip link set lo up; UV_PROJECT_ENVIRONMENT=/root/.cache/mongoose-workload-reader-linux uv run --project /mnt/c/Users/Q/src/lambdamoo-db-py --no-sync python /mnt/c/Users/Q/code/barn/scripts/run_mongoose_gameplay.py --db /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-10-12T2349 --db-sha256 FAB6957ACFFA1DB8BC1C4B911FB53A8E8D6E605F4DE2A31B9F8E4FA874C3200D --moo /root/build/toaststunt-profiler-retention-refresh-order-20261013/moo --moo-sha256 f96c79de3ac701557c7fe71e2a9be42816c188d6d085afba1a7b4b3c4e7c7a01 --sound-db /mnt/c/Users/Q/projects/mongoose/db/sound.sqlite.barn395396-20261011T0348 --sound-db-sha256 BA15182E25C60E9795C10F8F9479095FF4D22EA9BF2A03D7D061446CFCA241E4 --out /mnt/c/Users/Q/code/barn/.tmp/gameplay-next --scenario both --iterations 1 --warmup-seconds 30 --deadline-seconds 120'
 ```
 
+`--scenario suites` runs the world's own tests through its `$test_runner`, one
+suite after another. `--suites` takes `all`, a share such as `2/6` for splitting
+the work between servers, or `#N,#N`; `--deadline-seconds` limits each suite. A
+failing test is recorded and does not fail the run. Run Toast twice and Barn
+once from the same checkpoint, then name the tests that Barn answers differently:
+
+```powershell
+python scripts/compare_suite_results.py .tmp/toast-1 .tmp/toast-2 .tmp/barn
+```
+
+The world has no network and an empty `executables` directory, so tests that
+need either fail on both servers. The runner needs a Python with `os.pidfd_open`.
+
 `--scenario flight|magic` selects one scenario. `--iterations` counts complete
 sequences, not submitted commands. Seed records controller choices; it does not
 claim to reset engine randomness. Normal character permissions, station admission,
