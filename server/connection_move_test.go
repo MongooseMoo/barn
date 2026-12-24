@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/task"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // readingServer has a connection manager whose input is queued and not run.
@@ -167,6 +169,40 @@ func (readOnly) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
 func (readOnly) SetDeadline(time.Time) error      { return nil }
 func (readOnly) SetReadDeadline(time.Time) error  { return nil }
 func (readOnly) SetWriteDeadline(time.Time) error { return nil }
+
+func TestRestoreConnectionIdentity(t *testing.T) {
+	for _, login := range []bool{false, true} {
+		t.Run(fmt.Sprintf("login=%t", login), func(t *testing.T) {
+			socket, _ := socketPair(t)
+			old, _ := readingServer(t)
+			c := old.NewConnectionFromTransport(NewTCPTransport(socket))
+			initial := types.ObjID(-c.ID)
+			active := initial
+			if login {
+				active = 9
+				if err := old.SwitchPlayer(initial, active); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state, err := c.state(old.isCurrent(c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, p := readingServer(t)
+			moved, err := next.restoreConnection(arrivedSocket{conn: socket}, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.ConnectionCount() != 1 || next.GetConnection(active) != moved || (login && next.GetConnection(initial) != nil) {
+				t.Errorf("before=%v after=%v count=%d", old.ConnectedPlayers(true), next.ConnectedPlayers(true), next.ConnectionCount())
+			}
+			p.processDisconnect(command.InputEvent{ConnID: moved.ID})
+			if next.GetConnection(initial) != nil || next.GetConnection(active) != nil {
+				t.Errorf("closed connection still registered: %v", next.playerConns)
+			}
+		})
+	}
+}
 
 func TestMovedConnectionKeepsItsStateAndItsWaitingInput(t *testing.T) {
 	socket, client := socketPair(t)

@@ -537,7 +537,9 @@ func (cm *ConnectionManager) registerConnectionLocked(conn *Connection) {
 	}
 	cm.connections[conn.ID] = conn
 	// The negative connection ID lets notify() reach pre-login connections.
-	cm.playerConns[types.ObjID(-conn.ID)] = conn
+	if !conn.loggedIn {
+		cm.playerConns[types.ObjID(-conn.ID)] = conn
+	}
 }
 
 func (cm *ConnectionManager) recordAccepted(protocol listener.Protocol) {
