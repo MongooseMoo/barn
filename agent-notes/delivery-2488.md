@@ -7,7 +7,7 @@
 Build and smoke-test release archives on each target platform before tagging.
 
 ## State
-Read release.yml, release-dist.sh, buildinfo, README and the CLI startup path.
+Manual workflow and native smoke driver implemented. The Windows loopback check observed look with CRLF and exit 0, then no bytes and exit 1 using the #2497 client. Eval, verb-code and obj-info exited 0 on a disposable sample with the #2501 archive.
 The native smoke tests depend on the fixes for #2475, #2477, #2482 and #2483.
 
 ## Decisions and why
@@ -19,5 +19,4 @@ regression fails before listener reservation. Never create a draft or tag.
 The organization runner list has no online macOS or Windows runners.
 
 ## Next step
-Build a native archive smoke test, check failure diagnostics and verify the
-available native platforms after the prerequisite changes land.
+Check the complete Linux and Windows archives together after the prerequisite changes land.
