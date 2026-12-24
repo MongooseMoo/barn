@@ -241,6 +241,9 @@ def transfer(mode, root, cache, package, target, head, go_version, profile, logs
         for digest in manifest["records"]:
             if digest not in dropped:
                 shutil.copyfile(records / digest, native / digest)
+        if paths and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"replay={native}\n")
     counts = {}
     for origins in manifest["records"].values():
         for kind in {origin["source"] for origin in origins}:

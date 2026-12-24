@@ -210,6 +210,10 @@ ordering or a shared workstation cache. It consumes raw VM/compiler source and
 the existing structured source targets through their production renderer.
 World-history and task-history choices have their own replay producers and are
 not passed to that source decoder or the cross-engine lane.
+The suspended-stack lane saves its validated replay inputs before fuzzing.
+If the native runner disappears before publishing its corpus, the cross-engine
+comparison can use that run's starting inputs. A missing native census still
+fails cycle acceptance. If neither artifact exists the comparison fails too.
 Artifacts expire and GitHub can evict caches: preserve confirmed findings with
 their regression fixes before expiry. The helper does not determine privacy
 from arbitrary input bytes; do not feed local private corpora to public jobs.

@@ -520,7 +520,17 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         self.assertIn("--out fuzz-cross-engine ", cross)
         self.assertIn(f"name: fuzz-failure-{CROSS_ENGINE}\n          path: fuzz-cross-engine/", cross)
         self.assertIn("- *failure-reporter", cross)
-        self.assertIn("name: fuzz-corpus-FuzzSuspendedStackCheckpoint", cross)
+        # Run 51527597777 lost the native runner after restore, before capture.
+        # The snapshot is separate from the census used to accept the cycle.
+        native = fuzz.split("\n  fuzz:\n")[1].split("\n  differential:\n")[0]
+        snapshot = native.index("name: fuzz-replay-FuzzSuspendedStackCheckpoint")
+        self.assertLess(native.index("Replay retained corpus"), snapshot)
+        self.assertLess(snapshot, native.index("Fuzz ${{ matrix.target }}"))
+        self.assertIn("path: ${{ steps.replay.outputs.replay }}", native)
+        self.assertIn("pattern: fuzz-corpus-FuzzSuspendedStackCheckpoint", cross)
+        self.assertIn("hashFiles('.fuzz/retained/vm/FuzzSuspendedStackCheckpoint/manifest.json') == ''", cross)
+        self.assertIn("name: fuzz-replay-FuzzSuspendedStackCheckpoint", cross)
+        self.assertNotIn("fuzz-replay", accept)
         self.assertIn(".fuzz/retained/vm/FuzzSuspendedStackCheckpoint/inputs", cross)
         self.assertIn("needs: [route, fuzz, differential, worlds, cross-engine]", accept)
         self.assertIn(f"name: fuzz-failure-{CROSS_ENGINE}\n          path: fuzz-cross-engine\n", accept)
