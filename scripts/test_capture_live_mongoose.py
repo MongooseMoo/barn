@@ -143,9 +143,8 @@ class LiveCaptureVerdictTests(unittest.TestCase):
         metadata = {"queued_count": 17, "queued_shown": 3, "groups": {}, "current_cycle": 123}
         capture["moo_state"] = {"requested": True, "ok": True,
                                 "response": {"ok": 1, "value": json.dumps(json.dumps(metadata))}}
-        # Brief CLI output requires these additional bounded diagnostic fields.
-        metadata.update(scheduled_count=0, scheduled_overdue=0, oldest_scheduled_lag_s=0,
-                        universe_cycling=1)
+        # Brief CLI output requires this additional bounded diagnostic field.
+        metadata.update(universe_cycling=1)
         capture["moo_state"]["response"]["value"] = json.dumps(json.dumps(metadata))
         code, record = self.cli(capture, moo=True)
         self.assertEqual((code, record["state"]), (0, "capture_complete"))

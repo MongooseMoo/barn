@@ -194,9 +194,7 @@ class OwnedServer:
 
 
 def snapshot(control: bench.Control):
-    value, _ = control.eval('q = queued_tasks(0, 1); s = $sunnet_scheduler.scheduled_tasks; overdue = 0; '
-                            'limit = min(length(s), 500); '
-                            'for i in [1..limit] if (s[i][3] < ftime()) overdue = overdue + 1; endif endfor '
+    value, _ = control.eval('q = queued_tasks(0, 1); '
                             'errors = $wiz_utils.traceback_log; unresolved = 0; other = 0; '
                             'for e in (errors) '
                             'if ((typeof(e) == LIST) && (length(e) >= 2) && (typeof(e[2]) == STR) '
@@ -207,12 +205,7 @@ def snapshot(control: bench.Control):
                             '"limit" -> $wiz_utils.traceback_limit, "cannot_resolve" -> unresolved, '
                             '"other" -> other, "scope" -> "bounded retained history; not an arrival count"], '
                             '"sound_history_keys" -> length(#2585.last_picks), '
-                            '"electronics" -> ["time" -> #29083.electronics_state["time"], '
-                            '"mode" -> #29083.electronics_state["mode"], '
-                            '"updating" -> #29083.electronics_state["updating"], '
-                            '"host" -> tostr(#29083.electronics_state["host"])], '
-                            '"queued_count" -> q, "scheduled_count" -> length(s), '
-                            '"scheduled_inspected" -> limit, "overdue_inspected" -> overdue];')
+                            '"queued_count" -> q];')
     return value
 
 
