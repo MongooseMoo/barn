@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/MongooseMoo/barn/internal/commitgate"
+	"github.com/MongooseMoo/barn/internal/parallel"
+	"github.com/MongooseMoo/barn/internal/publication"
 	"github.com/MongooseMoo/barn/types"
 	"hash/maphash"
 	"math"
@@ -29,6 +32,7 @@ import (
 // A slot has stable identity for its lifetime in the directory.
 type objectSlot struct {
 	ptr         atomic.Pointer[Object]
+	pending     atomic.Pointer[objectWrites] // presented until the committed image is in ptr
 	older       atomic.Pointer[objectRevision]
 	retirement  *numberedRetirement // protected by the ID's retirement queue
 	values      sync.RWMutex        // shared for property dependencies, exclusive for writers
@@ -322,10 +326,8 @@ type Store struct {
 	// Structural barrier inside store.mu. Value updates share it and
 	// protect their dependencies in objectSlot.values and waifs.values.
 	commitMu   sync.RWMutex
-	reserved   atomic.Uint64 // highest parallel publication timestamp claimed
 	lastGap    atomic.Uint64 // latest clock advance outside the slot protocol
 	directRead atomic.Uint64 // latest property version returned outside a snapshot
-	ready      [128]atomic.Uint64
 	playersMu  sync.Mutex
 	dir        objectDir // segmented lock-free directory: id -> *objectSlot
 	// directTxn is the shared transaction used when code executes outside an
@@ -340,7 +342,7 @@ type Store struct {
 	writer StoreTxn
 	// ids allocates object ids and keeps recycled ones (idAllocator).
 	ids   idAllocator
-	clock atomic.Uint64
+	clock publication.Clock
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
 	// playerIDs stays sorted under the same locks as publishLocked. The
@@ -462,6 +464,9 @@ type Store struct {
 
 	// propPool interns shared property bases (lockedPropPool).
 	propPool lockedPropPool
+	// owners holds every id an object, verb or property slot was ever given as
+	// its owner (ownerIDs).
+	owners ownerIDs
 }
 
 func NewStore() *Store {
@@ -539,7 +544,7 @@ func casMaxID(a *atomic.Int64, v types.ObjID) {
 // publishes the image.
 func (s *Store) load(id types.ObjID) *Object {
 	if slot := s.dir.slot(id); slot != nil {
-		return slot.ptr.Load()
+		return slot.imageAt(^uint64(0))
 	}
 	return nil
 }
@@ -590,13 +595,13 @@ func (s *Store) publishLocked(id types.ObjID, obj *Object) {
 }
 
 func (s *Store) bumpClock() uint64 {
-	for {
-		v := s.clock.Add(1)
-		if v != 0 {
-			return v
-		}
-		// wrapped to 0: skip it (0 means "unset"); loop bumps again
+	ts := s.clock.Load() + 1
+	if ts == 0 {
+		ts++
 	}
+	s.lastGap.Store(ts)
+	s.clock.Store(ts)
+	return ts
 }
 
 // AnonCreationCount returns the number of anonymous objects created via
@@ -687,9 +692,7 @@ func (s *Store) readTimestamp() uint64 {
 }
 
 // bumpClockLocked advances the global commit clock and returns the new value.
-// The caller holds store.mu.Lock so no concurrent value commits have
-// reservations outstanding. Only completePublication may advance the
-// visible clock through a range of reserved timestamps.
+// The caller holds store.mu.Lock, excluding concurrent publishers.
 func (s *Store) bumpClockLocked() uint64 {
 	return s.bumpClock()
 }
@@ -843,7 +846,7 @@ func stampObjectAll(obj *Object, ts uint64) {
 // object. Recycled/invalid objects resolve to nil (validLiveObject filter).
 // Caller holds s.mu.
 //
-// MVCC note: the numbered lookup goes through s.load (slot.ptr.Load) so the
+// MVCC note: the numbered lookup goes through s.load (slot.imageAt) so the
 // resolved image is the currently-published immutable snapshot, not a raw slot.
 func (s *Store) liveObjectLocked(id types.ObjID) *Object {
 	if obj := s.loadImage(id); validLiveObject(obj) {
@@ -892,6 +895,8 @@ func (s *Store) GetUnsafe(id types.ObjID) (ObjectView, bool) {
 	return obj.view(), true
 }
 
+var errObjectExists = errors.New("already exists")
+
 // Add adds a new object to the store.
 // Returns error if object ID already exists.
 func (s *Store) Add(obj *Object) error {
@@ -899,7 +904,7 @@ func (s *Store) Add(obj *Object) error {
 	defer s.mu.Unlock()
 
 	if s.load(obj.id) != nil {
-		return fmt.Errorf("object #%d already exists", obj.id)
+		return fmt.Errorf("object #%d: %w", obj.id, errObjectExists)
 	}
 
 	// Detach builder input once so later images can share published backing.
@@ -908,8 +913,45 @@ func (s *Store) Add(obj *Object) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	stampObjectAll(obj, ts)
+	s.owners.noteObject(obj)
 	s.insertObjectLocked(obj)
 	s.refreshDirectRefs(obj.id)
+	return nil
+}
+
+// AddLoaded builds and adds the numbered objects of a loaded database, as Add
+// would one at a time, preparing them on several processors. All of them get
+// one version. On an error none is added.
+func (s *Store) AddLoaded(builders []*ObjectBuilder) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seen := make(map[types.ObjID]struct{}, len(builders))
+	for _, b := range builders {
+		if _, repeated := seen[b.ID()]; repeated || s.load(b.ID()) != nil {
+			return fmt.Errorf("add loaded object #%d: %w", b.ID(), errObjectExists)
+		}
+		seen[b.ID()] = struct{}{}
+	}
+
+	ts := s.bumpClockLocked()
+	s.noteWaifRootsChanged()
+	s.noteResolutionShapeChanged()
+	objects := make([]*Object, len(builders))
+	holders := make([]directRefHolder, len(builders))
+	parallel.Each(len(builders), func() func(int) {
+		return func(i int) {
+			obj := cloneObjectForReadTxn(builders[i].Build())
+			stampObjectAll(obj, ts)
+			s.owners.noteObject(obj)
+			objects[i] = obj
+			holders[i] = newDirectRefHolder(obj.id, obj)
+		}
+	})
+	for _, obj := range objects {
+		s.insertObjectLocked(obj)
+	}
+	s.publishDirectRefs(holders, 0)
 	return nil
 }
 
@@ -935,6 +977,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
+	s.owners.noteObject(obj)
 	s.anonObjects.insert(obj)
 	casMaxID(&s.ids.anonHighWater, obj.id)
 	return nil

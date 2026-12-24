@@ -62,7 +62,7 @@ func TestThreadedContinuationRetriesOnlyUnpublishedSlice(t *testing.T) {
 			ticks, seconds := foregroundTaskLimits(s.store)
 			if tc.setup != "" {
 				setup := NewTaskFull(8100, 0, compileTestProgram(t, s.registry, tc.setup+" return 1;"), ticks, seconds)
-				setup.Context.IsWizard = true
+				makeTestWizard(setup.Context, store)
 				runSQLiteTaskToCompletion(t, s, setup)
 				if setup.Result.Flow != types.FlowReturn {
 					t.Fatalf("setup=%+v", setup.Result)
@@ -78,7 +78,7 @@ conflict();
 #0.v = before + 1;
 return sorted;
 `, tc.operation)), ticks, seconds)
-			queued.Context.IsWizard = true
+			makeTestWizard(queued.Context, store)
 			if tc.name == "read" {
 				s.taskManager.RegisterTask(queued)
 				if err := s.runTask(queued); err != nil {
@@ -114,7 +114,7 @@ func TestResuspendedTaskReleasesEarlierRetrySnapshots(t *testing.T) {
 	program := compileTestProgram(t, rt.registry, `for i in [1..4] tasks = queued_tasks(); suspend(0); endfor return i;`)
 	queued := NewTaskFull(8111, 0, program, ticks, seconds)
 	queued.VerbName = "resuspend"
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 
 	runSlice := func() {
 		t.Helper()
@@ -159,7 +159,7 @@ func TestContinuationRetriesDiscardEffectsAndTaskLocalChanges(t *testing.T) {
 	defer rt.Stop()
 	ticks, seconds := foregroundTaskLimits(rt.store)
 	queued := NewTaskFull(8110, 0, compileTestProgram(t, rt.registry, `set_task_local(7); suspend(0); old = task_local(); set_task_local(old + 1); before = #0.v; conflict(); #0.v = before + 1; return task_local();`), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	queued.SetOnComplete(func(types.Result) { completions++ })
 	runSQLiteTaskToCompletion(t, rt, queued)
 	if attempts != maxConflictRetryAttempts || effects != 1 || completions != 1 || queued.Result.Val.Int() != 8 || readRootV(t, store) != int64(escalateAfterAttempts*10+1) || store.CommitEscalations() != 1 || store.CommitRetries() != uint64(escalateAfterAttempts) {
@@ -192,7 +192,7 @@ func TestContinuationRetryPreservesErrorWakeMode(t *testing.T) {
 			}
 			ticks, seconds := foregroundTaskLimits(s.store)
 			queued := NewTaskFull(8102, 0, compileTestProgram(t, s.registry, code), ticks, seconds)
-			queued.Context.IsWizard = true
+			makeTestWizard(queued.Context, store)
 			if err := s.runTask(queued); err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +224,7 @@ func TestResumedContinuationsJoinConcurrentBatch(t *testing.T) {
 	ticks, seconds := foregroundTaskLimits(s.store)
 	for _, owner := range []types.ObjID{11, 12} {
 		queued := NewTaskFull(int64(owner), owner, compileTestProgram(t, s.registry, `suspend(0); barrier(); return 1;`), ticks, seconds)
-		queued.Context.IsWizard = true
+		makeTestWizard(queued.Context, store)
 		s.taskManager.RegisterTask(queued)
 		if err := s.runTask(queued); err != nil {
 			t.Fatal(err)

@@ -305,6 +305,13 @@ func (s *Runtime) newTaskID() int64 {
 	}
 }
 
+// LastTaskID returns the number of the newest task.
+func (s *Runtime) LastTaskID() int64 { return atomic.LoadInt64(&s.nextTaskID) }
+
+// StartAfterTask numbers new tasks from the one after id. Call it before any
+// task is loaded.
+func (s *Runtime) StartAfterTask(id int64) { atomic.StoreInt64(&s.nextTaskID, id) }
+
 // TaskSummary identifies an unfinished task in diagnostic logs.
 type TaskSummary struct {
 	ID         int64       `json:"task_id"`

@@ -440,6 +440,28 @@ func (r *Session) CheckMapLimitForTask(ctx *task.Context, m types.Value) types.E
 	return types.E_NONE
 }
 
+// CheckEditLimitForTask checks a single list insertion (index None) or an
+// indexed assignment against the same pending options as a full check.
+func (r *Session) CheckEditLimitForTask(ctx *task.Context, base, result, index, added types.Value) types.ErrorCode {
+	var limit int
+	if result.Type() == types.TYPE_MAP {
+		limit = r.MapValueLimitForTask(ctx)
+	} else {
+		limit = r.ListValueLimitForTask(ctx)
+	}
+	if limit <= 0 {
+		return types.E_NONE
+	}
+	if ctx != nil && ctx.StoreTxn != nil && result.CouldHoldFinalizable() {
+		if !ctx.StoreTxn.EditedValueBytesWithin(base, result, index, added, limit) {
+			return types.E_QUOTA
+		}
+	} else if types.ValueBytes(result) > limit {
+		return types.E_QUOTA
+	}
+	return types.E_NONE
+}
+
 // ValueBytesForTask measures quotas in the same snapshot as the task's reads.
 func ValueBytesForTask(ctx *task.Context, value types.Value) int {
 	if ctx != nil {

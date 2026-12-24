@@ -22,10 +22,10 @@ func TestRunGCRejectedBoundaryDoesNotRenewOrSweep(t *testing.T) {
 	defer rt.Stop()
 	ctx := task.NewContext()
 	ctx.Store = store
+	makeTestWizard(ctx, store)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer ctx.StoreTxn.Release()
 	before := ctx.StoreTxn
-	ctx.IsWizard = true
 	called := 0
 	ctx.BeforeIrreversibleEffect = func(string) bool {
 		called++
@@ -349,10 +349,10 @@ func TestAmbiguousExecutionContextMakesExplicitGCNoOp(t *testing.T) {
 	ctx := task.NewContext()
 	ctx.Player = 0
 	ctx.Programmer = 0
-	ctx.IsWizard = true
 	ctx.TaskID = caller.ID
 	ctx.Store = store
 	ctx.StoreTxn = store.BeginSnapshot(0)
+	makeTestWizard(ctx, store)
 	rt.acquireTaskExecution(caller)
 	defer rt.releaseTaskExecution(caller.ID)
 	rt.acquireExecutionContext(ctx, caller.ID)

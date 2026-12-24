@@ -15,6 +15,9 @@ import urllib.request
 from fuzz_retention import native_corpus
 
 ROOT = Path(__file__).resolve().parents[1]
+# The replay binary is a cold build that grows with Barn; it is not replay work,
+# so it has its own limit and the --seconds replay budget starts after it.
+BUILD_TIMEOUT_SECONDS = 300
 
 
 def leak_count(text):
@@ -264,10 +267,12 @@ def replay(args):
         with (args.output / "build.log").open("w") as log:
             code = subprocess.run(["go", "test", "-c", "-o", str(binary), "./vm"],
                                   cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False,
-                                  timeout=args.seconds).returncode
+                                  timeout=BUILD_TIMEOUT_SECONDS).returncode
     except (OSError, subprocess.TimeoutExpired) as error:
         code = -1
         result["build_error"] = str(error)
+    result["build_seconds"] = time.monotonic() - started
+    started = time.monotonic()
     if code:
         result["error"] = f"replay build exited {code}"
     else:

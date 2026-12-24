@@ -74,7 +74,7 @@ defer_event("suffix");
 #0.write_value = r;
 return {v,r};
 `), 30000, 10)
-			rtask.Context.IsWizard = true
+			makeTestWizard(rtask.Context, store)
 			runSQLiteTaskToCompletion(t, rt, rtask)
 			if got := rtask.Result.Val.String(); rtask.Result.Flow != types.FlowReturn || got != "{42, 81}" || *calls != 2 || !slices.Equal(events, []string{"prefix", "io", "suffix"}) {
 				t.Fatalf("result=%+v (%s), attempts=%d, events=%v", rtask.Result, got, *calls, events)

@@ -36,6 +36,10 @@ type Checkpoint struct {
 	// toastLoadable leaves Barn-frame tasks out at Capture (OmitBarnFrameTasks).
 	toastLoadable bool
 	omitted       []int64
+	// saved is set by Reuse, and savedNext is what it becomes on publication.
+	saved     *SavedText
+	savedNext SavedText
+	reused    int
 }
 
 type checkpointView struct {
@@ -229,7 +233,15 @@ func (c *Checkpoint) Serialize() error {
 		transformTaskSnapshotValues(state.queued, state.suspended, rewriter.Rewrite)
 	}
 	hash := sha256.New()
-	writer := NewWriter(io.MultiWriter(c.file, hash), state.snapshot)
+	out := &countingWriter{w: io.MultiWriter(c.file, hash)}
+	writer := NewWriter(out, state.snapshot)
+	if c.saved != nil {
+		last := c.saved.open(c.outPath)
+		if last != nil {
+			defer func() { _ = last.Close() }()
+		}
+		writer.reuse = newTextReuse(c.saved, last, out)
+	}
 	writer.SetTaskSnapshots(state.queued, state.suspended)
 	writer.SetActiveConnections(view.connections)
 	if err := writer.WriteDatabase(); err != nil {
@@ -248,6 +260,11 @@ func (c *Checkpoint) Serialize() error {
 	}
 	isolationprobe.Pause(isolationprobe.CheckpointSerialize, c.outPath, c.tempPath)
 	c.identities = writer.waifIdentities
+	if writer.reuse != nil {
+		c.savedNext = writer.reuse.next
+		c.reused = int(writer.reuse.reused.Load())
+		slog.Info("checkpoint text reused", slog.Int("objects", c.reused), slog.Int("remembered", writer.reuse.next.objects()))
+	}
 	c.serialized = true
 	return nil
 }
@@ -297,7 +314,14 @@ func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bo
 	// A failed publication may already have changed filesystem names. Keep its
 	// staging and journal/recovery artifacts for the existing recovery path.
 	c.publicationAttempted = true
-	return publishHashedCheckpointPair(c.outPath, c.tempPath, staged, c.fs, replaceStaleSidecar)
+	if err := publishHashedCheckpointPair(c.outPath, c.tempPath, staged, c.fs, replaceStaleSidecar); err != nil {
+		return err
+	}
+	if c.saved != nil {
+		c.savedNext.info = c.database.info
+		*c.saved = c.savedNext
+	}
+	return nil
 }
 
 // Close aborts unfinished staging and releases output ownership. It is idempotent

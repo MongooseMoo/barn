@@ -42,7 +42,7 @@ func TestDeferredGCProgressAfterThrottledRuntimeBecomesIdle(t *testing.T) {
 	rt.lifecycle.Mu.Unlock()
 	ctx := task.NewContext()
 	ctx.Store = store
-	ctx.IsWizard = true
+	makeTestWizard(ctx, store)
 	rt.deferAnonGC(ctx, candidate, nil)
 	rt.flushDeferredGC()
 	select {
@@ -100,7 +100,7 @@ func TestDeferredGCProgressDrainsOverlappingExecution(t *testing.T) {
 	}
 	ctx := task.NewContext()
 	ctx.Store = store
-	ctx.IsWizard = true
+	makeTestWizard(ctx, store)
 	// Already due, so maintenance must exclude fresh owners rather than
 	// waiting forever for an accidental gap between the two executing VMs.
 	rt.lifecycle.Mu.Lock()

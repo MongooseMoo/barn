@@ -83,7 +83,7 @@ func TestReview_IO_FileReadlinesBinaryMode(t *testing.T) {
 	}
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	readLine1 := func(mode string) string {
 		t.Helper()

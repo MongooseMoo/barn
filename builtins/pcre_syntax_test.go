@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +101,7 @@ func TestPcreMatchGroupKeysUsePCRENumbering(t *testing.T) {
 	}
 }
 
-func TestPcreCaptureGroupsScanner(t *testing.T) {
+func TestPcreCompiledCaptureGroups(t *testing.T) {
 	for pattern, want := range map[string][]string{
 		mongooseURLRe:                    nil,
 		`(a)(?:b)(?<c>d)(?P<e>f)(?'g'h)`: {"", "c", "e", "g"},
@@ -109,11 +110,16 @@ func TestPcreCaptureGroupsScanner(t *testing.T) {
 		`[]a](b)[^]c](d)`:                {"", ""},
 		`(?i)(a)`:                        {""},
 		`(?#(x(y)(b)`:                    {""},
-		`(?#((((`:                        nil,
 	} {
-		if _, got, _, err := scanPCREPattern(pattern, false); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("scanPCREPattern(%q) groups = %q, err = %v; want %q", pattern, got, err, want)
+		re, err := cachedPCREPattern(pattern, true)
+		if err != nil {
+			t.Errorf("compile %q: %v", pattern, err)
+		} else if !slices.Equal(re.groups, want) {
+			t.Errorf("pattern %q groups = %q, want %q", pattern, re.groups, want)
 		}
+	}
+	if _, err := cachedPCREPattern(`(?#((((`, true); err == nil {
+		t.Error("unterminated comment compiled")
 	}
 }
 
@@ -175,8 +181,12 @@ func TestPcreCommentParensAreNotGroups(t *testing.T) {
 	}
 
 	pattern := `]?"?(?#` + strings.Repeat("(", 3800) + `5)`
-	if _, groups, _, err := scanPCREPattern(pattern, false); err != nil || len(groups) != 0 {
-		t.Fatalf("issue #1285 pattern has %d groups, err = %v; want 0", len(groups), err)
+	re, err := cachedPCREPattern(pattern, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(re.groups) != 0 {
+		t.Fatalf("issue #1285 pattern has %d groups, want 0", len(re.groups))
 	}
 	res = admitTestBuiltin("pcre_match", newTestExecution(), []types.Value{
 		types.NewStr("0mmmmmY0bS"), types.NewStr(pattern), types.NewInt(0),

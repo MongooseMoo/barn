@@ -54,9 +54,9 @@ func BenchmarkDispatchedYieldLoop(b *testing.B) {
 			for b.Loop() {
 				ticks, seconds := foregroundTaskLimits(rt.store)
 				queued := NewTaskFull(rt.newTaskID(), 0, program, ticks, seconds)
-				queued.Context.IsWizard = true
 				queued.FromCommand = tc.fromCommand
 				queued.Done = make(chan struct{})
+				makeTestWizard(queued.Context, store)
 				rt.QueueTask(queued)
 				select {
 				case <-queued.Done:

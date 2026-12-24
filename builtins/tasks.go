@@ -35,12 +35,12 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	}
 	defer ctx.StoreTxn.ObserveTaskQueue()()
 	var programmer *types.ObjID
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		programmer = &ctx.Programmer
 	}
 	tasks := mgr.GetQueuedTasks(programmer)
 	var snapshots []*task.QueuedTaskEntry
-	if !countMode && ctx.IsWizard {
+	if !countMode && ctx.IsWizard() {
 		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
 	}
 	var count int64
@@ -61,7 +61,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if !visible {
 			continue
 		}
-		if !ctx.IsWizard && snapshot.This.Type() == types.TYPE_ANON {
+		if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
 			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
 			if errCode != types.E_NONE || owner != ctx.Programmer {
 				continue
@@ -122,7 +122,7 @@ func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
-	if row.Owner != ctx.Programmer && !ctx.IsWizard {
+	if row.Owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	row.Status, row.Value, row.By = dbstore.TaskRowKilled, types.None, ctx.TaskID
@@ -204,7 +204,7 @@ func builtinResume(ctx *Execution, args []types.Value) types.Result {
 	if !ok || taskID == ctx.TaskID || (row.Status != dbstore.TaskRowSuspended && row.Status != dbstore.TaskRowQueued) {
 		return types.Err(types.E_INVARG)
 	}
-	if row.Owner != ctx.Programmer && !ctx.IsWizard {
+	if row.Owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	registry := ctx.Session.Coverage()
@@ -244,26 +244,13 @@ func builtinSetTaskPerms(ctx *Execution, args []types.Value) types.Result {
 	// Toast compares the target against the currently running verb's programmer
 	// (RUN_ACTIV.progr), not the connected player: set_task_perms(who) is allowed
 	// when the current programmer is a wizard or who is the current programmer.
-	progIsWizard, errCode := hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-	if errCode != types.E_NONE {
-		progIsWizard = false
-	}
-	if !progIsWizard && args[0].ID() != ctx.Programmer {
+	if !ctx.IsWizard() && args[0].ID() != ctx.Programmer {
 		return types.Err(types.E_PERM)
 	}
 
-	// Update ctx.IsWizard to reflect the new programmer's actual status.
-	// In Toast, the progr field determines wizard checks dynamically;
-	// Barn caches IsWizard so we must update it here. Setting the current
-	// programmer again reuses the flag just read.
-	if args[0].ID() != ctx.Programmer {
-		ctx.Programmer = args[0].ID()
-		progIsWizard, errCode = hasObjectFlagForRead(ctx, ctx.Programmer, dbstore.FlagWizard)
-		if errCode != types.E_NONE {
-			progIsWizard = false
-		}
-	}
-	ctx.IsWizard = progIsWizard
+	// Wizard authority follows the programmer: ctx.IsWizard() reads the new
+	// programmer's flag at each later check, as Toast's is_wizard(progr) does.
+	ctx.Programmer = args[0].ID()
 
 	// Also update the current CallStack frame's Programmer so that
 	// caller_perms() reflects the new permissions (matches Toast's
@@ -347,7 +334,7 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			frame := &stack[i]
 			// Skip the current verb, while retaining its builtin continuation.
 			if i != top {
-				if !ctx.IsWizard && frame.ThisValue.Type() == types.TYPE_ANON {
+				if !ctx.IsWizard() && frame.ThisValue.Type() == types.TYPE_ANON {
 					anonymousRows = append(anonymousRows, len(values))
 				}
 				values = frame.AppendRow(values, includeLineNumbers)
@@ -408,7 +395,7 @@ func callerFrames(stack []types.ActivationFrame) (rootEval, rows int) {
 
 // redactAnonymousThis filters the receiver of a frame copy for display.
 func redactAnonymousThis(ctx *Execution, frame *types.ActivationFrame) {
-	if frame.ThisValue.Type() != types.TYPE_ANON || ctx.IsWizard {
+	if frame.ThisValue.Type() != types.TYPE_ANON || ctx.IsWizard() {
 		return
 	}
 	owner, errCode := objectOwnerForRead(ctx, frame.ThisValue.ID())
@@ -523,7 +510,14 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Get call stack
-	callStack := types.ExpandBuiltinFrames(t.GetCallStack())
+	// A running task shows the stack its slice started from, never frames
+	// of an attempt that has not committed.
+	callStack := t.ObservedCallStack()
+	if len(callStack) == 0 && t.GetState() == task.TaskRunning {
+		// Toast's find_suspended_task finds no task that has not suspended.
+		return types.Err(types.E_INVARG)
+	}
+	callStack = types.ExpandBuiltinFrames(callStack)
 
 	// Permission: a wizard, or the programmer of the task's current verb
 	// (Toast bf_task_stack, progr_of_cur_verb).
@@ -531,7 +525,7 @@ func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
 	if len(callStack) > 0 {
 		owner = callStack[len(callStack)-1].Programmer
 	}
-	if owner != ctx.Programmer && !ctx.IsWizard {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 
@@ -690,7 +684,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 
 	defer ctx.StoreTxn.ObserveTaskQueue()()
 	background := countBackgroundTasksFor(ctx, mgr, target)
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Ok(types.NewInt(background))
 	}
 
@@ -781,14 +775,14 @@ func countBackgroundTasksFor(ctx *Execution, tasks TaskLister, player types.ObjI
 // SAVE_FINISHED_TASKS: wizards get the recorded runs, oldest first, as maps
 // (see FinishedTask).
 func builtinFinishedTasks(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	return types.Ok(types.NewList(ctx.Session.finishedTaskValues()))
 }
 
 func builtinThreads(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	// Toast's threads() (background.cc bf_threads) lists background-thread
@@ -808,7 +802,7 @@ func builtinThreadPool(ctx *Execution, args []types.Value) types.Result {
 			return types.Err(types.E_TYPE)
 		}
 	}
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	// Toast checks the pool name before the function name and raises each
@@ -846,11 +840,11 @@ func builtinSetThreadMode(ctx *Execution, args []types.Value) types.Result {
 func tasksDescriptors() []Descriptor {
 	return []Descriptor{
 		function("set_thread_mode", Ambient, builtinSetThreadMode, 0, 1, argFlag),
-		function("task_perms", Ambient, builtinTaskPerms, 0, 0),
+		function("task_perms", Ambient, builtinTaskPerms, 0, 0).repeatable(),
 		function("queue_info", Ambient, builtinQueueInfo, 0, 1, 1),
 		function("finished_tasks", Ambient, escapingResult(builtinFinishedTasks), 0, 0).plainArityError().withCapability(config.BarnExtensions),
 		function("thread_pool", Ambient, builtinThreadPool, 2, 3, 2, 2, 0),
-		function("threads", Ambient, builtinThreads, 0, 0),
+		function("threads", Ambient, builtinThreads, 0, 0).repeatable(),
 		function("queued_tasks", Ambient, escapingResult(builtinQueuedTasks), 0, 2, argFlag, argFlag),
 		function("kill_task", Ambient, builtinKillTask, 1, 1, 0),
 		function("task_stack", Ambient, escapingResult(builtinTaskStack), 1, 3, 0, -1, -1).withLineSync(),
@@ -858,7 +852,7 @@ func tasksDescriptors() []Descriptor {
 		function("resume", Ambient, builtinResume, 1, 2, 0, -1),
 		function("callers", Ambient, builtinCallers, 0, 1, -1).withLineSync(),
 		function("set_task_perms", Ambient, builtinSetTaskPerms, 1, 1, 1),
-		function("caller_perms", Ambient, builtinCallerPerms, 0, 0),
+		function("caller_perms", Ambient, builtinCallerPerms, 0, 0).repeatable(),
 		function("raise", Pure, builtinRaise, 1, 3, -1, 2, -1),
 		function("yin", Ambient, builtinYin, 0, 3, -2, 0, 0),
 	}

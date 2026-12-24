@@ -44,7 +44,7 @@ func TestInlineSQLiteRetriesBeforeExecutingStatement(t *testing.T) {
 sqlite_query(#0.h, "CREATE TABLE t(x INTEGER)");
 return 1;
 `), ticks, seconds)
-			setup.Context.IsWizard = true
+			makeTestWizard(setup.Context, store)
 			runSQLiteTaskToCompletion(t, rt, setup)
 			if setup.Result.Flow != types.FlowReturn {
 				t.Fatalf("setup: %+v", setup.Result)
@@ -59,7 +59,7 @@ held = inline_gate_held();
 #0.write_value = before + 10;
 return {before, sqlite_query(#0.h, %q), held};
 `, tc.statement, tc.readback)), ticks, seconds)
-			running.Context.IsWizard = true
+			makeTestWizard(running.Context, store)
 			retries := store.CommitRetries()
 			runSQLiteTaskToCompletion(t, rt, running)
 			want := "{1, " + tc.want + ", 0}"
@@ -143,7 +143,7 @@ sqlite_query(h, "CREATE TABLE t(attempt INTEGER)");
 #0.h = h;
 return h;
 `), ticks, seconds)
-	setup.Context.IsWizard = true
+	makeTestWizard(setup.Context, store)
 	runSQLiteTaskToCompletion(t, rt, setup)
 	if setup.Result.Flow != types.FlowReturn {
 		t.Fatalf("setup result = %+v, want a handle", setup.Result)
@@ -158,7 +158,7 @@ sqlite_execute(#0.h, "INSERT INTO t(attempt) VALUES (?)", {n});
 rows = sqlite_query(#0.h, "SELECT attempt FROM t ORDER BY attempt");
 return {n, rows};
 `), ticks, seconds)
-	running.Context.IsWizard = true
+	makeTestWizard(running.Context, store)
 	retriesBefore := store.CommitRetries()
 	wasteBefore := metrics.RuntimePhaseStats(metrics.RetryWaste)
 	asyncBefore := metrics.RuntimePhaseStats(metrics.AsyncWork)

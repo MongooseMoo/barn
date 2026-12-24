@@ -219,7 +219,6 @@ type VMFrameSnapshot struct {
 	SavedThisValue      types.Value
 	SavedVerb           string
 	SavedProgrammer     types.ObjID
-	SavedIsWizard       bool
 	MoveContinuation    *MoveContinuationSnapshot
 	RecycleContinuation *RecycleContinuationSnapshot
 }

@@ -8,6 +8,10 @@ import (
 
 const readSetLinearMax = 32
 
+// wideMapMin is the most entries a map may have held and still be reused as an
+// ordinary one: walking or clearing it stays cheap.
+const wideMapMin = 8 * readSetLinearMax
+
 type readEntry[K comparable, V any] struct {
 	key   K
 	value V
@@ -15,9 +19,61 @@ type readEntry[K comparable, V any] struct {
 
 // A slice owns its inline backing. A zero value (e.g. on renewal) goes
 // straight to a map. A promoted set has no live entries in small.
+//
+// A map never shrinks, and walking or clearing one costs its capacity, not its
+// length. wide is an earlier transaction's emptied map that is costly to walk.
+// It stays untouched until this set outgrows small, and is then more itself.
 type flatReads[K comparable, V any] struct {
 	small []readEntry[K, V]
 	more  map[K]V
+	wide  *wideMap[K, V]
+}
+
+// room is the most entries m has held.
+type wideMap[K comparable, V any] struct {
+	m    map[K]V
+	room int
+}
+
+// sparse reports that the wide map is far too large for the n entries it holds.
+func (w *wideMap[K, V]) sparse(n int) bool { return w != nil && w.room >= 8*n }
+
+// compact replaces a sparse wide map with one of its contents' size.
+func (r *flatReads[K, V]) compact() {
+	dst := make(map[K]V, len(r.more))
+	maps.Copy(dst, r.more)
+	r.more, r.wide = dst, nil
+}
+
+// takeStorage leaves prev without maps and keeps one, emptied, for r. A map
+// that holds more than readerKeepLimit entries, or a wide one that prev barely
+// used, goes to the garbage collector instead.
+func (r *flatReads[K, V]) takeStorage(prev *flatReads[K, V]) {
+	if prev.more != nil || prev.wide != nil {
+		r.takeMap(prev)
+	}
+}
+
+func (r *flatReads[K, V]) takeMap(prev *flatReads[K, V]) {
+	m, w := prev.more, prev.wide
+	prev.more, prev.wide = nil, nil
+	r.more, r.wide = nil, nil
+	n := len(m)
+	switch {
+	case m == nil:
+		r.wide = w
+	case n == 0 || n > readerKeepLimit || w.sparse(n):
+	case w == nil && n <= wideMapMin:
+		clear(m)
+		r.more = m
+	default:
+		clear(m)
+		if w == nil {
+			w = new(wideMap[K, V])
+		}
+		w.m, w.room = m, max(w.room, n)
+		r.wide = w
+	}
 }
 
 func (r *flatReads[K, V]) len() int { return len(r.small) + len(r.more) }
@@ -52,7 +108,11 @@ func (r *flatReads[K, V]) set(k K, v V) {
 		r.small = append(r.small, readEntry[K, V]{k, v})
 		return
 	}
-	r.more = make(map[K]V, 2*len(r.small))
+	if r.wide != nil {
+		r.more = r.wide.m
+	} else {
+		r.more = make(map[K]V, 2*len(r.small))
+	}
 	for _, e := range r.small {
 		r.more[e.key] = e.value
 	}
@@ -84,6 +144,9 @@ func (r *flatReads[K, V]) all(yield func(K, V) bool) {
 			return
 		}
 	}
+	if r.more != nil && r.wide.sparse(len(r.more)) {
+		r.compact()
+	}
 	for k, v := range r.more {
 		if !yield(k, v) {
 			return
@@ -101,17 +164,20 @@ func (r *flatReads[K, V]) carry(src *flatReads[K, V]) {
 		r.small = append(r.small, src.small...)
 		return
 	}
-	if r.more == nil {
+	if r.more == nil && r.wide == nil {
 		r.more = src.cloneMap()
 		return
 	}
 	for k, v := range src.all {
-		r.more[k] = v
+		r.set(k, v)
 	}
 }
 
 func (r *flatReads[K, V]) cloneMap() map[K]V {
 	if len(r.small) == 0 {
+		if r.more != nil && r.wide.sparse(len(r.more)) {
+			r.compact()
+		}
 		return maps.Clone(r.more)
 	}
 	dst := make(map[K]V, len(r.small))
@@ -242,7 +308,7 @@ func (slot *sliceStorage) reset() {
 	// the slice. Numeric marks are overwritten as the next view grows.
 	clear(tx.objects.small)
 	clear(tx.propertyReads.small)
-	if tx.readOnlyMode && tx.meta == nil && tx.verbResolve == nil && tx.objects.more == nil {
+	if tx.readOnlyMode && tx.meta == nil && tx.verbResolve == nil && tx.objects.more == nil && tx.objects.wide == nil {
 		*tx = StoreTxn{}
 		return
 	}

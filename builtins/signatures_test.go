@@ -10,8 +10,8 @@ import (
 func TestBuiltinShutdownPassesMessageAndPanicFlag(t *testing.T) {
 	r := NewSession(NewRegistry(), NoHost())
 	ctx := newTestExecutionForSession(r)
-	ctx.IsWizard = true
 	ctx.Programmer = 7
+	setProgrammerWizard(ctx.Context, true)
 
 	called := false
 	var gotCtx *Execution
@@ -64,8 +64,8 @@ func TestBuiltinShutdownValidatesMessageBeforePermissions(t *testing.T) {
 func TestBuiltinDumpDatabaseRequestsCheckpoint(t *testing.T) {
 	r := NewSession(NewRegistry(), NoHost())
 	ctx := newTestExecutionForSession(r)
-	ctx.IsWizard = true
 	ctx.Programmer = 7
+	setProgrammerWizard(ctx.Context, true)
 
 	called := false
 	configureTestHost(r, func(host *Host) {
@@ -134,7 +134,8 @@ func TestBuiltinFinishedTasksPermissionAndValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := newTestExecution()
-			ctx.IsWizard = tc.isWizard
+			ctx.Programmer = 3
+			setProgrammerWizard(ctx.Context, tc.isWizard)
 			wireTestTaskHost(ctx)
 
 			result := admitTestBuiltin("finished_tasks", ctx, tc.args)

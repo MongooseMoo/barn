@@ -42,6 +42,10 @@ type Task struct {
 	filedMark filedMark
 	// backlogMark belongs to the scheduler that dispatches this task.
 	backlogMark backlogMark
+	// orderMark is the task's place among those it is ordered with.
+	orderMark      orderMark
+	keepsOrderMark bool
+	behind         bool // for scans without a backlog: another goes first
 	// Owned by the scheduler while queued, detached at dispatch.
 	dispatchWait *dispatchWait
 	// measurement carries the operator clocks under State.Mu.

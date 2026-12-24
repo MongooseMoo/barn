@@ -73,7 +73,8 @@ func TestDeferredGCPreservesRootsCreatedByWaifRecycle(t *testing.T) {
 		runtime.HoldFinalizationUntilStarted()
 		runtime.AdoptPendingFinalizations([]types.Value{parent, child})
 		ctx := task.NewContext()
-		ctx.Player, ctx.Programmer, ctx.IsWizard = 3, 3, true
+		ctx.Player, ctx.Programmer = 3, 3
+		setTestWizardFlag(store, 3, true)
 		runtime.deferAnonGC(ctx, orphan, nil)
 		// The maintenance timer cannot become due while the synchronous startup
 		// sweep is running on this goroutine in the fake clock.
@@ -161,9 +162,9 @@ func TestDeferredAnonymousGCRecycleUsesStandaloneCallerWithCompletedTask(t *test
 	ctx := task.NewContext()
 	ctx.Player = 0
 	ctx.Programmer = 0
-	ctx.IsWizard = true
 	ctx.ThisObj = 0
 	ctx.Store = store
+	makeTestWizard(ctx, store)
 	completed := NewTask(98001, 0, 1000, 10)
 	completed.SetState(task.TaskCompleted)
 	machine := vm.NewVM(store, rt.session)
@@ -249,8 +250,8 @@ func TestDeferredGCSweepBlocksNewVMStartUntilSweepCompletes(t *testing.T) {
 	gcCtx := task.NewContext()
 	gcCtx.Player = 0
 	gcCtx.Programmer = 0
-	gcCtx.IsWizard = true
 	gcCtx.Store = store
+	makeTestWizard(gcCtx, store)
 	// Two requests are intentional. The first request computes its candidates and
 	// then blocks in recycle(); without a start barrier, a newly-running VM can
 	// create a second anonymous object before the second request computes its
@@ -369,8 +370,8 @@ func TestDeferredGCSweepBlocksEvalVMStart(t *testing.T) {
 	gcCtx := task.NewContext()
 	gcCtx.Player = 0
 	gcCtx.Programmer = 0
-	gcCtx.IsWizard = true
 	gcCtx.Store = store
+	makeTestWizard(gcCtx, store)
 	rt.deferAnonGC(gcCtx, candidate, nil)
 	sweepDone := make(chan struct{})
 	go func() {
@@ -479,8 +480,8 @@ func TestDeferredGCSweepBlocksServerHookVMStart(t *testing.T) {
 	gcCtx := task.NewContext()
 	gcCtx.Player = 0
 	gcCtx.Programmer = 0
-	gcCtx.IsWizard = true
 	gcCtx.Store = store
+	makeTestWizard(gcCtx, store)
 	rt.deferAnonGC(gcCtx, candidate, nil)
 	sweepDone := make(chan struct{})
 	go func() {

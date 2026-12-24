@@ -202,7 +202,6 @@ func (s *Runtime) gcRecycleContext(parent *task.Context) *task.Context {
 	gcCtx := task.NewContext()
 	gcCtx.Player = parent.Player
 	gcCtx.Programmer = parent.Programmer
-	gcCtx.IsWizard = parent.IsWizard
 	gcCtx.ThisObj = parent.ThisObj
 	gcCtx.TaskID = parent.TaskID
 	gcCtx.Store = s.store

@@ -21,6 +21,7 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	if owner == types.ObjNothing {
 		owner = newID
 	}
+	s.owners.note(owner)
 
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
@@ -70,6 +71,7 @@ func (s *Store) publishAnonymousMembership(obj *Object, add bool, ts uint64) {
 		s.props.shapeChangeTS.Store(ts)
 	}
 	trim := s.publishObjectImages(&writes, ts)
+	s.lastGap.Store(ts)
 	s.clock.Store(ts)
 	s.commitMu.Unlock()
 	if !add {
@@ -190,13 +192,13 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 			stampObjectRelationship(content, ts)
 		}
 	}
-	obj.contents = orderedEdges{}
+	obj.contents = objectContents{}
 
 	if obj.location != types.ObjNothing {
 		oldLoc := s.load(obj.location)
 		if validLiveObject(oldLoc) {
 			oldLoc = writable(oldLoc)
-			oldLoc.contents = oldLoc.contents.edit(contentsDelta{id: id})
+			oldLoc.contents = newContents(oldLoc.contents.edit(contentsDelta{id: id}))
 			stampObjectRelationship(oldLoc, ts)
 		}
 	}
@@ -325,6 +327,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	ts := s.bumpClockLocked()
 	s.rememberObjectLocked(obj, ts)
 	s.noteResolutionShapeChanged()
+	s.owners.note(owner)
 	newObj := NewObject(id, owner)
 	if parent != types.ObjNothing {
 		newObj.parents = []types.ObjID{parent}
@@ -638,6 +641,9 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 	s.rememberObjectLocked(obj, ts)
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
+	if s.owners.has(oldID) {
+		s.owners.note(newID)
+	}
 	tombstone := NewObject(oldID, obj.owner)
 	tombstone.recycled = true
 	tombstone.flags = tombstone.flags.Set(FlagRecycled | FlagInvalid)

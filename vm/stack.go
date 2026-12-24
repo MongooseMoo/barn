@@ -155,7 +155,6 @@ func (vm *VM) Return(value types.Value) error {
 			vm.Context.ThisValue = frame.SavedThisValue
 			vm.Context.Verb = frame.SavedVerb
 			vm.Context.Programmer = frame.SavedProgrammer
-			vm.Context.IsWizard = frame.SavedIsWizard
 			vm.Context.ThreadMode = frame.SavedThreadMode
 		}
 		// Pop activation frame from task call stack
@@ -176,7 +175,6 @@ func (vm *VM) Return(value types.Value) error {
 		vm.Context.ThisValue = frame.SavedThisValue
 		vm.Context.Verb = frame.SavedVerb
 		vm.Context.Programmer = frame.SavedProgrammer
-		vm.Context.IsWizard = frame.SavedIsWizard
 		vm.Context.ThreadMode = frame.SavedThreadMode
 
 		// Pop activation frame from task call stack

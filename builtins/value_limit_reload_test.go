@@ -29,7 +29,7 @@ func newValueLimitReloadExecution(t *testing.T) *Execution {
 	}
 	ctx := newTestExecution()
 	ctx.Store = store
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Session.LoadServerOptionsFromStore(store)
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	t.Cleanup(ctx.StoreTxn.Release)

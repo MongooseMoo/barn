@@ -48,7 +48,7 @@ func TestBeginSnapshotAfterReusesEmptiedMaps(t *testing.T) {
 	}
 	again := s.BeginSnapshotAfter(prev)
 	defer again.ReturnSliceSnapshot()
-	if again.propertyReads.more != nil {
+	if again.propertyReads.more != nil || again.propertyReads.wide != nil {
 		t.Fatalf("a consumed transaction gave its maps twice")
 	}
 }
@@ -63,7 +63,7 @@ func TestBeginSnapshotAfterLeavesALiveTransaction(t *testing.T) {
 	}
 	next := s.BeginSnapshotAfter(prev)
 	defer next.ReturnSliceSnapshot()
-	if prev.propertyReads.len() == 0 || next.propertyReads.more != nil {
+	if prev.propertyReads.len() == 0 || next.propertyReads.more != nil || next.propertyReads.wide != nil {
 		t.Fatalf("maps moved from a transaction still in use")
 	}
 }

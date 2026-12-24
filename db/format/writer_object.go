@@ -31,28 +31,19 @@ func (w *Writer) writeObjects() error {
 		return err
 	}
 
-	// Write objects in order, including recycled placeholders
-	for id := types.ObjID(0); id <= maxID; id++ {
-		obj := w.snapshot.Objects[id]
-		if obj == nil || obj.Recycled {
-			// Recycled object - just write marker
-			if err := w.writeIntLine("# ", int64(id), " recycled"); err != nil {
-				return err
-			}
-		} else if !obj.Anonymous {
-			// Regular object
-			if err := w.writeObject(obj); err != nil {
-				return err
-			}
-		} else {
-			// Anonymous objects in regular slots shouldn't happen, but handle as recycled
-			if err := w.writeIntLine("# ", int64(id), " recycled"); err != nil {
-				return err
-			}
-		}
-	}
+	return w.writeObjectSlots(maxID, objectRunWorkers())
+}
 
-	return nil
+// writeObjectSlot writes the object in a numbered slot, or the marker of a
+// recycled one.
+func (w *Writer) writeObjectSlot(id types.ObjID) error {
+	obj := w.snapshot.Objects[id]
+	// An anonymous object in a numbered slot should not happen; the slot is
+	// written as recycled.
+	if obj == nil || obj.Recycled || obj.Anonymous {
+		return w.writeIntLine("# ", int64(id), " recycled")
+	}
+	return w.writeObject(obj)
 }
 
 // writeAnonymousObjects writes the anonymous-objects section.

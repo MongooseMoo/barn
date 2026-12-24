@@ -43,7 +43,13 @@ type Writer struct {
 	waifPropKeys map[types.ObjID][]string
 	// pairScratch holds the pairs of the maps being written; a nested map
 	// appends after its parent's pairs and truncates back when done.
-	pairScratch       [][2]types.Value
+	pairScratch [][2]types.Value
+	// run is set while this writer encodes part of the objects section, whose
+	// WAIFs are left for the writer that puts the runs together.
+	run *objectRun
+	// reuse is set when the objects section may copy text from the last
+	// checkpoint, and remembers this one's.
+	reuse             *textReuse
 	queuedTasks       []task.Snapshot
 	suspendedTasks    []task.Snapshot
 	interruptedTasks  []task.Snapshot
@@ -292,6 +298,9 @@ func (w *Writer) writeNestedValue(v types.Value, depth int) error {
 		return w.writeObjID(v.Obj())
 
 	case types.TYPE_ANON:
+		if w.run != nil {
+			w.run.anonymous = true
+		}
 		if err := w.writeInt(TypeAnon); err != nil {
 			return err
 		}
@@ -388,6 +397,10 @@ func (w *Writer) writeMapContents(m types.Value, depth int) error {
 // writeWaif writes a waif value
 // First write of a waif is a definition ("c N"), subsequent writes are references ("r N")
 func (w *Writer) writeWaif(waif types.Value, depth int) error {
+	if w.run != nil {
+		w.run.leaveWaif(w.w, waif, depth)
+		return nil
+	}
 	// Waifs have REFERENCE semantics: every later occurrence of the same waif
 	// must serialize as a reference to the first, or aliases reload as
 	// independent copies (conformance waif_dump_persistence pins this; the

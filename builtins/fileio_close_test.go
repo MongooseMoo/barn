@@ -17,7 +17,7 @@ func TestFileCloseWaitsForBufferAndDetachesHandle(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = file.Close() })
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	h := &mooFileHandle{id: 1, file: file, mode: "w-tn", regular: true}
 	ctx.Session.runtime.files.handles[1] = h
 	id := types.NewInt(1)

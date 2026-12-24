@@ -209,9 +209,8 @@ func (c *roundTripComparison) value(a, b types.Value) bool {
 		if ao == nil || bo == nil {
 			return false
 		}
-		// Snapshot reachability also sees WAIF overrides that writeWaif omits.
-		// Compare only anonymous objects reached by the persisted fields walked
-		// here; their serialization IDs may shift when omitted roots disappear.
+		// Compare anonymous objects by the persisted fields that reach them;
+		// their serialization IDs may differ between the two stores.
 		c.anons[ai], c.reverseAnons[bi] = bi, ai
 		return c.object(ao, bo, ai) == nil
 	case types.TYPE_FLOAT:

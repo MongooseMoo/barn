@@ -48,7 +48,7 @@ func TestRunTaskReleasesSnapshotBeforeBlockedCommittedOutput(t *testing.T) {
 notify(#0, "committed output");
 return #0.write_value;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
+	makeTestWizard(queued.Context, store)
 	finished := make(chan struct{})
 	var runErr error
 	go func() {

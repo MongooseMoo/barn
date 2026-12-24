@@ -154,7 +154,11 @@ func (s *Store) refreshDirectRefs(id types.ObjID) {
 // directRefHolder prepares a holder from the published directory image
 // without holding the index mutex. The caller holds the publication locks.
 func (s *Store) directRefHolder(id types.ObjID) directRefHolder {
-	obj := s.load(id)
+	return newDirectRefHolder(id, s.load(id))
+}
+
+// newDirectRefHolder prepares the holder for the image obj of object id.
+func newDirectRefHolder(id types.ObjID, obj *Object) directRefHolder {
 	var refs, lastMoveRefs []types.Value
 	if validLiveObject(obj) {
 		// The dedup sets are made only for a value that may hold a reference,

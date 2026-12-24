@@ -298,7 +298,6 @@ type StackFrame struct {
 	SavedThisValue      types.Value                    // ctx.ThisValue before verb call
 	SavedVerb           string                         // ctx.Verb before verb call
 	SavedProgrammer     types.ObjID                    // ctx.Programmer before verb call
-	SavedIsWizard       bool                           // ctx.IsWizard before verb call
 	SavedThreadMode     bool                           // ctx.ThreadMode (the caller activation's mode) before verb call
 	MoveContinuation    *task.MoveContinuationSnapshot // move() lifecycle state owned by this verb frame
 	RecycleContinuation *recycleContinuation           // recycle() state owned by this verb frame
@@ -316,6 +315,10 @@ type StackFrame struct {
 	// Covers original arguments, both receivers and the inherited command
 	// environment. Pending reasons, loops and continuations are separate.
 	noNonLocalFinalizationRoots bool
+
+	// Scratch for sequential map reads. The authoritative map and cursor
+	// live in Locals, including when a nested loop reuses this iterator.
+	mapIterator types.MapIterator
 }
 
 func (frame *StackFrame) noteFinalizationRoot(value types.Value) {
@@ -447,6 +450,9 @@ const (
 	fkSub
 	fkMul
 	fkMod
+	fkBitAnd
+	fkBitOr
+	fkBitXor
 	fkLt
 	fkGt
 	fkEq
@@ -472,6 +478,8 @@ const (
 	fkDiv
 	fkLogical
 	fkForListColumns
+	fkTryFinally
+	fkEndFinally
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -494,6 +502,9 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_SUB] = fkSub
 	t[bytecode.OP_MUL] = fkMul
 	t[bytecode.OP_MOD] = fkMod
+	t[bytecode.OP_BITAND] = fkBitAnd
+	t[bytecode.OP_BITOR] = fkBitOr
+	t[bytecode.OP_BITXOR] = fkBitXor
 	t[bytecode.OP_LT] = fkLt
 	t[bytecode.OP_GT] = fkGt
 	t[bytecode.OP_EQ] = fkEq
@@ -513,6 +524,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_CHECK_ARGS] = fkCheckArgs
 	t[bytecode.OP_MAKE_LIST] = fkMakeList
 	t[bytecode.OP_CALL_VERB] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_WIDE] = fkCallVerb
+	t[bytecode.OP_CALL_VERB_DYNAMIC] = fkCallVerb
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
@@ -521,6 +534,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_AND_WIDE] = fkLogical
 	t[bytecode.OP_OR_WIDE] = fkLogical
 	t[bytecode.OP_FOR_LIST_LOAD_COLUMNS] = fkForListColumns
+	t[bytecode.OP_TRY_FINALLY_WIDE] = fkTryFinally
+	t[bytecode.OP_END_FINALLY_WIDE] = fkEndFinally
 	return t
 }()
 
@@ -574,6 +589,9 @@ func (vm *VM) fastTick() bool {
 func (vm *VM) tickCheckpoint() bool {
 	profiling := vm.profileCheckpoint()
 	if vm.Preempt != nil {
+		for _, f := range vm.Frames {
+			f.materializeArgs()
+		}
 		vm.Preempt(vm)
 		if profiling {
 			// Time spent waiting to be readmitted is not billed.
@@ -635,6 +653,12 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		r = a - b
 	case fkMul:
 		r = a * b
+	case fkBitAnd:
+		r = a & b
+	case fkBitOr:
+		r = a | b
+	case fkBitXor:
+		r = a ^ b
 	case fkLt:
 		r = boolInt(a < b)
 	case fkGt:
@@ -655,6 +679,8 @@ func intBinary(kind uint8, a, b int64) (int64, bool) {
 		if r != 0 && (r < 0) != (b < 0) {
 			r += b
 		}
+	case fkCallBuiltin: // a register loop's call, not arithmetic
+		return 0, false
 	default: // fkEq
 		r = boolInt(a == b)
 	}
@@ -1058,7 +1084,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -1161,6 +1187,17 @@ dispatch:
 					ip++
 					continue
 				}
+			case fkTryFinally:
+				if vm.fastTick() {
+					cur.pushFinally(wideOperand(code, ip+1), vm.SP)
+					ip += 5
+					continue
+				}
+			case fkEndFinally:
+				if cur.endFinallyNormal(wideOperand(code, ip+1)) {
+					ip += 5
+					continue
+				}
 			case fkJump:
 				ip += 5 + wideOperand(code, ip+1)
 				continue
@@ -1253,6 +1290,15 @@ dispatch:
 			case fkGetVar:
 				v := locals[code[ip+1]]
 				if v.IsUnbound() {
+					if cur.argsOnStack && int(code[ip+1])+1 == cur.Program.BuiltinSlots.Args &&
+						ip+3 < len(code) && code[ip+3] == byte(bytecode.OP_INDEX) && bytecode.IsImmediateInt(bytecode.OpCode(code[ip+2])) {
+						i := bytecode.GetImmediateValue(bytecode.OpCode(code[ip+2]))
+						if i > 0 && i <= len(cur.Args) && vm.fastTick() {
+							vm.Push(cur.Args[i-1])
+							ip += 4
+							continue
+						}
+					}
 					break
 				}
 				// Fuse local receivers in the interpreter only. Canonical
@@ -1284,7 +1330,7 @@ dispatch:
 				case secondsExhausted:
 					goto secondsLimit
 				}
-				if err = vm.executeCallVerb(); err != nil {
+				if err = vm.executeCallVerb(op, runningCall); err != nil {
 					vm.syncContextTicks()
 					goto executed
 				}
@@ -1323,6 +1369,7 @@ dispatch:
 		}
 
 	generic:
+		cur.materializeArgs()
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
@@ -1519,7 +1566,7 @@ func (vm *VM) snapshotTaskRuntimeVariables() {
 		}
 		snapshots[i] = &types.RuntimeVariableSnapshot{
 			Names:    frame.Program.VarNames,
-			Values:   append([]types.Value(nil), frame.Locals...),
+			Values:   frame.copyLocals(),
 			Builtins: vm.frameBuiltins(i),
 			Cleared:  vm.clearedVariables(frame),
 		}
@@ -1927,12 +1974,8 @@ func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
 		return vm.executeCallBuiltin(int(vm.ReadShort()))
 
 	// Verb calls
-	case bytecode.OP_CALL_VERB:
-		return vm.executeCallVerb()
-	case bytecode.OP_CALL_VERB_DYNAMIC:
-		return vm.executeCallVerbDynamic()
-	case bytecode.OP_CALL_VERB_WIDE:
-		return vm.executeCallVerbWide()
+	case bytecode.OP_CALL_VERB, bytecode.OP_CALL_VERB_DYNAMIC, bytecode.OP_CALL_VERB_WIDE:
+		return vm.executeCallVerb(op, steppedCall)
 
 	// Fork
 	case bytecode.OP_FORK, bytecode.OP_FORK_WIDE, bytecode.OP_FORK_LOCAL_WIDE:
@@ -2126,7 +2169,6 @@ restartUnwind:
 				vm.Context.ThisValue = frame.SavedThisValue
 				vm.Context.Verb = frame.SavedVerb
 				vm.Context.Programmer = frame.SavedProgrammer
-				vm.Context.IsWizard = frame.SavedIsWizard
 				vm.Context.ThreadMode = frame.SavedThreadMode
 			}
 			if vm.Task != nil {
@@ -2148,7 +2190,6 @@ restartUnwind:
 			vm.Context.ThisValue = frame.SavedThisValue
 			vm.Context.Verb = frame.SavedVerb
 			vm.Context.Programmer = frame.SavedProgrammer
-			vm.Context.IsWizard = frame.SavedIsWizard
 			vm.Context.ThreadMode = frame.SavedThreadMode
 
 			if vm.Task != nil {

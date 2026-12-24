@@ -44,7 +44,7 @@ func BenchmarkServerInfoBuiltins(b *testing.B) {
 			defer s.Close()
 			ctx := newTestExecutionForSession(s)
 			ctx.Store = dbstore.NewStore()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			ctx.Player = 2
 			id, ok := s.Registry().GetID(c.name)
 			if !ok {

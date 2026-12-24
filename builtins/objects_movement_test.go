@@ -16,8 +16,8 @@ func newMoveTestContext(t *testing.T) (*Execution, *dbstore.Store) {
 	registry := NewRegistry()
 	ctx := newTestExecutionForSession(NewSession(registry, NoHost()))
 	ctx.Store = store
-	ctx.IsWizard = true
 	ctx.Programmer = 0
+	setProgrammerWizard(ctx.Context, true)
 	ctx.Player = 0
 	return ctx, store
 }
@@ -185,7 +185,6 @@ func TestMoveUsesLocationAfterAcceptMutatesContainment(t *testing.T) {
 
 func TestMoveFallbackRequiresAcceptForNonwizard(t *testing.T) {
 	ctx, store := newMoveTestContext(t)
-	ctx.IsWizard = false
 	if ec := store.DirectTxn().SetObjectFlag(ctx.Programmer, dbstore.FlagWizard, false); ec != types.E_NONE {
 		t.Fatalf("clear wizard flag: %v", ec)
 	}

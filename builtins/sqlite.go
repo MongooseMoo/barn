@@ -457,6 +457,10 @@ func (p *confinedSQLitePath) verifyPostOpen() error {
 	return nil
 }
 
+// sqliteMaxHandles is Toast's SQLITE_MAX_HANDLES (include/sqlite.h), the
+// default of $server_options.sqlite_max_handles.
+const sqliteMaxHandles = 20
+
 // sqliteOpenError mirrors Toast's make_raise_pack(E_NONE, err, zero) on sqlite3_open failure.
 func sqliteOpenError(msg string) types.Result {
 	exceptionList := types.NewList([]types.Value{
@@ -468,7 +472,7 @@ func sqliteOpenError(msg string) types.Result {
 }
 
 func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 1 || len(args) > 2 {
@@ -486,6 +490,22 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 		}
 		// Toast stores the argument as the option bits (sqlite.cc:261-262).
 		options = args[1].Int()
+	}
+
+	rt := &ctx.Session.runtime.sqlite
+	rt.openMu.Lock()
+	defer rt.openMu.Unlock()
+	// Toast refuses an open once sqlite_max_handles connections are open,
+	// before it resolves the path (sqlite.cc next_handle, bf_sqlite_open). It
+	// compares the size_t count with the int option, so a negative option
+	// never refuses.
+	rt.mu.Lock()
+	open := len(rt.handles)
+	rt.mu.Unlock()
+	if limit := serverIntOption(ctx, "sqlite_max_handles", sqliteMaxHandles); limit >= 0 && int64(open) >= int64(limit) {
+		return types.Result{Flow: types.FlowException, Error: types.E_QUOTA, Val: types.NewList([]types.Value{
+			types.NewErr(types.E_QUOTA), types.NewStr("Too many database connections open."), types.NewInt(0),
+		})}
 	}
 
 	// osPath is what the driver opens; path stays the MOO-visible string that
@@ -510,9 +530,6 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 	// Toast refuses to open a database that is already open at the same
 	// resolved path (sqlite.cc database_already_open): E_INVARG carrying the
 	// existing handle. ":memory:" databases are never duplicates of each other.
-	rt := &ctx.Session.runtime.sqlite
-	rt.openMu.Lock()
-	defer rt.openMu.Unlock()
 	rt.mu.Lock()
 	if path != ":memory:" && path != "" {
 		var existing *sqliteHandle
@@ -669,7 +686,7 @@ func closeSQLiteConnection(handle *sqliteHandle) error {
 }
 
 func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -708,7 +725,7 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 0 {
@@ -729,7 +746,7 @@ func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteInfo(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -761,7 +778,7 @@ func builtinSqliteInfo(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteQuery(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 3 {
@@ -788,7 +805,7 @@ func builtinSqliteQuery(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 3 {
@@ -814,7 +831,7 @@ func builtinSqliteExecute(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {
@@ -860,7 +877,7 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 }
 
 func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 3 {
@@ -921,7 +938,7 @@ func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinSqliteInterrupt(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 1 {

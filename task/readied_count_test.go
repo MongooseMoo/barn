@@ -33,7 +33,7 @@ func TestMayHoldReadierTracksReadierRelations(t *testing.T) {
 
 	waiting := NewState(4, 2, 1000, 1)
 	waiting.SetState(TaskSuspended)
-	if !waiting.ResumeAtRow(1, types.NewInt(0), parent, 1, time.Now()) {
+	if !waiting.ResumeAtRow(1, types.NewInt(0), parent, 0, 1, time.Now()) {
 		t.Fatal("resume() did not ready the suspended task")
 	}
 	if !parent.MayHoldReadier() {

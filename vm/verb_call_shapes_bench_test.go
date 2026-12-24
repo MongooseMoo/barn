@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -28,8 +29,14 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		{1, "with_command", "dobj = #1; return this:relay();"},
 		{1, "relay", "return this:inner();"},
 		{1, "inner", "return this:unused();"},
+		{1, "score", "return args[1] * 3 + args[2];"},
+		{1, "total", "n = 0; for j in [1..3] n = n + this:score(j, args[1]); endfor return n;"},
+		{1, "branch", "if (args[1] < 0) return 0; endif return args[1];"},
 		{1, ":waif", "return this.foo;"},
 		{1, "poly", "return 2;"},
+		{1, "getter", "return this.benchprop;"},
+		{1, "outer", "return this:v2(args[1], 1) + 2;"},
+		{1, "ordinary", "a = args[1]; return a + 1;"},
 		{2, "poly", "return 3;"},
 		{1, "v1", "return args[1];"},
 		{1, "v2", "return args[1] + args[2];"},
@@ -55,9 +62,19 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 		want       int64
 	}{
 		{"zero", "#1:v0()", 0},
+		{"computed", `#1:("v1")(i)`, 100000},
+		{"getter", "#1:getter()", 42},
+		{"outer", "#1:outer(i)", 100003},
+		{"ordinary", "#1:ordinary(i)", 100001},
 		{"unused", "#1:unused(i, 1)", 17},
 		{"nested_command", "#1:with_command()", 17},
+		{"nested_score", "#1:total(i)", 300018},
+		{"branch", "#1:branch(i)", 100000},
 		{"one", "#1:v1(i)", 100000},
+		{"while_one", "#1:v1(i)", 100000},
+		{"while_local", "#1:ordinary(i)", 100001},
+		{"while_outer", "#1:outer(i)", 100003},
+		{"while_pass", "#2:v1(i)", 100000},
 		{"two", "#1:v2(i, 1)", 100001},
 		{"three", "#1:v3(i, 1, 2)", 100003},
 		{"pass_one", "#2:v1(i)", 100000},
@@ -66,6 +83,9 @@ func BenchmarkVerbCallShapes(b *testing.B) {
 	} {
 		b.Run(workload.name, func(b *testing.B) {
 			source := fmt.Sprintf("for i in [1..1000] r = %s; endfor for i in [1..100000] r = %s; endfor return r;", workload.call, workload.call)
+			if strings.HasPrefix(workload.name, "while_") {
+				source = fmt.Sprintf("i=0; while(i<1000) i=i+1; r=%s; endwhile i=0; while(i<100000) i=i+1; r=%s; endwhile return r;", workload.call, workload.call)
+			}
 			prog, registry := compileBench(b, source)
 			session := newTestSession(registry)
 			b.ReportAllocs()

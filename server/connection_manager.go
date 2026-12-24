@@ -25,9 +25,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	movablews "github.com/MongooseMoo/turnover/websocket"
 )
 
 type listenerRecord struct {
+	spec           listener.Spec // as given, for another process
+	primary        bool
 	listener       net.Listener
 	object         types.ObjID
 	descriptorPort int64
@@ -68,6 +72,7 @@ type ConnectionManager struct {
 	initializeConnectionOptions func(int64)
 	listeners                   map[listenerKey]*listenerRecord
 	setupConns                  map[net.Conn]struct{}
+	settingUp                   int // accepted sockets whose handshake is under way
 	metrics                     interface{ ConnectionAccepted(metrics.Protocol) }
 	// outboundTLSRoots verifies outbound TLS servers; nil means the system
 	// roots. Tests set it to trust a generated certificate.
@@ -300,6 +305,8 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 	}
 	key := listenerKeyFromDescriptor(desc)
 	record := &listenerRecord{
+		spec:           spec,
+		primary:        primary,
 		listener:       socket,
 		object:         spec.Object,
 		descriptorPort: descriptorPort,
@@ -378,6 +385,7 @@ func (cm *ConnectionManager) acceptConnections(record *listenerRecord) {
 			continue
 		}
 		cm.connectionSetupWG.Add(1)
+		cm.settingUp++
 		cm.setupConns[socket] = struct{}{}
 		cm.recordAccepted(record.protocol)
 		cm.mu.Unlock()
@@ -387,6 +395,7 @@ func (cm *ConnectionManager) acceptConnections(record *listenerRecord) {
 			defer func() {
 				cm.mu.Lock()
 				delete(cm.setupConns, socket)
+				cm.settingUp--
 				cm.mu.Unlock()
 			}()
 			cm.handleNewConnection(record, socket)
@@ -399,8 +408,8 @@ func (cm *ConnectionManager) handleNewConnection(record *listenerRecord, socket 
 	accepted := socket
 	if record.tlsConfig != nil {
 		_ = socket.SetDeadline(time.Now().Add(cm.connectTimeout))
-		tlsSocket := tls.Server(socket, record.tlsConfig)
-		if err := tlsSocket.Handshake(); err != nil {
+		tlsSocket, err := acceptTLS(socket, record.tlsConfig)
+		if err != nil {
 			slog.Warn("tls handshake error", slog.String("addr", socket.RemoteAddr().String()), slog.Any("err", err))
 			_ = socket.Close()
 			return
@@ -443,10 +452,16 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 		return
 	}
 	cm.connectionSetupWG.Add(1)
+	cm.settingUp++
 	cm.mu.Unlock()
-	defer cm.connectionSetupWG.Done()
+	defer func() {
+		cm.mu.Lock()
+		cm.settingUp--
+		cm.mu.Unlock()
+		cm.connectionSetupWG.Done()
+	}()
 
-	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	wsConn, err := movablews.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: record.originPatterns, CompressionMode: cm.websocketCompression,
 	})
 	if err != nil {
@@ -454,15 +469,14 @@ func (cm *ConnectionManager) handleWebSocketRequest(record *listenerRecord, w ht
 			slog.String("origin", r.Header.Get("Origin")), slog.String("host", r.Host), slog.Any("err", err))
 		return
 	}
-	const messageLimit = 1 << 20
+	wsConn.SetReadLimit(webSocketMessageLimit)
+	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	var transport Transport
 	if record.telnetFraming {
-		transport = newWebSocketTelnetTransport(wsConn, messageLimit)
+		transport = newWebSocketTelnetTransport(wsConn, localAddr, textAddr(r.RemoteAddr))
 	} else {
-		wsConn.SetReadLimit(messageLimit)
 		transport = NewWebSocketTransport(wsConn, r.RemoteAddr)
 	}
-	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	conn := cm.newConnectionFromTransport(transport, record, localAddr, nil)
 
 	slog.Info("new connection", slog.String("protocol", string(record.protocol)), slog.String("addr", conn.RemoteAddr()), slog.Int64("conn_id", conn.ID))
@@ -545,17 +559,7 @@ func (cm *ConnectionManager) recordAccepted(protocol listener.Protocol) {
 // CheckpointConnections returns the active player/listener pairs in connection
 // creation order. Unlogged connections use their public negative connection ID.
 func (cm *ConnectionManager) CheckpointConnections() []dbformat.ActiveConnection {
-	cm.mu.Lock()
-	connections := make([]*Connection, 0, len(cm.connections))
-	for _, conn := range cm.connections {
-		connections = append(connections, conn)
-	}
-	cm.mu.Unlock()
-
-	sort.Slice(connections, func(i, j int) bool {
-		return connections[i].ID < connections[j].ID
-	})
-
+	connections := cm.connectionsByID()
 	result := make([]dbformat.ActiveConnection, 0, len(connections))
 	for _, conn := range connections {
 		player := types.ObjID(-conn.ID)
@@ -568,6 +572,20 @@ func (cm *ConnectionManager) CheckpointConnections() []dbformat.ActiveConnection
 		})
 	}
 	return result
+}
+
+func (cm *ConnectionManager) connectionsByID() []*Connection {
+	cm.mu.Lock()
+	connections := make([]*Connection, 0, len(cm.connections))
+	for _, conn := range cm.connections {
+		connections = append(connections, conn)
+	}
+	cm.mu.Unlock()
+
+	sort.Slice(connections, func(i, j int) bool {
+		return connections[i].ID < connections[j].ID
+	})
+	return connections
 }
 
 // listContainsString checks if a MOO list contains a string value.
@@ -782,31 +800,38 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 	if err := spec.Validate(); err != nil {
 		return listener.Descriptor{}, err
 	}
-	if spec.Protocol == listener.ProtocolWebSocket {
-		if spec.Path == "" {
-			spec.Path = "/"
-		}
-		return cm.listenAndRegister(spec, primary, nil)
+	if spec.Protocol == listener.ProtocolWebSocket && spec.Path == "" {
+		spec.Path = "/"
 	}
-	if spec.Protocol == listener.ProtocolTLS {
-		keyPair := listenerKeyPair{certPath: spec.TLSCertificatePath, keyPath: spec.TLSKeyPath}
+	if spec.Protocol == listener.ProtocolTLS && primary {
 		// Startup listeners still refuse a key pair that does not load. The
 		// files are read again at each handshake, as Toast reads them at each
 		// accept (network.cc network_accept_connection): a runtime listen()
 		// succeeds before they exist, a handshake fails while they are
 		// unreadable, and a replaced certificate is served to new connections.
-		if primary {
-			if _, err := keyPair.read(); err != nil {
-				return listener.Descriptor{}, err
-			}
+		keyPair := listenerKeyPair{certPath: spec.TLSCertificatePath, keyPath: spec.TLSKeyPath}
+		if _, err := keyPair.read(); err != nil {
+			return listener.Descriptor{}, err
 		}
-		tlsConfig := &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return keyPair.read()
-		}}
-		return cm.listenAndRegister(spec, primary, tlsConfig)
 	}
+	return cm.listenAndRegister(spec, primary, listenerTLSConfig(spec))
+}
 
-	return cm.listenAndRegister(spec, primary, nil)
+func listenerTLSConfig(spec listener.Spec) *tls.Config {
+	if spec.Protocol != listener.ProtocolTLS {
+		return nil
+	}
+	keyPair := listenerKeyPair{certPath: spec.TLSCertificatePath, keyPath: spec.TLSKeyPath}
+	return &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return keyPair.read()
+	}}
+}
+
+// adoptListener registers a listener that another process gave away.
+func (cm *ConnectionManager) adoptListener(socket *net.TCPListener, spec listener.Spec, primary bool) error {
+	_, err := cm.registerListener(&pausableListener{listener: socket, received: true,
+		forWebSocket: spec.Protocol == listener.ProtocolWebSocket}, spec, primary, listenerTLSConfig(spec))
+	return err
 }
 
 func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool, tlsConfig *tls.Config) (listener.Descriptor, error) {
@@ -834,13 +859,15 @@ func (cm *ConnectionManager) listenAndRegister(spec listener.Spec, primary bool,
 	if spec.IPv6 {
 		network = "tcp6"
 	}
-	listen := net.ListenConfig{KeepAlive: -1}
-	socket, err := listen.Listen(context.Background(), network, addr)
+	socket, err := listenTCP(network, addr)
 	if err != nil {
 		if duplicate() {
 			return listener.Descriptor{}, duplicateListenerError(desc)
 		}
 		return listener.Descriptor{}, err
+	}
+	if tcp, ok := socket.(*net.TCPListener); ok {
+		socket = &pausableListener{listener: tcp, forWebSocket: spec.Protocol == listener.ProtocolWebSocket}
 	}
 	return cm.registerListener(socket, spec, primary, tlsConfig)
 }

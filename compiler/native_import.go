@@ -209,20 +209,20 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 				return types.NewInt(length), nil
 			}
 		}
-		column, keys, code := container.IterationColumns()
-		if code != types.E_NONE {
+		if container.Type() != types.TYPE_MAP && container.Type() != types.TYPE_LIST {
 			return types.None, fmt.Errorf("native iteration container is invalid")
 		}
+		length := container.IterationLen()
 		switch value.projection {
 		case importValues:
-			return column, nil
+			return container, nil
 		case importKeys:
-			return keys, nil
+			return types.NewInt(0), nil
 		case importLength:
-			return types.NewInt(int64(column.Len())), nil
+			return types.NewInt(int64(length)), nil
 		case importCursor:
 			if container.Type() != types.TYPE_MAP {
-				if resolved.Type() != types.TYPE_INT || resolved.Int() < 2 || resolved.Int() > int64(column.Len()+1) {
+				if resolved.Type() != types.TYPE_INT || resolved.Int() < 2 || resolved.Int() > int64(length+1) {
 					return types.None, fmt.Errorf("native iteration cursor is invalid")
 				}
 				return types.NewInt(resolved.Int() - 1), nil
@@ -230,12 +230,18 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 			// Native map iterators serialize the next key, or CLEAR at the end.
 			// Barn's cursor still names the current element during the body.
 			if resolved.IsNone() {
-				return types.NewInt(int64(column.Len())), nil
+				return types.NewInt(int64(length)), nil
 			}
-			for index, key := range keys.Elements() {
+			index := 0
+			container.VisitMapPairs(func(key, _ types.Value) bool {
 				if index > 0 && types.MapKeysEqual(key, resolved) {
-					return types.NewInt(int64(index)), nil
+					return false
 				}
+				index++
+				return true
+			})
+			if index < length {
+				return types.NewInt(int64(index)), nil
 			}
 			return types.None, fmt.Errorf("native map iteration cursor is absent from its snapshot")
 		}

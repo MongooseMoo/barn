@@ -25,7 +25,7 @@ func validArgon2Costs(memory, iterations, lanes int64) bool {
 }
 
 func builtinArgon2(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) < 2 || len(args) > 5 {
@@ -126,7 +126,7 @@ func parseArgon2Hash(encoded string) (uint32, uint32, uint8, []byte, []byte, err
 }
 
 func builtinArgon2Verify(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	if len(args) != 2 {

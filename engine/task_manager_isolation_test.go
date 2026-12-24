@@ -43,7 +43,8 @@ func TestRuntimesOwnIsolatedTaskManagers(t *testing.T) {
 		t.Helper()
 		ctx := task.NewContext()
 		ctx.Programmer = types.ObjID(0)
-		ctx.IsWizard = true
+		ctx.Store = rt.store
+		makeTestWizard(ctx, rt.store)
 
 		result, ok := rt.session.CallByNameWithExecution("queued_tasks", rt.session.NewExecution(ctx, nil), nil)
 		if !ok {

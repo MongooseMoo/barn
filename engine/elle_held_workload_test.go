@@ -145,6 +145,8 @@ func TestElleHeldHistories(t *testing.T) {
 		{"mixed-contention", 8, nil, elleMixedContention},
 		{"readonly-skip-observed-retry", 2, nil, elleReadOnlyPair},
 		{"readonly-allow-write", 2, nil, elleReadOnlyPair},
+		{"torn-image", 2, nil, ellePublicationPair},
+		{"fractured-dependency", 2, nil, ellePublicationPair},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			store := elleWorld(t)
@@ -189,13 +191,41 @@ func TestElleHeldHistories(t *testing.T) {
 	}
 }
 
+// Pin the predecessor through the reader's first touch. In one history the
+// two appends belong to one publication. In the other the first depends on
+// the second. Dropping the second image breaks serializability in both.
+func ellePublicationPair(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
+	_, scenario, _ := strings.Cut(t.Name(), "/")
+	pin := store.BeginSnapshot(0)
+	defer pin.Release()
+	const first = `#0.data={1}; elle_observe("append","first",1);`
+	const second = `#11.data={2}; elle_observe("append","second",2);`
+	if scenario == "torn-image" {
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74001, first+second))
+	} else {
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74001, second))
+		elleDispatchHeld(t, rt, elleTask(t, rt, 74002, `x=#11.data; elle_observe("r","second",x); if (!equal(x,{2})) raise(E_INVARG); endif `+first))
+	}
+	isolationprobe.SetStaleCut(pin.ReadTimestamp())
+	defer isolationprobe.SetStaleCut(0)
+	reader := elleTask(t, rt, 74003, `elle_observe("r","first",#0.data); elle_observe("r","second",#11.data);`)
+	elleDispatchHeld(t, rt, reader)
+	want := []any{int64(2)}
+	if isolationprobe.Fault(scenario) {
+		want = []any{}
+	}
+	return recorder.checkReader(t, store, reader, [][]any{{[]any{int64(1)}, want}})
+}
+
 // The writer reads either the held task's live row (so its finish is still
 // absent) or #0.data before publishing to #11.data. The reader has already
 // read #11.data and publishes the complementary finish or #0.data append.
 // A faulty first attempt publishes two mutually stale reads.
 func elleReadOnlyPair(t *testing.T, rt *Runtime, store *dbstore.Store, recorder *elleHeldRecorder) any {
 	_, scenario, _ := strings.Cut(t.Name(), "/")
-	observer := `task_stack(73001); elle_observe("r","second",{});`
+	// task_stack reads the held task's row; a running first slice has no
+	// stack to show, so the call raises E_INVARG after that read.
+	observer := "`task_stack(73001) ! E_INVARG'; elle_observe(\"r\",\"second\",{});"
 	appendSecond := ""
 	if scenario == "readonly-allow-write" {
 		observer = `elle_observe("r","second",#0.data);`
@@ -373,7 +403,7 @@ func elleHeldMembership(t *testing.T, rt *Runtime, store *dbstore.Store, recorde
 		t.Helper()
 		dependency := ""
 		if observe {
-			dependency = fmt.Sprintf("task_stack(%d);", id+1)
+			dependency = fmt.Sprintf("`task_stack(%d) ! E_INVARG';", id+1)
 		}
 		writer := elleTask(t, rt, id, fmt.Sprintf(`elle_held(%d,"wait"); %s move(#%d,#%d); elle_held(%d,"publish");`, point, dependency, occupant, dest, point+1))
 		held := elleTask(t, rt, id+1, scan+fmt.Sprintf(`first=seen; elle_held(%d,"attempt"); elle_held(%d,"wait"); `, point, point+1)+scan+finish)

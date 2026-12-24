@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/config"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -92,5 +93,34 @@ func TestRestoredSuspendedTasksKeepFileOrderForEqualTimes(t *testing.T) {
 	}
 	if !slices.Equal(shown, want) {
 		t.Fatalf("queued_tasks() order = %v, want the file's order %v", shown, want)
+	}
+
+	// Give the same continuations a finite deadline. Advance the scheduler
+	// clock explicitly so dispatch is independent of wall-clock rounding.
+	for _, tied := range []bool{true, false} {
+		start := time.Now().Add(time.Hour).Truncate(time.Second)
+		for i, saved := range database.SuspendedTasks {
+			saved.Snapshot.StartTime = start
+			if !tied {
+				saved.Snapshot.StartTime = start.Add(time.Duration(i) * time.Second)
+			}
+		}
+		rt := newTestRuntimeWithWorkersAndBuiltins(t, reloadedStore, config.Options{}, 1)
+		defer rt.Stop()
+		if err := rt.LoadSuspendedTasks(database.SuspendedTasks); err != nil {
+			t.Fatal(err)
+		}
+		_, next := rt.TaskSnapshots()
+		var resaved, selected []int64
+		for _, s := range next {
+			resaved = append(resaved, s.ID)
+		}
+		now := start.Add(time.Minute)
+		for _, ready := range rt.scheduler.Ready(now, rt.taskManager.Awake(now)) {
+			selected = append(selected, ready.ID)
+		}
+		if !slices.Equal(resaved, want) || !slices.Equal(selected, want) {
+			t.Fatalf("tied=%t file=%v resaved=%v selected=%v", tied, want, resaved, selected)
+		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 // tasks it resumes execute (fork src/execute.cc bf_coverage_start). It needs
 // a wizard (E_PERM) and refuses a task already recording (E_INVARG).
 func builtinCoverageStart(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	registry := ctx.Session.Coverage()
@@ -36,7 +36,7 @@ func builtinCoverageStart(ctx *Execution, args []types.Value) types.Result {
 // replaced while recorded (fork src/execute.cc bf_coverage_stop). It needs a
 // wizard (E_PERM) and a recording to stop (E_INVARG).
 func builtinCoverageStop(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.IsWizard {
+	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	registry := ctx.Session.Coverage()

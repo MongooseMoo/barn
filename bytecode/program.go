@@ -70,7 +70,7 @@ type Program struct {
 	// property operands. Preserve the original spelling for native errors.
 	WaifPropertyKeys map[int]string
 
-	// CallSites is runtime scratch with one slot per static call instruction.
+	// CallSites is runtime scratch with one slot per verb call instruction.
 	// Programs built without the compiler have none and take the uncached
 	// path. It is not part of what the program means.
 	CallSites *CallSites
@@ -99,7 +99,7 @@ type ForkBodies struct {
 
 type forkBodyRange struct{ ip, length int }
 
-// CallSites indexes static verb calls and pass by the PC of the final
+// CallSites indexes verb calls and pass by the PC of the final
 // argument-count byte, independent of opcode width. Fork bodies retain
 // their parent's slots with an offset for rebased instructions.
 type CallSites struct {

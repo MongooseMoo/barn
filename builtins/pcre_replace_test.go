@@ -18,7 +18,7 @@ func TestPcreReplaceFallbackMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := strings.Repeat("cb", 512)
-	got := pcreReplaceRegexp2(ctx, re, source, source, nil, nil, true, time.Now().Add(time.Minute))
+	got := pcreReplacePCRE2(ctx, re, source, nil, true, time.Now().Add(time.Minute))
 	if !got.IsNormal() || got.Val.Str() != source || unsafe.StringData(got.Val.Str()) != unsafe.StringData(source) {
 		t.Fatal("fallback miss should reuse a clean subject")
 	}

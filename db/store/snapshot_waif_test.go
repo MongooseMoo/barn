@@ -9,6 +9,9 @@ import (
 
 func TestSnapshotLeavesDetachedWaifsMutable(t *testing.T) {
 	s := oneBodyStore(t)
+	for _, name := range []string{":n", ":self", ":alias"} {
+		mustDefine(t, s.DirectTxn(), 0, name, 0)
+	}
 	w := types.NewWaif(0, 0).SetProperty("n", types.NewInt(1))
 	w.SetProperty("self", w)
 	if ec := s.DirectTxn().DefineProperty(0, "w", NewProperty(w, 0, PropRead, false, true)); ec != types.E_NONE {
@@ -33,7 +36,8 @@ func TestSnapshotLeavesDetachedWaifsMutable(t *testing.T) {
 }
 
 func TestSnapshotCopiesForeignWaifsWithoutTakingOwnership(t *testing.T) {
-	s, owner := NewStore(), NewStore()
+	s, owner := oneBodyStore(t), NewStore()
+	mustDefine(t, s.DirectTxn(), 0, ":n", 0)
 	w := types.NewWaif(0, 0)
 	mustSetWaif(t, owner.DirectTxn(), w, "n", 7)
 	s.SetPendingFinalizations([]types.Value{w})

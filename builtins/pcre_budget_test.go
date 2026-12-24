@@ -7,6 +7,7 @@ import (
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
+	"github.com/go-regexp/pcre2"
 )
 
 func TestPcrePrefilterMissHonorsExpiredDeadline(t *testing.T) {
@@ -95,7 +96,7 @@ func TestPcreReplaceLiteralAndEscapedTemplates(t *testing.T) {
 func TestPcreReplaceDoesNotCompileAfterDeadline(t *testing.T) {
 	const subject = "pcre preparation fixture"
 	const spec = "s/pcre preparation fixture/x/m"
-	key := regexpCacheKey{pattern: "(?m)" + subject, caseSensitive: true, rawPCRE: true}
+	key := regexpCacheKey{pattern: subject, caseSensitive: true, rawPCRE: true, pcreOptions: pcre2.PCRE2_MULTILINE}
 	resetRegexpCacheForTest()
 	t.Cleanup(resetRegexpCacheForTest)
 	ctx := newTestExecution()

@@ -275,7 +275,12 @@ func releasePendingFinalizationScratch(scratch *pendingFinalizationScratch) {
 // holds only new WAIF roots. The deferred WAIF queue drains independently, so
 // it sees every candidate even when the finalization ledger already has it.
 func (vm *VM) collectPendingFinalizationRoots(value types.Value, scratch **pendingFinalizationScratch) {
-	value.VisitKnownFinalizableRefs(func(ref types.Value) {
+	const both = waifPendingRelease | waifPendingFinalization
+	// Check membership in storage order so only new candidates need sorting.
+	// A drain clears the index, forcing a complete walk on the next release.
+	value.VisitPendingFinalizableRefs(func(ref types.Value) bool {
+		return ref.Type() == types.TYPE_WAIF && vm.pendingWaifIDs[ref.WaifIdentity()] == both
+	}, func(ref types.Value) {
 		if ref.IsAnonymous() {
 			id := ref.ID()
 			if _, seen := vm.pendingFinalizationAnonIDs[id]; !seen {
@@ -287,7 +292,6 @@ func (vm *VM) collectPendingFinalizationRoots(value types.Value, scratch **pendi
 			vm.indexPendingWaifs()
 		}
 		id := ref.WaifIdentity()
-		const both = waifPendingRelease | waifPendingFinalization
 		seen := vm.pendingWaifIDs[id]
 		if seen == both {
 			return

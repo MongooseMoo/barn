@@ -29,8 +29,8 @@ func TestBuiltinAuthorityUsesEffectiveProgrammerTransaction(t *testing.T) {
 	if ec := ctx.StoreTxn.SetObjectFlag(ctx.Programmer, dbstore.FlagWizard, true); ec != types.E_NONE {
 		t.Fatalf("stage wizard flag: %v", ec)
 	}
-	if ctx.IsWizard || ctx.Store.DirectTxn().IsWizard(ctx.Programmer) {
-		t.Fatal("fixture published the flag or changed the cached context")
+	if !ctx.IsWizard() || ctx.Store.DirectTxn().IsWizard(ctx.Programmer) {
+		t.Fatal("fixture published the flag, or the task transaction does not see its staged flag")
 	}
 	for _, check := range checks {
 		if result := check.call(ctx, args); result.Error != types.E_NONE || result.Val.Type() != types.TYPE_LIST {

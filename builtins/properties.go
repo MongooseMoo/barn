@@ -18,7 +18,7 @@ func builtinProperties(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, isEffectiveWizard(ctx))
+	list, err := readTxn(ctx).ReadableProperties(objVal.ID(), ctx.Programmer, ctx.IsWizard())
 	if err != types.E_NONE {
 		return types.Err(err)
 	}
@@ -237,7 +237,7 @@ func builtinAddProperty(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Check permissions: only wizard can set owner to someone else
-	if owner != ctx.Programmer && !isEffectiveWizard(ctx) {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagWrite)
@@ -436,12 +436,12 @@ func parsePerms(s string) (dbstore.PropertyPerms, types.ErrorCode) {
 
 func propertiesDescriptors() []Descriptor {
 	return []Descriptor{
-		function("properties", Ambient, builtinProperties, 1, 1, -1),
-		function("property_info", Ambient, builtinPropertyInfo, 2, 2, -1, 2),
+		function("properties", Ambient, builtinProperties, 1, 1, -1).repeatable(),
+		function("property_info", Ambient, builtinPropertyInfo, 2, 2, -1, 2).repeatable(),
 		function("set_property_info", Ambient, builtinSetPropertyInfo, 3, 3, -1, 2, 4),
 		function("add_property", Ambient, builtinAddProperty, 4, 4, -1, 2, -1, 4),
 		function("delete_property", Ambient, builtinDeleteProperty, 2, 2, -1, 2),
 		function("clear_property", Ambient, builtinClearProperty, 2, 2, -1, 2),
-		function("is_clear_property", Ambient, builtinIsClearProperty, 2, 2, -1, 2),
+		function("is_clear_property", Ambient, builtinIsClearProperty, 2, 2, -1, 2).repeatable(),
 	}
 }

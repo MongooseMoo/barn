@@ -12,6 +12,39 @@ import (
 
 // Property operations
 
+func terminalGetter(p *bytecode.Program) bool {
+	c := p.Code
+	return len(c) >= 5 && c[0] == byte(bytecode.OP_GET_VAR) && int(c[1])+1 == p.BuiltinSlots.This &&
+		c[2] == byte(bytecode.OP_GET_PROP) && c[3] != 255 && int(c[3]) < len(p.Constants) &&
+		p.Constants[c[3]].Type() == types.TYPE_STR && c[4] == byte(bytecode.OP_RETURN)
+}
+
+// Both ordinary and WAIF reads test the verb owner's permissions.
+// A whole-value read can renew the transaction, just like readPropertySite.
+func (vm *VM) readGetter(p *bytecode.Program, receiver types.Value, owner types.ObjID) error {
+	idx := int(p.Code[3])
+	name := p.Constants[idx].Str()
+	saved := vm.Context.Programmer
+	vm.Context.Programmer = owner
+	var err error
+	if receiver.Type() == types.TYPE_WAIF {
+		err = vm.readWaifField(p, idx, receiver, name)
+	} else {
+		vm.Push(receiver)
+		err = vm.executeGetPropAccessAt(name, p.BuiltinPropertyConstantKey(idx), propWhole, 3)
+	}
+	vm.Context.Programmer = saved
+	return err
+}
+
+func (vm *VM) readWaifField(p *bytecode.Program, index int, object types.Value, propName string) error {
+	if classKey := p.WaifPropertyKeys[index]; classKey != "" && len(classKey) <= 128 {
+		vm.lastWaifClassPropertyKey = classKey
+		return vm.getWaifPropKey(object, propName, classKey[1:])
+	}
+	return vm.getWaifProp(object, propName)
+}
+
 func (vm *VM) executeGetProp() error {
 	return vm.readPropertySite(nil, false)
 }
@@ -48,12 +81,7 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 		// callback or transaction change ends the interval as for objects.
 		key = "" // WAIF fields are never protected built-in object slots.
 		vm.Pop()
-		if classKey := frame.Program.WaifPropertyKeys[index]; classKey != "" && len(classKey) <= 128 {
-			vm.lastWaifClassPropertyKey = classKey
-			err = vm.getWaifPropKey(object, propName, classKey[1:])
-		} else {
-			err = vm.getWaifProp(object, propName)
-		}
+		err = vm.readWaifField(frame.Program, index, object, propName)
 	} else {
 		err = vm.executeGetPropAccessAt(propName, key, propWhole, pc+1)
 	}
@@ -67,12 +95,20 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 }
 
 func (vm *VM) executeGetPropDynamic() error {
+	frame := vm.CurrentFrame()
+	pc := frame.IP - 1
 	propName, err := vm.popDynamicPropertyName()
 	if err != nil {
 		vm.Pop()
 		return err
 	}
-	return vm.executeGetPropAccess(propName, bytecode.IsBuiltinPropertyName(propName), propWhole)
+	builtin := bytecode.IsBuiltinPropertyName(propName)
+	if !builtin && frame.Program.PropertyUses != nil {
+		if handled, err := vm.projectedRead(pc, propName); handled {
+			return err
+		}
+	}
+	return vm.executeGetPropAccess(propName, builtin, propWhole)
 }
 
 // Toast chooses the expected type from the rejected operand's type, even
@@ -329,7 +365,8 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 	// A successful name read already validates existence and marks the
 	// scalar in a snapshot. Keep the standard path for absent objects
 	// and any read that may need a protection check.
-	if key == "name" && vm.Context.IsWizard && txn != nil && !txn.IsDirect() {
+	if key == "name" && txn != nil && !txn.IsDirect() &&
+		(!vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) || vm.Context.IsWizard()) {
 		if name, ec := txn.ObjectNameValue(objID); ec == types.E_NONE {
 			vm.Push(name)
 			return nil
@@ -346,7 +383,7 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 		// with that name (Toast db_find_property checks them first), so serve
 		// them from the built-in path directly, skipping the inheritance walk.
 		if builtin {
-			if !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) {
+			if vm.Builtins.IsProtectedBuiltinForTask(vm.Context, key) && !vm.Context.IsWizard() {
 				return newMooError(types.E_PERM, "property not readable")
 			}
 			if val, ok := getBuiltinProperty(txn, objID, key); ok {
@@ -400,7 +437,7 @@ func (site *propertyReadSite) hit(vm *VM, frame *StackFrame, pc int) bool {
 		vm.SP == 0 || vm.Peek(0) != site.object {
 		return false
 	}
-	if site.key != "" && !vm.Context.IsWizard && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, site.key) {
+	if site.key != "" && vm.Builtins.IsProtectedBuiltinForTask(vm.Context, site.key) && !vm.Context.IsWizard() {
 		return false
 	}
 	if !vm.fastTick() {
@@ -668,11 +705,8 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 			return nil
 		}
 	}
-	previous, held, ec := txn.WaifProperty(waif, key)
+	previous, held, ec := txn.SwapWaifProperty(waif, key, value)
 	if ec != types.E_NONE {
-		return newMooError(ec, "WAIF property read")
-	}
-	if ec := txn.SetWaifProperty(waif, key, value); ec != types.E_NONE {
 		return newMooError(ec, "WAIF property write")
 	}
 	if held {
@@ -683,39 +717,43 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 }
 
 // checkPropertyReadPerm checks if the current programmer has read permission on a property.
-// Wizards and property owners always have access.
+// Wizards and property owners always have access. The wizard flag is read
+// last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyReadPerm(prop dbstore.PropertyView) error {
-	if vm.Context == nil {
-		return nil // No context = no permission check
-	}
-	if vm.Context.IsWizard {
+	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropRead != 0 {
 		return nil
 	}
-	if vm.Context.Programmer == prop.Owner {
+	return vm.propertyReadWizard()
+}
+
+// propertyReadWizard and propertyWriteWizard are the slow halves of the
+// property permission checks, kept out of line so the ownership and
+// permission-bit checks stay inlinable.
+//
+//go:noinline
+func (vm *VM) propertyReadWizard() error {
+	if vm.Context.IsWizard() {
 		return nil
 	}
-	if !prop.Perms.Has(dbstore.PropRead) {
-		return newMooError(types.E_PERM, "property not readable")
+	return newMooError(types.E_PERM, "property not readable")
+}
+
+//go:noinline
+func (vm *VM) propertyWriteWizard() error {
+	if vm.Context.IsWizard() {
+		return nil
 	}
-	return nil
+	return newMooError(types.E_PERM, "property not writable")
 }
 
 // checkPropertyWritePerm checks if the current programmer has write permission on a property.
-// Wizards and property owners always have access.
+// Wizards and property owners always have access. The wizard flag is read
+// last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyWritePerm(prop dbstore.PropertyView) error {
-	if vm.Context == nil {
-		return nil // No context = no permission check
-	}
-	if vm.Context.IsWizard {
+	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropWrite != 0 {
 		return nil
 	}
-	if vm.Context.Programmer == prop.Owner {
-		return nil
-	}
-	if !prop.Perms.Has(dbstore.PropWrite) {
-		return newMooError(types.E_PERM, "property not writable")
-	}
-	return nil
+	return vm.propertyWriteWizard()
 }
 
 func objectExistsForRead(txn *dbstore.StoreTxn, objID types.ObjID) types.ErrorCode {
@@ -757,15 +795,8 @@ func getBuiltinProperty(txn *dbstore.StoreTxn, objID types.ObjID, key string) (t
 		}
 		return types.NewObj(locationID), true
 	case "contents":
-		var (
-			contentsIDs []types.ObjID
-			errCode     types.ErrorCode
-		)
-		contentsIDs, errCode = txn.Contents(objID)
-		if errCode != types.E_NONE {
-			return types.None, false
-		}
-		return types.NewList(objIDsToValues(contentsIDs)), true
+		contents, errCode := txn.ContentsValue(objID)
+		return contents, errCode == types.E_NONE
 	case "last_move":
 		var (
 			lastMove types.Value
@@ -808,14 +839,6 @@ func boolPropertyValue(txn *dbstore.StoreTxn, objID types.ObjID, flag dbstore.Ob
 	return types.NewInt(0), true
 }
 
-func objIDsToValues(ids []types.ObjID) []types.Value {
-	values := make([]types.Value, len(ids))
-	for i, id := range ids {
-		values[i] = types.NewObj(id)
-	}
-	return values
-}
-
 // setBuiltinProperty sets mutable server-maintained object properties.
 func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID types.ObjID, name string, value types.Value, ctx *task.Context) (bool, types.ErrorCode) {
 	key, _ := bytecode.BuiltinPropertyKey(name)
@@ -832,14 +855,14 @@ func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID 
 		if value.Type() != types.TYPE_OBJ {
 			return true, types.E_TYPE
 		}
-		if ctx != nil && !ctx.IsWizard {
+		if ctx != nil && !ctx.IsWizard() {
 			return true, types.E_PERM
 		}
 		return true, txn.SetObjectOwner(objID, value.ID())
 	case "location", "contents", "last_move":
 		return true, types.E_PERM
 	case "programmer", "wizard":
-		if ctx != nil && !ctx.IsWizard {
+		if ctx != nil && !ctx.IsWizard() {
 			return true, types.E_PERM
 		}
 		isAnonymous, errCode := objectIsAnonymousForRead(txn, objID)
@@ -876,7 +899,7 @@ func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID 
 }
 
 func checkBuiltinPropertyOwner(session *builtins.Session, txn *dbstore.StoreTxn, objID types.ObjID, name string, ctx *task.Context, rejectUser bool) types.ErrorCode {
-	if ctx == nil || ctx.IsWizard {
+	if ctx == nil || ctx.IsWizard() {
 		return types.E_NONE
 	}
 	if session.IsProtectedBuiltin(name) {

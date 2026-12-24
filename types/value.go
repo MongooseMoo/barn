@@ -283,6 +283,9 @@ func (v Value) Identical(other Value) bool {
 	case TYPE_STR:
 		return v.Str() == other.Str()
 	case TYPE_LIST:
+		if v.ref == other.ref {
+			return true
+		}
 		a, b := v.sliceList().elements, other.sliceList().elements
 		if len(a) != len(b) {
 			return false

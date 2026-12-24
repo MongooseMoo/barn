@@ -33,6 +33,20 @@ func makeRenumberRoles(tb testing.TB, count int) *Store {
 	return s
 }
 
+func TestRenumberRefreshesContentsList(t *testing.T) {
+	s := makeRenumberRoles(t, 1)
+	before, ec := s.DirectTxn().ContentsValue(1)
+	mustOK(t, ec)
+	if err := s.Renumber(3, 2); err != nil {
+		t.Fatal(err)
+	}
+	after, ec := s.DirectTxn().ContentsValue(1)
+	mustOK(t, ec)
+	if !before.Equal(types.NewObjectList([]types.ObjID{3})) || !after.Equal(types.NewObjectList([]types.ObjID{2})) {
+		t.Fatalf("renumber changed contents from %v to %v", before, after)
+	}
+}
+
 func TestRenumberPublishesOneImageForOverlappingRoles(t *testing.T) {
 	s := makeRenumberRoles(t, 1)
 	before := s.BeginSnapshot(0)

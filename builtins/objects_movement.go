@@ -92,10 +92,10 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 			if result.Error != types.E_VERBNF {
 				return result
 			}
-			if !isEffectiveWizard(ctx) {
+			if !ctx.IsWizard() {
 				return types.Err(types.E_NACC)
 			}
-		} else if !result.Val.Truthy() && !isEffectiveWizard(ctx) {
+		} else if !result.Val.Truthy() && !ctx.IsWizard() {
 			return types.Err(types.E_NACC)
 		}
 	}
@@ -131,7 +131,7 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 }
 
 func requireMoveControl(ctx *Execution, id types.ObjID) types.ErrorCode {
-	if isEffectiveWizard(ctx) {
+	if ctx.IsWizard() {
 		return types.E_NONE
 	}
 	owner, errCode := objectOwnerForRead(ctx, id)
@@ -296,6 +296,6 @@ func builtinOccupants(ctx *Execution, args []types.Value) types.Result {
 func objectsMovementDescriptors() []Descriptor {
 	return []Descriptor{
 		function("move", Ambient, builtinMove, 2, 3, 1, 1, 0),
-		function("occupants", Snapshot, builtinOccupants, 1, 4, 4, -1, argFlag, argFlag),
+		function("occupants", Snapshot, builtinOccupants, 1, 4, 4, -1, argFlag, argFlag).repeatable(),
 	}
 }

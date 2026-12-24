@@ -171,14 +171,16 @@ func TestBacklogDispatchMatchesFullScan(t *testing.T) {
 					nextID++
 					id, programmer := nextID, types.ObjID(10+rng.IntN(4))
 					command, delay := rng.IntN(5) == 0, time.Duration(rng.IntN(3))*5*time.Millisecond
-					parent := int64(0)
+					parent, order := int64(0), task.Order(rng.IntN(4))
 					if rng.IntN(3) == 0 {
 						parent = pick
 					}
-					op = fmt.Sprintf("create %d by #%d command %v delay %v parent %d", id, programmer, command, delay, parent)
+					op = fmt.Sprintf("create %d by #%d command %v delay %v parent %d order %d", id, programmer, command, delay, parent, order)
 					both(func(w *dispatchWorld) {
 						tk := testTask(id, time.Now().Add(delay))
 						tk.Programmer, tk.FromCommand = programmer, command
+						tk.Kind = task.TaskForked // only background tasks are ordered
+						tk.SetOrder(order)
 						tk.SetVM(&vm.VM{})
 						w.tasks[id], w.release[id] = tk, make(chan struct{})
 						if p := w.tasks[parent]; p != nil {

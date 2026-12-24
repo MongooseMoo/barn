@@ -45,7 +45,7 @@ func wasmManager(ctx *Execution) *wasmbuiltins.Manager {
 }
 
 func builtinWASMLoad(ctx *Execution, args []types.Value) types.Result {
-	if ctx == nil || ctx.Context == nil || !ctx.IsWizard {
+	if ctx == nil || ctx.Context == nil || !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	m := wasmManager(ctx)
@@ -72,7 +72,7 @@ func builtinWASMLoad(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(wasmInfo(info))
 }
 func builtinWASMUnload(ctx *Execution, args []types.Value) types.Result {
-	if ctx == nil || ctx.Context == nil || !ctx.IsWizard {
+	if ctx == nil || ctx.Context == nil || !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
 	m := wasmManager(ctx)

@@ -72,7 +72,8 @@ type scheduler struct {
 	// tasks in backlog instead of scanning the catalog it is given.
 	index   *TaskManager
 	backlog *backlog
-	turns   *turnLedger // nil unless TrackTurns was called
+	orders  map[orderKey]*orderQueue // backlog.orders
+	turns   *turnLedger              // nil unless TrackTurns was called
 
 	// awaiting are tasks the index holds until the slice that readied them ends.
 	awaiting map[*Task]struct{}
@@ -93,6 +94,7 @@ func newWorkerScheduler(workerCount int, retryable func(*Task) bool, run func(*T
 		backlog:     newBacklog(),
 		awaiting:    make(map[*Task]struct{}),
 		flights:     make(map[int64]*Task), yieldBarriers: make(map[*Task]int64)}
+	s.orders = s.backlog.orders
 	heap.Init(&s.waiting)
 	for i := range s.pool {
 		s.pool[i] = &dispatchWorker{}
@@ -184,6 +186,7 @@ func (s *scheduler) RequeueYield(t *Task, now time.Time) {
 	defer s.mu.Unlock()
 	s.receiveLocked()
 	t.PrepareYieldRequeue(s.queueSeq.Add(1), now)
+	t.keepsOrderMark = t.CommitYieldMarked() && t.orderMark.seq != 0
 	s.yieldBarriers[t] = s.flightSeq
 	// A Dispatch worker can hand this task directly to its next flight.
 	// Its barrier keeps it visible to selection but held until this flight
@@ -215,13 +218,13 @@ func (s *scheduler) yieldHeldLocked(t *Task) bool {
 }
 
 // ResumeAtRow applies a resume() by readier published at version of t's row
-// and queues a task it woke at now, behind work that was already ready. The
+// and queues a task it woke in the given order, as ready since now. The
 // selection lock keeps the state change and its queue position atomic with
 // respect to readiness scans.
-func (s *scheduler) ResumeAtRow(t *Task, version uint64, value types.Value, readier *task.State, now time.Time) {
+func (s *scheduler) ResumeAtRow(t *Task, version uint64, value types.Value, readier *task.State, order task.Order, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t.ResumeAtRow(version, value, readier, s.queueSeq.Add(1), now) {
+	if t.ResumeAtRow(version, value, readier, order, s.queueSeq.Add(1), now) {
 		s.pushWaitingLocked(t)
 	}
 }
@@ -349,6 +352,7 @@ func (s *scheduler) Ready(now time.Time, catalog []*Task) []*Task {
 	defer s.mu.Unlock()
 	s.emptyBacklogLocked()
 	ready := s.readyLocked(now, catalog)
+	s.orderBatchLocked(ready)
 	s.takeTurns(ready)
 	return ready
 }
@@ -376,12 +380,13 @@ func (s *scheduler) ReadyBatch(now time.Time, catalog []*Task) []*Task {
 	if s.order != nil {
 		s.order(ready)
 	}
+	s.orderBatchLocked(ready)
 	if len(ready) == 0 {
 		return nil
 	}
 	n := 1
 	if s.retryable(ready[0]) {
-		for n < len(ready) && n < s.workers && s.retryable(ready[n]) {
+		for n < len(ready) && n < s.workers && s.retryable(ready[n]) && !sharesOrder(ready[:n], ready[n]) {
 			n++
 		}
 	}
@@ -448,6 +453,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	ready := s.readyLocked(now, catalog)
 	before := s.inFlight + s.permitWaiters
 	start := len(s.pending)
+	var behind []*Task
 	if s.timesWaits() {
 		for _, t := range ready {
 			if t.dispatchWait == nil {
@@ -457,6 +463,19 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 		for _, t := range s.pending {
 			t.dispatchWait.mark(now, dispatchHeld)
 		}
+	}
+	if s.orderReadyLocked(ready) {
+		first := ready[:0]
+		for _, t := range ready {
+			if t.behind {
+				t.dispatchWait.mark(now, dispatchHeld)
+				behind = append(behind, t)
+			} else {
+				first = append(first, t)
+			}
+		}
+		clear(ready[len(first):])
+		ready = first
 	}
 	if s.admission != nil && !s.dispatchFullLocked() && len(ready) > 0 {
 		ready = s.dispatchAgedScanLocked(now, ready, claim, done)
@@ -492,6 +511,7 @@ func (s *scheduler) Dispatch(now time.Time, catalog []*Task, claim func(*Task) b
 	if start == 0 {
 		clear(ready[len(s.pending):])
 	}
+	s.pending = append(s.pending, behind...)
 	if len(s.pending) == 0 {
 		s.pending = nil
 	}
@@ -568,21 +588,25 @@ func (s *scheduler) dispatchAgedScanLocked(now time.Time, ready []*Task, claim f
 	return ready
 }
 
-func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, done func(schedulerResult)) {
+// dispatchLocked starts t or asks for its permit. It reports whether t could be
+// claimed.
+func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, done func(schedulerResult)) bool {
 	sequence := t.backlogMark.sequence
 	t.backlogMark.sequence = 0
 	if !claim(t) {
 		s.turns.canceled(sequence)
-		return
+		return false
 	}
 	s.turns.asked(sequence)
 	delete(s.yieldBarriers, t)
+	t.keepsOrderMark = false
 	if lane != nil {
 		s.lanesInFlight[lane] = true
 	}
 	s.flightSeq++
 	s.flights[s.flightSeq] = t
-	item := dispatchItem{task: t, lane: lane, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence, due: t.backlogMark.due}
+	s.takeOrderLocked(t.backlogMark.order, t)
+	item := dispatchItem{task: t, lane: lane, order: t.backlogMark.order, flight: s.flightSeq, claim: claim, done: done, delays: t.dispatchWait, sequence: sequence, due: t.backlogMark.due}
 	t.dispatchWait = nil
 	if item.delays != nil {
 		item.delays.mark(time.Now(), dispatchAdmission)
@@ -594,6 +618,9 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, do
 		// key are served in the order of their places.
 		scope, request := s.admission.EnterOrAsk(principal, item.due)
 		if request != nil {
+			if q := s.orders[item.order]; q != nil {
+				q.request = request
+			}
 			// Wait outside the pool, keeping the hard lane and flight (in
 			// particular, the fork-family yield barrier). A few may wait
 			// per principal and priority (enoughWaitingLocked), and no
@@ -604,13 +631,14 @@ func (s *scheduler) dispatchLocked(t *Task, lane any, claim func(*Task) bool, do
 			s.parked[principal]++
 			s.permitWaiters++
 			s.wg.Go(func() { s.awaitAdmission(item, request, principal, start) })
-			return
+			return true
 		}
 		item.scope = scope
 		item.wait = time.Since(start)
 	}
 	s.turns.started(s, item.sequence, item.delays, item.wait)
 	s.startLocked(item)
+	return true
 }
 
 func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request, key admission.Key, start time.Time) {
@@ -620,6 +648,9 @@ func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request
 	cancel()
 	item.scope, item.wait = scope, time.Since(start)
 	s.mu.Lock()
+	if q := s.orders[item.order]; q != nil && q.request == request {
+		q.request = nil
+	}
 	// The dispatcher passed over ready tasks and NextWake left out timers
 	// while the requests, or those of this key, were as many as may wait.
 	// Nothing else calls it back when one of them stops waiting.
@@ -643,6 +674,9 @@ func (s *scheduler) awaitAdmission(item dispatchItem, request *admission.Request
 	}
 	defer metrics.ObserveRuntime(metrics.BackgroundAdmission, taskRuntimeIdentity(item.task), item.wait, 0)
 	scope.Finish()
+	if s.leaveOrderLocked(item.order, item.task) {
+		reopened = true
+	}
 	delete(s.flights, item.flight)
 	delete(s.lanesInFlight, item.lane)
 	item.task.ReleaseAdmission()
@@ -691,11 +725,22 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		}
 		s.mu.Lock()
 		delete(s.flights, item.flight)
+		// Waiting tasks no longer lend this one their priority.
+		item.task.backlogMark.hurried = false
 		_, yielded := s.yieldBarriers[item.task]
-		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane &&
+		next := item.order
+		if yielded {
+			next = orderKeyOf(item.task)
+		}
+		if yielded && err == nil && s.ctx.Err() == nil && slices < continuationQuantum && s.laneOf(item.task) == item.lane && (next == item.order || s.orders[next] == nil) &&
 			(unheld || (catalog != nil && (!commit || len(s.flights) == 0) && s.idleForYieldLocked(item.task, catalog))) &&
 			s.claimCommitYieldLocked(item.task, item.claim) && s.admitRolloverLocked(&item, carried) {
 			// The slot and lane stay taken; the next slice is a new flight.
+			if next != item.order {
+				s.leaveOrderLocked(item.order, item.task)
+				s.takeOrderLocked(next, item.task)
+				item.order = next
+			}
 			s.flightSeq++
 			item.flight = s.flightSeq
 			s.flights[item.flight] = item.task
@@ -709,6 +754,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		if yielded && !s.inWaitingLocked(item.task) && item.task.GetState() == task.TaskQueued {
 			s.pushWaitingLocked(item.task)
 		}
+		s.leaveOrderLocked(item.order, item.task)
 		delete(s.lanesInFlight, item.lane)
 		s.turns.sliceEnded()
 		s.releaseLocked(w)
@@ -821,6 +867,7 @@ func (s *scheduler) claimCommitYieldLocked(t *Task, claim func(*Task) bool) bool
 		heap.Remove(&s.waiting, t.waitingMark.index)
 	}
 	delete(s.yieldBarriers, t)
+	t.keepsOrderMark = false
 	return true
 }
 
@@ -882,7 +929,8 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		if s.waitingOrderLocked(t).After(now) {
 			break
 		}
-		heap.Pop(&s.waiting)
+		t.becameReady(t.waitingMark.order, t.waitingMark.seq)
+		heap.Pop(&s.waiting) // clears the mark
 		if t.GetState() == task.TaskQueued && !seen[t.ID] {
 			if deadline := t.ReadyDeadline(now); blocked[&t.State] || deadline.IsZero() || deadline.After(now) {
 				s.pending = append(s.pending, t)
@@ -892,6 +940,7 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 			seen[t.ID] = true
 		}
 	}
+	found := len(ready)
 	for _, t := range catalog {
 		if t == nil || seen[t.ID] || blocked[&t.State] || s.notDueInWaitingLocked(t, now) {
 			continue
@@ -902,16 +951,26 @@ func (s *scheduler) readyLocked(now time.Time, catalog []*Task) []*Task {
 		if deadline := t.ReadyDeadline(now); deadline.IsZero() || deadline.After(now) {
 			continue
 		}
+		_, wake, seq := t.SchedulingSnapshot()
+		if at := t.ExecReadyTime(); !at.IsZero() {
+			wake = at
+		} else if wake.IsZero() {
+			wake = now
+		}
 		if t.ResumeDue(now) {
+			t.becameReady(wake, seq)
 			ready = append(ready, t)
 			seen[t.ID] = true
 			continue
 		}
 		if state, saved := t.catalogContinuation(); state == task.TaskQueued && saved {
+			t.becameReady(wake, seq)
 			ready = append(ready, t)
 			seen[t.ID] = true
 		}
 	}
+	// The catalog is a map.
+	slices.SortFunc(ready[found:], func(a, b *Task) int { return cmp.Or(a.orderMark.compare(b.orderMark), cmp.Compare(a.ID, b.ID)) })
 	// Toast admits completed external tasks at time zero, ahead of waiting
 	// forks. Preserve the existing order of all other work; re-sorting ordinary
 	// resumptions by their old StartTime can repeatedly overtake fresh forks.
@@ -1016,7 +1075,7 @@ func (s *scheduler) NextWakeWithParked(now time.Time, catalog []*Task, parked ti
 		}
 		// A task held behind dispatched work is woken by that work's completion,
 		// not by a timer that would fire immediately and select nothing.
-		if blocked[&t.State] || s.heldLocked(lane) || s.yieldHeldLocked(t) {
+		if blocked[&t.State] || s.heldLocked(lane) || s.yieldHeldLocked(t) || s.orderHeldLocked(t) {
 			return
 		}
 		// A held task is woken by its signal's scan request, not a timer. A
@@ -1079,7 +1138,7 @@ func (s *scheduler) Plan(ready []*Task) [][]*Task {
 			out = append(out, []*Task{t})
 			continue
 		}
-		if len(out) == 0 || len(out[len(out)-1]) >= s.workers || !s.retryable(out[len(out)-1][0]) {
+		if len(out) == 0 || len(out[len(out)-1]) >= s.workers || !s.retryable(out[len(out)-1][0]) || sharesOrder(out[len(out)-1], t) {
 			out = append(out, nil)
 		}
 		out[len(out)-1] = append(out[len(out)-1], t)

@@ -37,9 +37,9 @@ func newReadHTTPTestExecution(t *testing.T, owner, programmer types.ObjID, wizar
 	ctx := session.NewExecution(&task.Context{
 		Player:     connection,
 		Programmer: programmer,
-		IsWizard:   wizard,
 		Store:      store,
 	}, taskValue)
+	setProgrammerWizard(ctx.Context, wizard)
 	return ctx
 }
 
@@ -70,7 +70,7 @@ func TestReadHTTPCompetesWithBlockingRead(t *testing.T) {
 	results := make(chan types.Result, len(readers.tasks))
 	for i, reader := range readers.tasks {
 		go func() {
-			call := ctx.Session.NewExecution(&task.Context{IsWizard: true, Player: 7, Store: ctx.Store}, reader)
+			call := ctx.Session.NewExecution(&task.Context{Player: 7, Programmer: ctx.Programmer, Store: ctx.Store}, reader)
 			<-start
 			if i%2 == 0 {
 				results <- builtinRead(call, []types.Value{types.NewObj(7)})

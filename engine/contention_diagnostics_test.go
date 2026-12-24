@@ -36,9 +36,9 @@ verb_cache_stats();
 #0.write_value = before + 10;
 return before;
 `), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	queued.This, queued.VerbLoc, queued.VerbName = 0, 0, "diag"
+	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
@@ -256,9 +256,9 @@ endif
 					defer tasks.Done()
 					for i := range perWorker {
 						task := NewTaskFull(int64(4000+w*perWorker+i), 0, program, ticks, seconds)
-						task.Context.IsWizard = true
 						task.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 						task.This, task.VerbLoc, task.VerbName = 0, 0, "bump"
+						makeTestWizard(task.Context, store)
 						if err := s.runTask(task); err != nil {
 							t.Errorf("runTask: %v", err)
 							return
@@ -288,8 +288,8 @@ func TestTaskTimelineOffWithoutTracking(t *testing.T) {
 	defer s.Stop()
 	ticks, seconds := foregroundTaskLimits(nil)
 	queued := NewTaskFull(3202, 0, compileTestProgram(t, s.registry, `#0.write_value = 3;`), ticks, seconds)
-	queued.Context.IsWizard = true
 	queued.Context.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	makeTestWizard(queued.Context, store)
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
 	}

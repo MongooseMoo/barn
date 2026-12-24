@@ -87,7 +87,7 @@ func TestReseedRandomReturnsZeroAndReseedsIntegerStream(t *testing.T) {
 	installSharedRandomForTest(t, newRandomGenerator(initialSeed, bytes.NewReader(reseededSeed[:])))
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	result := admitTestBuiltin("reseed_random", ctx, nil)
 	if result.IsError() {
 		t.Fatalf("reseed_random() failed: %v", result.Error)
@@ -132,7 +132,7 @@ func TestRandomBorrowRefreshesAndSeparatesStreams(t *testing.T) {
 
 func TestReseedRandomValidatesArityAndAuthority(t *testing.T) {
 	wizard := newTestExecution()
-	wizard.IsWizard = true
+	setProgrammerWizard(wizard.Context, true)
 	if result := admitTestBuiltin("reseed_random", wizard, []types.Value{types.NewInt(1)}); !result.IsError() || result.Error != types.E_ARGS {
 		t.Fatalf("reseed_random(1) = %#v, want E_ARGS", result)
 	}
@@ -150,7 +150,7 @@ func TestReseedRandomEntropyFailurePreservesIntegerState(t *testing.T) {
 	installSharedRandomForTest(t, generator)
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	reference := rand.New(rand.NewChaCha8(seed))
 
 	stream := generator.borrow()
@@ -184,7 +184,7 @@ func TestReseedRandomLeavesOtherRandomStreamsIndependent(t *testing.T) {
 	})
 
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 	if result := admitTestBuiltin("reseed_random", ctx, nil); result.IsError() {
 		t.Fatalf("reseed_random() failed: %v", result.Error)
 	}
@@ -262,7 +262,7 @@ func TestRandomAndReseedRandomConcurrentUse(t *testing.T) {
 			<-start
 
 			ctx := newTestExecution()
-			ctx.IsWizard = true
+			setProgrammerWizard(ctx.Context, true)
 			for range iterations {
 				if result := admitTestBuiltin("reseed_random", ctx, nil); result.IsError() {
 					errors <- result.Error

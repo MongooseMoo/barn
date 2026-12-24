@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/sourcekey"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -32,8 +33,8 @@ import (
 // wider working set before two distinct instructions evict each other.
 const verbSiteSlots = 128
 
-// VerbCallSite names one place in compiled code that calls verbs by a fixed
-// name. Two descriptors survive suspension and are checked against both
+// VerbCallSite names one verb call instruction. Two descriptors survive
+// suspension and are checked against the actual name and receiver as well as
 // the store identity and the ordinary dispatch shape clock on every reuse.
 type VerbCallSite struct {
 	slot  uint32
@@ -142,6 +143,52 @@ func (tx *StoreTxn) findCallableVerbAt(site *VerbCallSite, objID types.ObjID, ve
 	return tx.findVerbAt(site, verbResolveKey{objID: objID, name: verbName, requireExecute: true})
 }
 
+// markedVerb handles only the no-work case of lookupVerbDispatchMemo.
+// A changed shape clock or a transition to precise marks needs the full
+// proof. The caller has already checked the site generation and memo domain.
+func (tx *StoreTxn) markedVerb(local *verbResolveEntry) *Verb {
+	if local.verb == nil || local.memo == nil || local.memoSeen < verbMemoNoted || tx.verbMemoDisabled || tx.liveMutated ||
+		(local.memoSeen < verbMemoReplayed && (len(tx.owned) != 0 || tx.overlapsHold)) {
+		return nil
+	}
+	last := tx.store.dispatch.shapeChangeTS.Load()
+	if last > tx.readTS || last > local.memo.checkedThrough.Load() {
+		return nil
+	}
+	return local.verb
+}
+
+// MarkedCall returns the code identity and definer only when this exact
+// call has already acquired all its dependencies. It cannot introduce a
+// speculative read. Parent calls use the defining object as the lookup key.
+func (tx *StoreTxn) MarkedCall(site *VerbCallSite, id types.ObjID, name string, parent bool) (sourcekey.Key, types.ObjID, bool) {
+	if site != nil && tx.verbSites != nil && tx.diag == nil && (tx.meta == nil || tx.meta.replayReads == nil) &&
+		(parent || (tx.lastValid != nil && tx.lastValid.id == id && tx.owned[id] == 0)) {
+		key := verbResolveKey{objID: id, name: name, requireExecute: true, parentOnly: parent}
+		record := tx.verbSite(site, key)
+		if record.site == site && record.gen == tx.verbResolveGen && record.key == key && tx.verbMemoActive(key) {
+			if v := tx.markedVerb(&record.local); v != nil {
+				return v.codeKey, record.local.definer, true
+			}
+		}
+		// The first transaction to see a new path has the original walk,
+		// not a shared memo. Its exact scans are already in the read set.
+		if local := tx.verbResolve[key]; local.walk != nil && local.verb != nil && tx.verbMemoActive(key) &&
+			!tx.verbMemoDisabled && !tx.liveMutated && tx.verbStepsCurrent(local.walk.steps) {
+			return local.verb.codeKey, local.definer, true
+		}
+	}
+	return sourcekey.Key{}, types.ObjNothing, false
+}
+
+func (tx *StoreTxn) verbSite(site *VerbCallSite, key verbResolveKey) *verbSiteRecord {
+	record := &tx.verbSites[site.slot]
+	if record.site == site && record.gen == tx.verbResolveGen && record.key != key {
+		return &tx.verbSites[site.slot^(verbSiteSlots/2)]
+	}
+	return record
+}
+
 func (tx *StoreTxn) findVerbAt(site *VerbCallSite, key verbResolveKey) (*Verb, types.ObjID, error) {
 	if site == nil || tx.live() {
 		return tx.findVerbByKey(key)
@@ -149,11 +196,11 @@ func (tx *StoreTxn) findVerbAt(site *VerbCallSite, key verbResolveKey) (*Verb, t
 	if tx.verbSites == nil {
 		tx.verbSites = verbSitePool.Get().(*[verbSiteSlots]verbSiteRecord)
 	}
-	record := &tx.verbSites[site.slot]
-	if record.site == site && record.gen == tx.verbResolveGen && record.key != key {
-		record = &tx.verbSites[site.slot^(verbSiteSlots/2)]
-	}
+	record := tx.verbSite(site, key)
 	if record.site == site && record.gen == tx.verbResolveGen && record.key == key && tx.verbMemoActive(key) {
+		if v := tx.markedVerb(&record.local); v != nil {
+			return v, record.local.definer, nil
+		}
 		// findVerb would find record.local, a memo record, in tx.verbResolve,
 		// skip its walk-record branch and consult the memo with it.
 		verb, definer, local, err, hit := tx.lookupVerbDispatchMemo(key, record.local)

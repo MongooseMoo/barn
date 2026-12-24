@@ -1,3 +1,5 @@
+github.com/MongooseMoo/turnover v0.0.0-20261223002500-136f4585c9e4 h1:mrb+4pzghemEfgfcfsqBA4BO7EZlqyPlrz/75md7qxc=
+github.com/MongooseMoo/turnover v0.0.0-20261223002500-136f4585c9e4/go.mod h1:cMt3gaWFsGT4m1rLqyi+V7mn3vx2f+KCuqQ1EFzKUgQ=
 github.com/MongooseMoo/wazy v0.8.1-0.20261121051357-b3b0e893902e h1:ZEmWbpxHYmBfT34KIVa5ceqVkuAs69Yt8x6xLETXw/0=
 github.com/MongooseMoo/wazy v0.8.1-0.20261121051357-b3b0e893902e/go.mod h1:jpXcoooWi9CQPnN1fzwt/A0w3AMRn/s6PQDunF55SIM=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
@@ -22,6 +24,8 @@ github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/go-crypt/x v0.4.12 h1:84mFpT7cdVxQUY8pTnBhAGvqrGxY/q8M+757zrMiXPM=
 github.com/go-crypt/x v0.4.12/go.mod h1:edbLOsFD4LEWC9wVvNb3k560JIMIhEJ7awb8NeTPHs8=
+github.com/go-regexp/pcre2 v0.1.0 h1:5nHNMcypAjg0DeTnCyHyF7EocavWnI5bvLRpt9nDXpw=
+github.com/go-regexp/pcre2 v0.1.0/go.mod h1:NoGfatNS+oPnPJQpPsHmVyW6fJxlziutuLku3KjNf9Y=
 github.com/google/btree v1.1.2 h1:xf4v41cLI2Z6FxbKm+8Bu+m8ifhj15JuZ9sa0jZCMUU=
 github.com/google/btree v1.1.2/go.mod h1:qOPhT0dTNdNzV6Z/lhRX0YXUafgPLFUh+gZMl761Gm4=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

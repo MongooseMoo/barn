@@ -27,7 +27,7 @@ endwhile
 return 0;
 `)
 	running := NewTaskFull(99, 0, program, 1000000000, 0.01)
-	running.Context.IsWizard = true
+	makeTestWizard(running.Context, store)
 	if err := s.runTask(running); err != nil {
 		t.Fatal(err)
 	}

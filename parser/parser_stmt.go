@@ -561,15 +561,13 @@ func (p *Parser) parseTryStatement() (ir.Stmt, error) {
 		finalizer = &ir.Finalizer{Pos: finalizerPos, Body: finalizerBody}
 	}
 
-	// Consume 'endtry'
 	if p.current.Type != TOKEN_ENDTRY {
 		return nil, fmt.Errorf("expected 'endtry'")
 	}
-	p.nextToken() // consume 'endtry'
-
 	if len(handlers) == 0 && finalizer == nil {
 		return nil, fmt.Errorf("try statement must have except or finally clause")
 	}
+	p.nextToken() // consume 'endtry'
 
 	return &ir.TryStmt{Pos: pos, Body: body, Handlers: handlers, Finalizer: finalizer}, nil
 }

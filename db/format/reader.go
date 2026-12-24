@@ -8,7 +8,9 @@ import (
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -37,10 +39,14 @@ type Database struct {
 	waifIdentities  []types.WaifIdentity
 	loadedWaifCount int
 
-	// loadedStrings holds one string value per distinct content read so far,
-	// so equal strings in the file share one value. It lives only for the
-	// parse.
-	loadedStrings map[string]types.Value
+	// scannedWaifs holds WAIFs made before this Database parses them, by index
+	// in the file, and waifBase is the file index of savedWaifs[0]. Both are
+	// set only for a run of objects parsed apart from the rest (readRun).
+	scannedWaifs []types.Value
+	waifBase     int
+
+	// loadedStrings shares equal strings. It lives only for the parse.
+	loadedStrings *loadedStringPool
 
 	// loadedSlots collects the property slots of the object being read. Each
 	// object's builder copies what it keeps, so one serves the whole parse.
@@ -55,28 +61,14 @@ type Database struct {
 	propPool *store.PropSharePool
 }
 
-// loadedStr returns the string value for s, reusing the value made for an
-// earlier equal string in this load. A loaded string value is never modified,
-// so sharing it is not observable.
-func (database *Database) loadedStr(s string) types.Value {
-	if value, ok := database.loadedStrings[s]; ok {
-		return value
-	}
-	value := types.NewStr(s)
-	if database.loadedStrings == nil {
-		database.loadedStrings = make(map[string]types.Value)
-	}
-	database.loadedStrings[s] = value
-	return value
-}
-
-// loadedStrBytes is loadedStr for text still in the reader's buffer: it copies
-// the text only the first time a string is seen.
+// loadedStrBytes returns the string value for text, reusing the value made for
+// an earlier equal string in this load. A loaded string value is never
+// modified, so sharing it is not observable.
 func (database *Database) loadedStrBytes(text []byte) types.Value {
-	if value, ok := database.loadedStrings[string(text)]; ok {
-		return value
+	if database.loadedStrings == nil {
+		database.loadedStrings = newLoadedStringPool()
 	}
-	return database.loadedStr(string(text))
+	return database.loadedStrings.value(text)
 }
 
 // waifLoadData holds a WAIF and its raw indexed properties during loading.
@@ -89,11 +81,8 @@ type waifLoadData struct {
 // NewStoreFromDatabase creates a Store from a loaded database.
 func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 	s := store.NewStore()
-	for _, b := range database.Objects {
-		obj := b.Build()
-		if err := s.Add(obj); err != nil {
-			return nil, fmt.Errorf("add loaded object #%d: %w", b.ID(), err)
-		}
+	if err := s.AddLoaded(slices.Collect(maps.Values(database.Objects))); err != nil {
+		return nil, err
 	}
 	for _, id := range database.RecycledObjs {
 		s.AddRecycledSlot(id)
@@ -271,6 +260,7 @@ func parseDatabaseWithWaifIdentities(r *bufio.Reader, identities []types.WaifIde
 	database := &Database{
 		Objects:        make(map[types.ObjID]*store.ObjectBuilder),
 		waifIdentities: identities,
+		loadedStrings:  newLoadedStringPool(),
 	}
 
 	// Read header

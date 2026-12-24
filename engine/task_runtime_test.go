@@ -379,7 +379,7 @@ func TestSuspendFinalizesReleasedWaifBeforeResume(t *testing.T) {
 	}, "\n"))
 	taskID := s.CreateBackgroundTask(0, program, 0)
 	running := s.GetTask(taskID)
-	running.Context.IsWizard = true
+	makeTestWizard(running.Context, store)
 	for pass := 0; pass < 8 && running.GetState() != task.TaskCompleted && running.GetState() != task.TaskKilled; pass++ {
 		if processed := s.ProcessReadyTasks(); processed == 0 {
 			t.Fatalf("task made no progress in state %v", running.GetState())

@@ -1,0 +1,106 @@
+name: pcre_parity
+description: Matching, replacement and caught compile errors for PCRE patterns.
+requires:
+  builtins: [pcre_match, pcre_replace]
+tests:
+  - name: pattern_results
+    steps:
+      - run: |
+          cases = {
+            {"foobar", "foo\\Kbar", {"bar"}, {4, 6}},
+            {"a  b", "\\h+", {"  "}, {2, 3}},
+            {"a  b", "\\H+", {"a", "b"}, {1, 1}},
+            {"abc", "\\N+", {"abc"}, {1, 3}},
+            {"aa", "(a)\\g1", {"aa"}, {1, 2}},
+            {"aa", "(a)\\g{-1}", {"aa"}, {1, 2}},
+            {"aa", "(?<n>a)\\g{n}", {"aa"}, {1, 2}},
+            {"ab", "(?<n>a)?(?(<n>)b|c)", {"ab"}, {1, 2}},
+            {"aaa", "(?U)a+", {"a", "a", "a"}, {1, 1}},
+            {"aB", "\\p{Lu}", {"B"}, {2, 2}},
+            {"a", "\\X", {"a"}, {1, 1}},
+            {"a", "\\C", {"a"}, {1, 1}},
+            {"a", "\\o{141}", {"a"}, {1, 1}},
+            {"aaab", "a++b", {"aaab"}, {1, 4}},
+            {"aaab", "a*+b", {"aaab"}, {1, 4}},
+            {"aab", "a{1,2}+b", {"aab"}, {1, 3}},
+            {"ab", "a?+b", {"ab"}, {1, 2}},
+            {"bac", "(a|b(?1)c)", {"bac"}, {1, 3}},
+            {"x(a(b)c)y", "\\((?:[^()]|(?R))*\\)", {"(a(b)c)"}, {2, 8}},
+            {"aa", "(?<n>a)\\k{n}", {"aa"}, {1, 2}},
+            {"a", "[[:<:]]a", {"a"}, {1, 1}},
+            {"ab", "a(*SKIP)(*FAIL)|b", {"b"}, {2, 2}},
+            {"a", "(*COMMIT)a", {"a"}, {1, 1}},
+            {"a", "(*UTF8)a", {"a"}, {1, 1}},
+            {"a", "(*ANYCRLF)a", {"a"}, {1, 1}},
+            {"ab", "(?J)(?<a>.)(?<a>.)", {"ab"}, {1, 2}}};
+          failures = {};
+          for row in (cases)
+            try
+              hits = pcre_match(row[1], row[2]);
+              found = {};
+              for hit in (hits)
+                found = {@found, hit["0"]["match"]};
+              endfor
+              if (found != row[3] || hits[1]["0"]["position"] != row[4])
+                failures = {@failures, {row[2], hits}};
+              endif
+            except e (ANY)
+              failures = {@failures, {row[2], e[1..3]}};
+            endtry
+          endfor
+          return failures;
+        expect:
+          value: []
+  - name: capture_values_and_backtracking
+    steps:
+      - run: |
+          reset = pcre_match("foobar", "(?<prefix>foo)\\Kbar")[1];
+          duplicate = pcre_match("ab", "(?J)(?<a>.)(?<a>.)")[1];
+          alternate = pcre_match("c", "(?<n>a)?(?(<n>)b|c)")[1];
+          return {reset["prefix"]["match"], reset["prefix"]["position"], reset["0"]["position"],
+                  duplicate["a"]["match"], duplicate["a"]["position"], alternate["0"]["match"],
+                  pcre_match("aaa", "a++a") == {}, pcre_match("ab", "(a)\\g{-1}") == {}};
+        expect:
+          value: [foo, [1, 3], [4, 6], b, [2, 2], c, 1, 1]
+  - name: invalid_patterns
+    steps:
+      - run: |
+          return {`pcre_match("-", "[\\d-x]") ! E_INVARG => 1', `pcre_match("ab", "(?<a>.)(?<a>.)") ! E_INVARG => 1'};
+        expect:
+          value: [1, 1]
+  - name: replacement_options_and_syntax
+    steps:
+      - run: |
+          return {pcre_replace("foobar", "s/o/x/q"), pcre_replace("foobar", "s/o/x/eoDgq"),
+                  pcre_replace("foobar", "s/foo\\Kbar/X/"), pcre_replace("aaa", "s/a+/x/gU"),
+                  pcre_replace("aaab", "s/a++b/x/"), pcre_replace("ab", "s//x/g"),
+                  pcre_replace("aaa", "s/a++a/x/"), pcre_replace("ab", "s/a(*SKIP)(*FAIL)|b/x/g"),
+                  pcre_replace("ab", "s/(?J)(?<n>.)(?<n>.)/$2$1/")};
+        expect:
+          value: [fxobar, fxxbar, fooX, xxx, x, xaxbx, aaa, ax, ba]
+  - name: caught_errors
+    steps:
+      - run: |
+          errors = {};
+          for row in ({{"abc", "("}, {"abc", "[a"}, {"foobar", "s/o"}, {"foobar", "s/(/x/"},
+                       {"foobar", "s/o/$3/"}, {"foobar", "s/o/x/q/"}, {"foobar", "s/(*LIMIT_MATCH=1)(o+)+b/x/D"}})
+            try
+              if (row[1] == "abc")
+                pcre_match(@row);
+              else
+                pcre_replace(@row);
+              endif
+            except e (ANY)
+              errors = {@errors, {e[1] == E_INVARG, e[2], e[3]}};
+            endtry
+          endfor
+          return errors;
+        expect:
+          value:
+            - [1, "PCRE2 compile error at offset 1: missing closing parenthesis", 0]
+            - [1, "PCRE2 compile error at offset 2: missing terminating ] for character class", 0]
+            - [1, "Compile error:  (pcrs:) Syntax error while parsing command (-301)", 0]
+            - [1, "Compile error:  missing closing parenthesis (114)", 0]
+            - [1, "Compile error:  (pcrs:) Backreference out of range (-304)", 0]
+            - [1, "Compile error:  (pcrs:) Syntax error while parsing command (-301)", 0]
+            - [1, "Exec error:  match limit exceeded (-47)", 0]

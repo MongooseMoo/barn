@@ -126,7 +126,7 @@ func TestCurlEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 func TestGetenvEncodesRawBytesAndEnforcesEncodedQuota(t *testing.T) {
 	t.Setenv("BARN_INGRESS_RAW", "row1\r\nrow2\n~end\x01\x7f")
 	ctx := newTestExecution()
-	ctx.IsWizard = true
+	setProgrammerWizard(ctx.Context, true)
 
 	res := builtinGetenv(ctx, []types.Value{types.NewStr("BARN_INGRESS_RAW")})
 	if !res.IsNormal() {

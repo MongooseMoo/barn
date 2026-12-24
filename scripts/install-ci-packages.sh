@@ -38,6 +38,7 @@ apt_options=(
   -o "Dir::State::lists=$lists"
   -o Dir::Cache::pkgcache=
   -o Dir::Cache::srcpkgcache=
+  -o Acquire::Languages=none
   -o Acquire::Retries=2
   -o Acquire::http::Timeout=30
   -o Acquire::https::Timeout=30
