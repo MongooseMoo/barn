@@ -3,6 +3,7 @@ package builtins
 import (
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,11 +13,19 @@ import (
 var matchSearchSubject = strings.Repeat("The quick brown Fox jumps, 42; ", 256)
 
 func TestMatchSearchFirstBytes(t *testing.T) {
+	warm := func(re *mooRegexp) {
+		for range 2 {
+			if _, err := re.find(matchSearchSubject); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, pattern := range []string{"zebra", "z[a-z]*q", "%(zoo%|zap%)"} {
 		re, err := cachedMOOPattern(pattern, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
+		warm(re)
 		first := re.firstBytes
 		if first == nil || !first['Z'] || !first['z'] || re.firstCandidate(matchSearchSubject) != len(matchSearchSubject) {
 			t.Errorf("%q should admit Z and z and skip the entire issue #2424 subject", pattern)
@@ -26,6 +35,7 @@ func TestMatchSearchFirstBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	warm(digits)
 	if digits.firstBytes == nil || digits.firstCandidate(matchSearchSubject+"123") != len(matchSearchSubject) {
 		t.Error("expected to skip every 42 before the first three-digit run")
 	}
@@ -39,6 +49,9 @@ func TestMatchSearchAgainstFullSubject(t *testing.T) {
 			return // Only valid RE2 patterns use the forward scan.
 		}
 		want := re.FindStringSubmatchIndex(subject)
+		if _, err := re.find(subject); err != nil {
+			t.Fatal(err)
+		}
 		got, err := re.find(subject)
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("match(%q, %q, %t) = %v, %v; full search = %v", subject, pattern, sensitive, got, err, want)
@@ -66,6 +79,47 @@ func TestMatchSearchAgainstFullSubject(t *testing.T) {
 	r := rand.New(rand.NewSource(2424))
 	for range 5000 {
 		check(randomRmatchSubject(r, 24), randomRmatchPattern(r), r.Intn(2) == 0)
+	}
+}
+
+func TestMatchCold(t *testing.T) {
+	resetRegexpCacheForTest()
+	args := []types.Value{types.NewStr("the quick brown fox"), types.NewStr("fox1")}
+	if got := builtinMatch(nil, args); !got.IsNormal() || !got.Val.Equal(types.NewEmptyList()) || regexpCacheLenForTest() != 0 {
+		t.Error("a plain ASCII search compiled a regular expression")
+	}
+	args[1] = types.NewStr("FOX")
+	want := buildMatchResult(args[0], types.NewCharView(args[0]), []int{16, 19})
+	if got := builtinMatch(nil, args); !got.IsNormal() || !got.Val.Equal(want) {
+		t.Errorf("case folded literal = %v, want %v", got, want)
+	}
+	if got := builtinMatch(nil, append(args, types.NewInt(1))); !got.Val.Equal(types.NewEmptyList()) {
+		t.Error("case-sensitive search matched FOX")
+	}
+	key := regexpCacheKey{pattern: "%(foo%|bar%)1.*x"}
+	args[1] = types.NewStr(key.pattern)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if !builtinMatch(nil, args).IsNormal() {
+			t.Fatal("match failed")
+		}
+		entry, ok := loadRegexpCacheEntry(key)
+		if !ok || (entry.moo.firstBytes != nil) != (attempt == 2) {
+			t.Fatalf("unexpected scan analysis on attempt %d", attempt)
+		}
+	}
+}
+
+func BenchmarkMatchCold(b *testing.B) {
+	for _, tc := range []struct{ name, prefix, suffix string }{
+		{"literal", "fox", ""}, {"alternation", "%(foo%|bar%)", ".*x"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			args := []types.Value{types.NewStr("the quick brown fox"), {}}
+			for i := 0; b.Loop(); i++ {
+				args[1] = types.NewStr(tc.prefix + strconv.Itoa(i) + tc.suffix)
+				builtinMatch(nil, args)
+			}
+		})
 	}
 }
 
