@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,12 +17,26 @@ import (
 
 const testGitHead = "0123456789abcdef0123456789abcdef01234567"
 
+// helperLimit ends a pretend git that nothing killed or released. Tests wait for
+// events, never for this, so it only has to outlast the slowest machine.
+const helperLimit = time.Minute
+
+// waitForFile reports whether path appeared within helperLimit.
+func waitForFile(path string) bool {
+	for deadline := time.Now().Add(helperLimit); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // The copied test executable supplies deterministic Git subprocess behavior.
 // No shell, repository, server or external Git installation is involved.
 func TestMain(m *testing.M) {
 	if os.Getenv("BARN_TEST_GIT_METADATA") == "1" {
 		if len(os.Args) > 1 && os.Args[1] == "metadata-pipe-child" {
-			time.Sleep(2500 * time.Millisecond)
+			waitForFile(os.Getenv("BARN_TEST_GIT_PIPE_RELEASE"))
 			if err := os.WriteFile(os.Getenv("BARN_TEST_GIT_PIPE_DONE"), nil, 0600); err != nil {
 				os.Exit(90)
 			}
@@ -31,8 +47,12 @@ func TestMain(m *testing.M) {
 			if os.Args[1] == "rev-parse" {
 				prefix = "BARN_TEST_GIT_HEAD"
 			}
-			delay, _ := strconv.Atoi(os.Getenv(prefix + "_DELAY_MS"))
-			time.Sleep(time.Duration(delay) * time.Millisecond)
+			if started := os.Getenv(prefix + "_HANG"); started != "" {
+				if err := os.WriteFile(started, nil, 0600); err != nil {
+					os.Exit(92)
+				}
+				time.Sleep(helperLimit)
+			}
 			if os.Args[1] == "rev-parse" {
 				fmt.Println(os.Getenv("BARN_TEST_GIT_HEAD_VALUE"))
 				if os.Getenv("BARN_TEST_GIT_PIPE_DONE") != "" {
@@ -82,7 +102,7 @@ func installMetadataGit(t *testing.T) {
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	t.Setenv("BARN_TEST_GIT_METADATA", "1")
 	t.Setenv("BARN_TEST_GIT_HEAD_VALUE", testGitHead)
-	for _, name := range []string{"BARN_TEST_GIT_HEAD_EXIT", "BARN_TEST_GIT_DIFF_EXIT", "BARN_TEST_GIT_HEAD_DELAY_MS", "BARN_TEST_GIT_DIFF_DELAY_MS", "BARN_TEST_GIT_PIPE_DONE"} {
+	for _, name := range []string{"BARN_TEST_GIT_HEAD_EXIT", "BARN_TEST_GIT_DIFF_EXIT", "BARN_TEST_GIT_HEAD_HANG", "BARN_TEST_GIT_DIFF_HANG", "BARN_TEST_GIT_PIPE_RELEASE", "BARN_TEST_GIT_PIPE_DONE"} {
 		t.Setenv(name, "")
 	}
 }
@@ -104,7 +124,9 @@ func TestGitImplementationRefClassifiesResults(t *testing.T) {
 			t.Setenv("BARN_TEST_GIT_HEAD_VALUE", tc.head)
 			t.Setenv("BARN_TEST_GIT_HEAD_EXIT", tc.headExit)
 			t.Setenv("BARN_TEST_GIT_DIFF_EXIT", tc.diffExit)
-			if got := gitImplementationRef(); got != tc.want {
+			ctx, cancel := context.WithTimeout(context.Background(), helperLimit)
+			defer cancel()
+			if got := gitRef(ctx); got != tc.want {
 				t.Fatalf("implementation ref = %q, want %q", got, tc.want)
 			}
 		})
@@ -113,44 +135,60 @@ func TestGitImplementationRefClassifiesResults(t *testing.T) {
 
 func TestGitImplementationRefSharesDeadline(t *testing.T) {
 	installMetadataGit(t)
-	t.Setenv("BARN_TEST_GIT_HEAD_DELAY_MS", "1300")
-	t.Setenv("BARN_TEST_GIT_DIFF_DELAY_MS", "1300")
-	start := time.Now()
-	got := gitImplementationRef()
-	elapsed := time.Since(start)
-	if want := testGitHead + " tracked_dirty=unknown"; got != want {
+	started := filepath.Join(t.TempDir(), "diff-started")
+	t.Setenv("BARN_TEST_GIT_DIFF_HANG", started)
+	ctx, cancel := context.WithTimeout(context.Background(), helperLimit)
+	defer cancel()
+	go func() {
+		waitForFile(started)
+		cancel()
+	}()
+	// HEAD was read before the budget ended; diff would run until it is killed.
+	if got, want := gitRef(ctx), testGitHead+" tracked_dirty=unknown"; got != want {
 		t.Errorf("implementation ref = %q, want %q", got, want)
 	}
-	if elapsed > 2400*time.Millisecond {
-		t.Errorf("combined metadata calls took %v, want shared 2s budget", elapsed)
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Errorf("context ended with %v, want it canceled once diff had started", ctx.Err())
 	}
-	t.Logf("combined calls: %v; result %s", elapsed, got)
+}
+
+func TestGitImplementationRefHasABudget(t *testing.T) {
+	installMetadataGit(t)
+	t.Setenv("BARN_TEST_GIT_HEAD_HANG", filepath.Join(t.TempDir(), "head-started"))
+	start := time.Now()
+	if got := gitImplementationRef(); got != "unknown tracked_dirty=unknown" {
+		t.Errorf("implementation ref = %q, want unavailable head after the budget", got)
+	}
+	// Without a budget the call lasts until the helper gives up by itself.
+	if elapsed := time.Since(start); elapsed >= helperLimit {
+		t.Errorf("a hanging git held the call for %v", elapsed)
+	}
 }
 
 func TestGitImplementationRefBoundsInheritedPipe(t *testing.T) {
 	installMetadataGit(t)
-	done := filepath.Join(t.TempDir(), "descendant-done")
+	dir := t.TempDir()
+	release, done := filepath.Join(dir, "release"), filepath.Join(dir, "descendant-done")
+	t.Setenv("BARN_TEST_GIT_PIPE_RELEASE", release)
 	t.Setenv("BARN_TEST_GIT_PIPE_DONE", done)
-	// The descendant always exits after 2.5s. Wait for its completion marker so
-	// this fixture leaves no deliberately running helper after the test ends.
-	t.Cleanup(func() {
-		deadline := time.Now().Add(4 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(done); err == nil {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Error("bounded pipe helper did not finish")
-	})
-	start := time.Now()
-	got := gitImplementationRef()
-	elapsed := time.Since(start)
+	ctx, cancel := context.WithTimeout(context.Background(), helperLimit)
+	defer cancel()
+	got := gitRef(ctx)
+	// The descendant holds git's output pipe until it is released below, so a
+	// call that waited for the pipe would find the descendant finished.
+	if _, err := os.Stat(done); err == nil {
+		t.Error("the call lasted until the descendant closed the pipe")
+	}
 	if got != "unknown tracked_dirty=unknown" {
 		t.Errorf("implementation ref = %q, want unavailable head after pipe timeout", got)
 	}
-	if elapsed > time.Second {
-		t.Errorf("inherited output pipe took %v, want bounded 100ms cleanup", elapsed)
+	if ctx.Err() != nil {
+		t.Errorf("the call ended with its context (%v), want the pipe wait bounded by itself", ctx.Err())
 	}
-	t.Logf("inherited pipe: %v; result %s", elapsed, got)
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForFile(done) {
+		t.Error("released pipe helper did not finish")
+	}
 }
