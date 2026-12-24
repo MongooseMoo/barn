@@ -77,6 +77,8 @@ def report(log, package, target, commit, campaign_outcome="failure"):
     setup = re.search(r"^.*\[(?:build|setup) failed\].*$", text, re.M)
     # scripts/race_hunt.py: one data race a log, with the command that ran it.
     race = re.search(r"^WARNING: DATA RACE$", text, re.M)
+    # scripts/elle_hunt.py: a history Elle rejected, with its anomalies' names.
+    isolation = re.search(r"^isolation anomaly: .+$", text, re.M)
     # The diverging programs of scripts/fuzz_differential.py's,
     # scripts/fuzz_cross_engine.py's or scripts/toast_reads_barn_db.py's
     # report. Each entry names the corpus lane, and for a structured input the
@@ -106,6 +108,8 @@ def report(log, package, target, commit, campaign_outcome="failure"):
         kind, error = "panic", None
     elif race and campaign_outcome == "failure":
         kind, error = "data race", race
+    elif isolation and campaign_outcome == "failure":
+        kind, error = "isolation anomaly", isolation
     elif not saved and (campaign_outcome != "failure" or signal or setup):
         kind, error = "infrastructure", signal
     elif panic:
@@ -148,6 +152,8 @@ def report(log, package, target, commit, campaign_outcome="failure"):
         # A failed check prints no stack, so its file:line and message tell
         # findings in one target apart: one check line can report many bugs.
         top = check_message(check[0].strip())
+    if isolation:
+        top = isolation[0]
     if race:
         # Either access can be printed first, so the pair is named in one order.
         accesses = re.split(r"^Previous .*$", text[race.end():].split("\nGoroutine ")[0], flags=re.M)
