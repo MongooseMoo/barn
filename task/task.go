@@ -1647,6 +1647,11 @@ func (t *State) ResumeAtRow(version uint64, value types.Value, readier *State, o
 	if t.resumeLocked(value) {
 		t.setReadierLocked(readier)
 		t.WakeTime = now
+		// A scan that read the clock before this resume was applied must still
+		// find t due, or the forks of its resumer run ahead of it.
+		if t.StartTime.After(now) {
+			t.StartTime = now
+		}
 		t.QueueSeq = sequence
 		t.SetOrder(order)
 		return true
