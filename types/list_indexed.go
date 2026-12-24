@@ -16,6 +16,7 @@ type indexedList struct {
 	base         *sliceList
 	replacements Value
 	materialized atomic.Pointer[sliceList]
+	edited       int // last changed index, a mismatch witness for property writes
 }
 
 func (v Value) indexedList() *indexedList {
@@ -79,6 +80,6 @@ func (v Value) setListInteger(index int, value Value) Value {
 	} else {
 		replacements = replacements.MapSet(key, value)
 	}
-	list := &indexedList{base: base, replacements: replacements}
+	list := &indexedList{base: base, replacements: replacements, edited: index}
 	return Value{tag: int32(TYPE_LIST), n: uint64(base.Len()), ref: unsafe.Pointer(list)}
 }
