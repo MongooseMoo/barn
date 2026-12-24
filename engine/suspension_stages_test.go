@@ -65,9 +65,22 @@ func TestSuspensionCheckpointStages(t *testing.T) {
 					rt.session.HasPendingHTTPRead(3) != (tc.name == "http") {
 					t.Fatalf("unexpected waiter registration for task %d", id)
 				}
-				now := time.Now().Add(2 * time.Hour)
+				now := time.Now()
+				deadline := target.ReadyDeadline(now)
+				if tc.name == "timer" {
+					if !deadline.After(now) || target.ResumeDue(deadline.Add(-time.Nanosecond)) {
+						t.Fatalf("timer must wait until %v, state=%v", deadline, target.GetState())
+					}
+					now = deadline.Add(time.Second)
+				} else if !deadline.IsZero() {
+					t.Fatalf("task %d waiting for input or explicit delivery has deadline %v", id, deadline)
+				}
 				drive := func(world *Runtime) int {
-					return world.runReadyTasks(world.scheduler.Ready(now, world.taskManager.Awake(now)))
+					at := now
+					if tc.name != "timer" {
+						at = time.Now().Add(time.Second) // checkpoint times have second precision
+					}
+					return world.runReadyTasks(world.scheduler.Ready(at, world.taskManager.Awake(at)))
 				}
 				deliver := func() {
 					t.Helper()
@@ -171,6 +184,12 @@ func TestSuspensionCheckpointStages(t *testing.T) {
 						t.Fatalf("lost task %d", id)
 					}
 					pending := saved.PendingWakeValue()
+					if interrupted || stage == "delivered" {
+						at := time.Now()
+						if due := saved.ReadyDeadline(at); due.IsZero() || due.After(at.Add(time.Second)) {
+							t.Fatalf("task %d: expected runnable, got state=%v pending=%v deadline=%v", id, saved.GetState(), pending, due)
+						}
+					}
 					switch {
 					case interrupted:
 						if pending != types.NewErr(types.E_INTRPT) || saved.ReadyDeadline(now).IsZero() {
@@ -181,11 +200,11 @@ func TestSuspensionCheckpointStages(t *testing.T) {
 							t.Fatalf("pending value %v, want %v", pending, s[0].WakeValue)
 						}
 					case tc.name == "timer":
-						if diff := saved.ReadyDeadline(now).Sub(s[0].StartTime); diff < -time.Second || diff > time.Second {
+						if diff := saved.ReadyDeadline(now).Sub(deadline); diff < -time.Second || diff > time.Second {
 							t.Fatalf("timer deadline changed by %v", diff)
 						}
 					default:
-						if drive(next) != 0 || !saved.Resume(tc.value) {
+						if !saved.ReadyDeadline(now).IsZero() || drive(next) != 0 || !saved.Resume(tc.value) {
 							t.Fatal("indefinite suspension did not await explicit resume")
 						}
 					}
