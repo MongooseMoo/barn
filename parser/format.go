@@ -412,13 +412,14 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 		return f.property(e, fullyParenthesized)
 
 	case *ir.VerbCallExpr:
-		if isSystemObject(e.Expr) && e.Verb != "" {
-			return "$" + f.name(e.Pos, e.Verb) + "(" + f.args(e.Args, fullyParenthesized) + ")"
+		name := constantName(e.Verb, e.VerbExpr)
+		if isSystemObject(e.Expr) && name != "" {
+			return "$" + f.name(e.Pos, name) + "(" + f.args(e.Args, fullyParenthesized) + ")"
 		}
 		base := f.expr(e.Expr, precedenceProperty, fullyParenthesized)
 		var verb string
-		if e.Verb != "" {
-			verb = f.name(e.Pos, e.Verb)
+		if name != "" {
+			verb = f.name(e.Pos, name)
 		} else {
 			verb = "(" + f.expr(e.VerbExpr, precedenceLowest, fullyParenthesized) + ")"
 		}
@@ -427,7 +428,8 @@ func (f *mooFormatter) expr(expr ir.Expr, parentPrecedence int, fullyParenthesiz
 
 	case *ir.BuiltinCallExpr:
 		args := f.args(e.Args, fullyParenthesized)
-		return f.name(e.Pos, e.Name) + "(" + args + ")"
+		// Toast prints the name the builtin is registered under, always lower case.
+		return f.name(e.Pos, strings.ToLower(e.Name)) + "(" + args + ")"
 
 	case *ir.SpliceExpr:
 		// The parser lets @ capture a whole expression, assignments included,
@@ -496,14 +498,24 @@ func isSystemObject(expr ir.Expr) bool {
 	return ok && lit.Kind == ir.LiteralObj && lit.ObjID == 0
 }
 
+// constantName returns the property or verb name that prints without
+// parentheses: the static name, or a constant string that is an identifier
+// (Toast unparse_name_expr). It returns "" for any other name expression.
+func constantName(static string, dynamic ir.Expr) string {
+	if static != "" {
+		return static
+	}
+	if lit, ok := dynamic.(*ir.LiteralExpr); ok && lit.Kind == ir.LiteralString && IsIdentifier(lit.StringValue) {
+		return lit.StringValue
+	}
+	return ""
+}
+
 // property handles property access with #0.prop → $prop conversion
 func (f *mooFormatter) property(e *ir.PropertyExpr, fullyParenthesized bool) string {
-	// Check if base is #0 (system object)
-	if lit, ok := e.Expr.(*ir.LiteralExpr); ok {
-		if lit.Kind == ir.LiteralObj && lit.ObjID == 0 && e.Property != "" {
-			// Use $property syntax for system object
-			return "$" + f.name(e.Pos, e.Property)
-		}
+	name := constantName(e.Property, e.PropertyExpr)
+	if isSystemObject(e.Expr) && name != "" {
+		return "$" + f.name(e.Pos, name)
 	}
 
 	// Otherwise use obj.property syntax
@@ -513,8 +525,8 @@ func (f *mooFormatter) property(e *ir.PropertyExpr, fullyParenthesized bool) str
 		// Digits followed by a dot would lex as a float (Toast unparse.cc).
 		base += " "
 	}
-	if e.Property != "" {
-		return base + "." + f.name(e.Pos, e.Property)
+	if name != "" {
+		return base + "." + f.name(e.Pos, name)
 	}
 	// Dynamic property
 	return base + ".(" + f.expr(e.PropertyExpr, precedenceLowest, fullyParenthesized) + ")"
