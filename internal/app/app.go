@@ -142,6 +142,12 @@ func gitImplementationRef() string {
 	// Both commands consume this one budget, including time spent reading HEAD.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	return gitRef(ctx)
+}
+
+// gitRef names the checked-out commit and whether tracked files differ from it.
+// What it cannot learn before ctx ends is "unknown".
+func gitRef(ctx context.Context) string {
 	commit, err := gitOutput(ctx, "rev-parse", "HEAD")
 	if err != nil || !validGitCommit(commit) {
 		return "unknown tracked_dirty=unknown"
