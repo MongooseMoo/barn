@@ -88,6 +88,14 @@ match; a commit that validated its reads must give every operation the result it
 gives at the commit point; a transaction with nothing staged must keep reading
 its snapshot; reads carried across a boundary must still hold at the final commit.
 
+`engine/FuzzForcedRetryEquivalence` runs one generated program twice through the
+task runtime. In the second run a rival commit between statements makes the
+program's task slices lose their commits and run again. Player output,
+tracebacks and the whole written database must equal the undisturbed run's.
+
+Every `Fuzz` function in the repository has a lane in `fuzz.yml`;
+`scripts/test_fuzz_compute.py` fails when one is missing.
+
 ## Import a larger local corpus
 
 Use the existing `lambdamoo-db-py` reader to extract verbs from additional
