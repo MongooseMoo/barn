@@ -10,7 +10,7 @@ their world through `$porting_utils:export()`, and all three must match.
 - [x] The comparison tool passes its tests | `python -m unittest test_compare_world_exports` | Done when: OK
 - [x] One command runs the three exports and the comparison | `python scripts/compare_world_exports.py` | Done when: it reports the live save's three worlds equal | Evidence: exit 0 on the pinned save, 3,150,254 records walked, both export pairs equal (164,848 and 165,032 records)
 - [ ] The fuzz job runs it on generated worlds | `python scripts/toast_reads_barn_db.py worlds` | Done when: a cycle compares exports
-- [ ] CI runs it on the pinned Mongoose save | `gh pr checks --watch` | Done when: the check is green and prints only counts
+- [x] CI runs it on the pinned Mongoose save | `gh pr checks --watch` | Done when: the check is green and prints only counts | Evidence: green, 3,150,254 records, both export pairs equal, only counts printed
 - [ ] Merged | `gh pr view --json state` | Done when: MERGED
 
 ## State
@@ -29,6 +29,10 @@ their world through `$porting_utils:export()`, and all three must match.
   holds players' data and this repository's logs are public.
 - Barn must be built with `-tags aspell`; without it, calls to spellcheck() are
   rewritten to call_function() on load and the verbs differ.
+
+- The census and Toast check waited for the workstation alone, though every host
+  in PR_CHECKPOINT_RUNNER_LABELS holds the pinned dump. They use that pool now,
+  and the three checks share `scripts/copy-pinned-fixture.sh`.
 
 ## Surprises
 
