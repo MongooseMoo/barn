@@ -77,6 +77,12 @@ type pcrePattern struct {
 	groups    []string
 	groupKeys []types.Value
 
+	options           uint32 // code's compile options
+	startsIndependent bool
+	// starts builds the pattern's start finder on first use; it returns nil
+	// for a pattern without a Go form.
+	starts func() *pcreStarts
+
 	re2             *regexp.Regexp
 	re2Contextual   bool
 	re2Dollar       bool
@@ -105,7 +111,9 @@ func pcreGroupKeys(groups []string) []types.Value {
 }
 
 func (p *pcrePattern) MatchString(s string) bool {
-	return pcre2.Match(p.code, []byte(s), 0, 0, pcre2.NewMatchData(p.code), pcreMatchContext) >= 0
+	var search pcreSearch
+	_, rc := search.find(p, s, 0)
+	return rc >= 0
 }
 
 // As in Toast's init_global_match_context, limits apply to each search.
@@ -157,7 +165,11 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 		groups[slot-1] = string(name)
 		table = table[size:]
 	}
-	p := &pcrePattern{code: code, groups: groups, groupKeys: pcreGroupKeys(groups)}
+	p := &pcrePattern{
+		code: code, groups: groups, groupKeys: pcreGroupKeys(groups),
+		options: options, startsIndependent: pcreStartsIndependent(pattern),
+		starts: sync.OnceValue(func() *pcreStarts { return newPcreStarts(pattern, options) }),
+	}
 	if key.pcreOptions == 0 {
 		compilePCRERE2(p, pattern, caseSensitive)
 	}

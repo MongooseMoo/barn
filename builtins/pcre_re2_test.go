@@ -37,7 +37,7 @@ func TestPcreRE2TranslateSubset(t *testing.T) {
 		{`a?+`, false, false, false},
 		{`a{2}+`, false, false, false},
 		{`a{,2}`, false, false, false},
-		{`a{x}`, false, false, false},
+		{`a{ 2}`, false, false, false},
 		{`[[:alpha:]]`, false, false, false},
 		{`[]a]`, false, false, false},
 		{`[a\b]`, false, false, false},
@@ -60,6 +60,16 @@ func TestPcreRE2TranslateSubset(t *testing.T) {
 		}
 		if ok != tc.ok || ok && (form.contextual != tc.contextual || form.dollar != tc.dollar || form.pattern != want) {
 			t.Errorf("pcreRE2Translate(%q) = %+v, %v; want ok=%v contextual=%v dollar=%v", tc.pattern, form, ok, tc.ok, tc.contextual, tc.dollar)
+		}
+	}
+}
+
+func TestPcreRE2TranslateLiteralBrace(t *testing.T) {
+	for pattern, want := range map[string]string{
+		`a{x}`: `a\{x}`, `a{`: `a\{`, `(\w||{3|)1`: `(\w||\{3|)1`, `{12a`: `\{12a`, `a{2}`: `a{2}`,
+	} {
+		if form, ok := pcreRE2Translate(pattern, false); !ok || form.pattern != want {
+			t.Errorf("pcreRE2Translate(%q) = %q, %v; want %q", pattern, form.pattern, ok, want)
 		}
 	}
 }

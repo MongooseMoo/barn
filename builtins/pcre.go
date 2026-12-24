@@ -101,7 +101,7 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 	var out []types.Value
 	listLimit := ctx.Session.ListValueLimitForTask(ctx.Context)
 	remaining := listLimit - types.ListBytes(nil)
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var loc []int
 	var entryPairsBuf [8][2]types.Value
 	var entryPairs [][2]types.Value
@@ -267,18 +267,29 @@ func pcreTextOptions(text string) uint32 {
 // A global search reuses its subject and capture storage. Both engines
 // report byte ranges, with -1 for nonparticipating groups.
 type pcreSearch struct {
-	subject []byte
-	data    *pcre2.MatchData
-	loc     []int
+	deadline time.Time // zero for no deadline
+	text     string
+	subject  []byte
+	data     *pcre2.MatchData
+	loc      []int
+	// goSubject is subject as Go's regexp must see it, once a search needs it.
+	goSubject []byte
 }
 
 func (s *pcreSearch) find(re *pcrePattern, text string, start int) ([]int, int) {
 	if s.data == nil {
 		s.data = pcre2.NewMatchData(re.code)
-		s.subject = []byte(text)
+		s.text, s.subject = text, []byte(text)
 		s.loc = make([]int, len(s.data.Ovector()))
 	}
-	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, pcreMatchContext)
+	limits := pcreMatchContext
+	if re.startsIndependent {
+		limits = pcreQuickContext
+	}
+	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, limits)
+	if rc == pcre2.PCRE2_ERROR_MATCHLIMIT && re.startsIndependent {
+		rc = s.findByStart(re, start)
+	}
 	if rc < 0 {
 		return nil, rc
 	}
@@ -497,7 +508,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 }
 
 func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrsPart, global bool, deadline time.Time) types.Result {
-	var search pcreSearch
+	search := pcreSearch{deadline: deadline}
 	var out strings.Builder
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 	last := 0
