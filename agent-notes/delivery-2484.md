@@ -7,13 +7,13 @@
 Compare uninterrupted worlds with their first and second reloads in generated checkpoint tests.
 
 ## State
-Investigating the reported case.
+The WAIF control detects 7 versus 42 and the generated histories pass with one and two reloads. Run both saved histories before the uninterrupted observation.
 
 ## Decisions and why
 Keep this fix independent of other issue branches. No deployment.
 
 ## Surprises
-None recorded.
+The raw 11-slot seed failed on the first reload before #2496, reporting owner 110 instead of 106 at slot 6.
 
 ## Next step
-Exercise the issue case and check the change against its acceptance criteria.
+Run the slot controls on master after #2496 merges, then publish this coverage independently.

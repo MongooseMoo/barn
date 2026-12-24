@@ -68,10 +68,8 @@ func checkWaifHistory(t *testing.T, seed []byte) {
 		machine, store, forks = checkpointSuspendedVM(t, machine, store, forks)
 		return checkpointSuspendedVM(t, machine, store, forks)
 	}
-	for i, reload := range []checkpointFunc{checkpointSuspendedVM, twice} {
-		if diff := worldCheckpointDifference(t, source, reload); diff != "" {
-			t.Fatalf("seed %x after %d saves: %s\n%s", seed, i+1, diff, source)
-		}
+	if diff := worldCheckpointDifference(t, source, checkpointSuspendedVM, twice); diff != "" {
+		t.Fatalf("seed %x %s\n%s", seed, diff, source)
 	}
 }
 
@@ -79,9 +77,9 @@ func checkWaifHistory(t *testing.T, seed []byte) {
 // Agreement between two rejected setups would not exercise this property.
 // The one exception is a task stopped by the seconds budget: that is the
 // host's wall-clock timing, not the program, so the case is skipped.
-func worldCheckpointDifference(t *testing.T, source string, checkpoint checkpointFunc) string {
+func worldCheckpointDifference(t *testing.T, source string, checkpoints ...checkpointFunc) string {
 	t.Helper()
-	difference, skip := checkpointResumeDifference(t, source, checkpoint, 30000, true)
+	difference, skip := compareCheckpointHistories(t, source, 30000, true, checkpoints...)
 	if skip == secondsBudgetSkip {
 		t.Skipf("%s\n%s", skip, source)
 	}
