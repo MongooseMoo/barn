@@ -123,6 +123,18 @@ type queueInputObserver interface {
 	QueueInputInfo(player types.ObjID, connectionID int64) (bytes, usage int64)
 }
 
+type offlineInputObserver interface {
+	OfflineInputInfo(player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool)
+}
+
+// offlineInput describes the input queue of a player without a connection.
+func offlineInput(ctx *Execution, player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool) {
+	if observer, observes := hostOf(ctx).InputForcer.(offlineInputObserver); observes {
+		return observer.OfflineInputInfo(player)
+	}
+	return 0, -1, 0, false
+}
+
 // InputForcer allows builtins to inject input lines into a player's stream.
 // Implemented by the execution engine to avoid import cycles.
 type InputForcer interface {
