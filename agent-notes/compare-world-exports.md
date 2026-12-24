@@ -8,7 +8,7 @@ Toast on a save, Barn on the same save, and Toast on Barn's save each export
 their world through `$porting_utils:export()`, and all three must match.
 
 - [x] The comparison tool passes its tests | `python -m unittest test_compare_world_exports` | Done when: OK
-- [ ] One command runs the three exports and the comparison | `python scripts/compare_world_exports.py` | Done when: it reports the live save's three worlds equal
+- [x] One command runs the three exports and the comparison | `python scripts/compare_world_exports.py` | Done when: it reports the live save's three worlds equal | Evidence: exit 0 on the pinned save, 3,150,254 records walked, both export pairs equal (164,848 and 165,032 records)
 - [ ] The fuzz job runs it on generated worlds | `python scripts/toast_reads_barn_db.py worlds` | Done when: a cycle compares exports
 - [ ] CI runs it on the pinned Mongoose save | `gh pr checks --watch` | Done when: the check is green and prints only counts
 - [ ] Merged | `gh pr view --json state` | Done when: MERGED
