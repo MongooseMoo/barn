@@ -701,14 +701,17 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	if observe := hostOf(ctx).BackgroundQueueUsage; observe != nil {
 		backgroundUsage, activeBackground = observe(target)
 	}
-	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 && !activeBackground {
+	var lastInputTaskID, inputBytes int64
+	usage := int64(-1)
+	offline := false
+	if conn == nil {
+		inputBytes, usage, lastInputTaskID, offline = offlineInput(ctx, target)
+	}
+	if conn == nil && target != ctx.Player && background == 0 && readerID == 0 && !activeBackground && !offline {
 		return types.Ok(types.NewInt(0))
 	}
 	var handler types.ObjID
-	var lastInputTaskID int64
 	var suspended, holdInput, disableOOB bool
-	var inputBytes int64
-	usage := int64(-1)
 	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			lastInputTaskID = inputConn.LastInputTaskID()

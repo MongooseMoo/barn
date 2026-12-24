@@ -39,6 +39,10 @@ type InputProcessor struct {
 	workers        map[int64]*inputLane
 	routingIngress atomic.Bool
 	holding        atomic.Bool // lines stay in their lanes (see handOver)
+
+	// offlineMu is taken after workersMu when both are needed.
+	offlineMu sync.Mutex
+	offline   map[types.ObjID]*offlineQueue
 }
 
 // Transport readers bound outstanding events independently of execution.
@@ -121,6 +125,7 @@ func NewInputProcessor(store *dbstore.Store, runtime *engine.Runtime) *InputProc
 		ctx:        ctx,
 		cancel:     cancel,
 		workers:    make(map[int64]*inputLane),
+		offline:    make(map[types.ObjID]*offlineQueue),
 	}
 }
 
@@ -877,12 +882,7 @@ func (p *InputProcessor) processLoginTimeout(input command.InputEvent) {
 }
 
 func (p *InputProcessor) processOutOfBand(input command.InputEvent) {
-	cm := p.connManager
-	if cm == nil {
-		return
-	}
-
-	conn := cm.getConnectionByConnID(input.ConnID)
+	conn := p.inputConnection(input)
 	if conn == nil {
 		return
 	}
@@ -941,6 +941,15 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	// the gate too, the server deadlocked and no connection could log in again.
 	if player < 0 && connID == 0 {
 		connID = int64(player)
+	}
+	if connID == 0 {
+		ran, processed := p.addOfflineLine(player), onProcessed
+		onProcessed = func() {
+			ran()
+			if processed != nil {
+				processed()
+			}
+		}
 	}
 	p.EnqueueInput(command.InputEvent{
 		ConnID:      connID,
@@ -1120,12 +1129,7 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 }
 
 func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine.CommandWorker) {
-	cm := p.connManager
-	if cm == nil {
-		return
-	}
-
-	conn := cm.getConnectionByConnID(input.ConnID)
+	conn := p.inputConnection(input)
 	if conn == nil {
 		return
 	}
@@ -1237,7 +1241,7 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 func (p *InputProcessor) executeAfterVerbMissIntrinsic(conn *Connection, player types.ObjID, cmd *command.ParsedCommand, outputSuffix string) bool {
 	switch command.LookupIntrinsic(cmd.Verb, command.IntrinsicAfterVerbMiss) {
 	case command.IntrinsicEval:
-		if p.connManager == nil || p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
+		if p.connManager == nil || conn.ID != 0 && p.connManager.GetConnection(player) != conn || conn.ctx.Err() != nil {
 			return true
 		}
 		programmer, _ := p.store.DirectTxn().HasObjectFlag(player, dbstore.FlagProgrammer)
@@ -1344,7 +1348,7 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 	}
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
-	if cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn {
+	if conn.ID != 0 && (cm.connections[conn.ID] != conn || cm.playerConns[mode.Player] != conn) {
 		return types.E_INTRPT
 	}
 	conn.mu.Lock()

@@ -376,6 +376,7 @@ jobs:
             --moo-suite-path=builtins/location_and_recycle_arguments.yaml \
             --server-command "${{ github.workspace }}/scripts/managed-conformance-barn.sh --fixture-launch ${{ github.workspace }}/bin/barn ${{ github.workspace }}/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest} --log-dir=${{ github.workspace }}/notifications-logs" \
             --moo-suite-path=builtins/name_ascii_case_folding.yaml \
+            --moo-suite-path=builtins/force_input_unconnected.yaml \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
             --moo-suite-path=server/selected_verb_metadata.yaml \

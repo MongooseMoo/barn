@@ -125,3 +125,17 @@ func (m *TaskManager) GetQueuedTasks(programmer *types.ObjID) []*task.State {
 	}
 	return tasks
 }
+
+// OwnsQueuedTasks reports whether queue_info() counts a background task for
+// programmer (Toast's num_bg_tasks).
+func (s *Runtime) OwnsQueuedTasks(programmer types.ObjID) bool {
+	for _, t := range s.taskManager.GetQueuedTasks(&programmer) {
+		if t.IsSuspendedInputReader() {
+			continue
+		}
+		if _, owned := t.QueuedTaskSnapshot(&programmer, false, true); owned {
+			return true
+		}
+	}
+	return false
+}
