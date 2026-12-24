@@ -751,6 +751,18 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(data["summary"]["unknown_pairs"], 0)
         self.assertEqual(data["summary"]["outcome"], "success")
 
+    def test_endless_suspending_program_does_not_spoil_the_run(self):
+        # Run 51540172093: `while (x) yin(); endwhile`. Toast's emergency mode
+        # stops at the first suspension, and Barn resumes it until it is killed.
+        completed, suspended = value("F00001"), "=> *Suspended*"
+        for barn in (HANG, BARN_ABORT):
+            with self.subTest(barn=barn):
+                code, data, _ = self.run_campaign([completed, suspended], [completed, barn])
+                self.assertEqual((code, data["rows"][1]["kind"]), (0, "aborted on both"))
+        # Barn's result has nothing on Toast to be compared with.
+        code, data, _ = self.run_campaign([completed, suspended], [completed, value("F00002")])
+        self.assertEqual((code, data["rows"][1]["kind"]), (2, "unknown"))
+
     def test_toast_crash_with_barn_tick_abort_is_aborted_on_both(self):
         # Run 48941805156: 707 probes Toast panicked on and Barn aborted on
         # ticks were "unknown".

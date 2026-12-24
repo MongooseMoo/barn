@@ -106,6 +106,11 @@ ABORTED = ("=> *Aborted*", TIMED_OUT, KILLED, CRASHED)
 # "=> *Aborted*" for an uncaught error too (server.cc emergency_mode), so it has
 # no separate line to keep apart.
 BARN_ABORTED = ABORTED + ("Error: E_MAXREC",)
+# Toast's emergency mode never resumes a suspended task, and Barn does. Where
+# Barn then finishes, its result has nothing to be compared with and the row
+# stays "unknown"; where Barn was aborted too (`while (1) yin(); endwhile` runs
+# for ever on both), neither engine finished.
+TOAST_UNFINISHED = ABORTED + ("=> *Suspended*",)
 # barn is a public repository and its job log is public: a program the pinned
 # Toast crashes on stays out of the printed report until the Toast fix lands.
 # report.md and results.json, in the run's artifact, keep it.
@@ -731,7 +736,7 @@ def main() -> int:
         if b_raw.startswith("Error: internal error"):
             # A recovered Go panic is a Barn defect whatever Toast does.
             kind = "divergence"
-        elif t_raw in ABORTED and b_raw in BARN_ABORTED:
+        elif t_raw in TOAST_UNFINISHED and b_raw in BARN_ABORTED:
             kind = "aborted on both"
         elif t_raw == CRASHED and b is not None:
             # The pinned Toast panicked where Barn has a result: a Toast bug
