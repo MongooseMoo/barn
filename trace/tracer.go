@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -17,6 +18,7 @@ type Tracer struct {
 	filters []string
 	writer  io.Writer
 	mu      sync.Mutex
+	callBuf [128]byte // protected by mu; longer records grow only for the current write
 }
 
 // Global tracer instance
@@ -71,8 +73,13 @@ func (t *Tracer) VerbCall(objID types.ObjID, verbName string, argCount int, play
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	fmt.Fprintf(t.writer, "[TRACE] CALL #%d:%q argc=%d player=#%d caller=#%d\n",
-		objID, verbName, argCount, player, caller)
+	line := append(t.callBuf[:0], "[TRACE] CALL #"...)
+	line = strconv.AppendInt(line, int64(objID), 10)
+	line = strconv.AppendQuote(append(line, ':'), verbName)
+	line = strconv.AppendInt(append(line, " argc="...), int64(argCount), 10)
+	line = strconv.AppendInt(append(line, " player=#"...), int64(player), 10)
+	line = strconv.AppendInt(append(line, " caller=#"...), int64(caller), 10)
+	_, _ = t.writer.Write(append(line, '\n'))
 }
 
 // VerbReturn logs the type of a verb result, never its value.
