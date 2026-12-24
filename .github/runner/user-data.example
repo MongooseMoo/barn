@@ -39,3 +39,4 @@ packages:
   - libargon2-dev
   - libaspell-dev
   - libjemalloc-dev
+  - graphviz
