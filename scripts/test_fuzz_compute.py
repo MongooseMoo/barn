@@ -563,9 +563,9 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         lanes = dict(re.findall(r"^          - \{ package: \S+, target: (\w+), minutes: (\d+) \}$", text, re.M))
         saturated = {"FuzzTCPReadInput", "FuzzSuspensionCompletionHistory",
                      "FuzzMapUpdatesPreserveSnapshotsAndInsertionOrder", "FuzzStructuredParseFormatRoundTrip",
-                     "FuzzVerifyProgram", "FuzzParseHTTPChunkedBody"}
+                     "FuzzVerifyProgram", "FuzzParseHTTPChunkedBody",
+                     "FuzzParseHTTPChunkedBodyValidEncoding"}
         self.assertEqual(len(lanes), text.count("          - { package: "))
-        self.assertEqual(len(lanes), 19)
         for target, minutes in lanes.items():
             self.assertEqual(int(minutes), 5 if target in saturated else 30, target)
         # CampaignStepTests runs the step itself for the deadline and -parallel.
@@ -576,6 +576,16 @@ Promise.resolve().then(() => require(input.module)[input.method]({github,context
         fuzz = text.split("\n  fuzz:\n")[1].split("\n  differential:\n")[0]
         limit = int(re.search(r"^    timeout-minutes: (\d+)$", fuzz, re.M)[1])
         self.assertGreaterEqual(limit, max(map(int, lanes.values())) + 10 + 5)
+
+    def test_every_native_fuzz_target_has_a_lane(self):
+        text = (ROOT / ".github/workflows/fuzz.yml").read_text()
+        lanes = set(re.findall(r"^          - \{ package: \./(\S+), target: (\w+), ", text, re.M))
+        files = subprocess.run(["git", "ls-files", "*_test.go"], cwd=ROOT, check=True,
+                               capture_output=True, text=True).stdout.split()
+        targets = {(str(Path(name).parent.as_posix()), target) for name in files
+                   for target in re.findall(r"^func (Fuzz\w+)\(\w+ \*testing\.F\)", (ROOT / name).read_text(encoding="utf-8"), re.M)}
+        self.assertIn(("engine", "FuzzForcedRetryEquivalence"), targets)
+        self.assertEqual(lanes, targets)
 
     def test_campaign_keeps_the_original_seed_for_quarantine(self):
         text = (ROOT / ".github/workflows/fuzz.yml").read_text()

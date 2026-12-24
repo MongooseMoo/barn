@@ -100,6 +100,9 @@ jobs:
           - { package: ./task, target: FuzzSuspensionCompletionHistory, minutes: 5 }
           - { package: ./types, target: FuzzMapUpdatesPreserveSnapshotsAndInsertionOrder, minutes: 5 }
           - { package: ./db/store, target: FuzzStoreCommitsMatchSerialReplay, minutes: 30 }
+          - { package: ./engine, target: FuzzForcedRetryEquivalence, minutes: 30 }
+          - { package: ./builtins, target: FuzzPcreRE2MatchesRegexp2, minutes: 30 }
+          - { package: ./builtins, target: FuzzParseHTTPChunkedBodyValidEncoding, minutes: 5 }
     steps:
       - name: Check /dev/null is a device
         run: |
