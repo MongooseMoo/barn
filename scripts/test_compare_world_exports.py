@@ -30,7 +30,7 @@ WORLD = [room("#1", m=f"[{key(1)} -> {ref(1)}, {key(2)} -> {ref(2)}]"), waif(1),
 
 
 class WorldExportTests(unittest.TestCase):
-    def run_compare(self, first, second):
+    def run_compare(self, first, second, **options):
         with tempfile.TemporaryDirectory() as directory:
             paths = []
             for name, records in (("a", first), ("b", second)):
@@ -38,7 +38,7 @@ class WorldExportTests(unittest.TestCase):
                 path.write_bytes(b"".join(json.dumps(r, separators=(",", ":"), sort_keys=True).encode() + b"\n"
                                           for r in records))
                 paths.append(path)
-            result = compare(*paths)
+            result = compare(*paths, **options)
             return sum(result["different"].values()), result["renumbered"]
 
     def test_same_world(self):
@@ -70,6 +70,13 @@ class WorldExportTests(unittest.TestCase):
         self.assertEqual(self.run_compare(world("7", "7", (1, 2)), world("7", "7", (2, 1))), (0, 4))
         self.assertEqual(self.run_compare(world("7", "8", (1, 2)), world("8", "7", (2, 1))), (0, 4))
         self.assertNotEqual(self.run_compare(world("7", "8", (1, 2)), world("7", "8", (2, 1)))[0], 0)
+
+    def test_world_only_stops_where_the_tasks_begin(self):
+        # A waif only a task holds is defined after the first task.
+        tasks = [{"id": 7, "stack": ref(3), "type": "task"}, waif(3), {"id": 8, "stack": "{}", "type": "task"}]
+        self.assertEqual(self.run_compare(WORLD + tasks, WORLD), (3, 0))
+        self.assertEqual(self.run_compare(WORLD + tasks, WORLD, world_only=True), (0, 0))
+        self.assertEqual(self.run_compare(WORLD, WORLD[:-1] + tasks, world_only=True), (1, 0))
 
     def test_changed_value_and_missing_record(self):
         changed = WORLD[:2] + [waif(2, owner="#3")] + WORLD[3:]

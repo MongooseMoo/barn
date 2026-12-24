@@ -10,9 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import bench_differ
 import fuzz_report
 from fuzz_differential import MAX_LINE, iter_results, results
-from toast_reads_barn_db import (BARN_FORM, DATA_READ_MARKER, failure_line, REPAIR_RE, RECORD_RE, SEEDS, TOAST_TASKS_RE, barn_form_tasks,
+from toast_reads_barn_db import (BARN_FORM, DATA_READ_MARKER, exporter_inputs, failure_line, REPAIR_RE, RECORD_RE, SEEDS, TOAST_TASKS_RE, barn_form_tasks,
                                  divergence_section, first_difference, go_formats, load_worlds,
                                  object_count, order_worlds, parse_literal, public_reason, same_record, walk_inputs)
 import toast_reads_barn_db
@@ -43,7 +44,8 @@ class WalkTest(unittest.TestCase):
             output = Path(temp)
             source = output / "fixture.db"
             source.write_text("synthetic fixture", encoding="utf-8")
-            args = SimpleNamespace(path=source, out=output, toast=Path("toast"), toast_loadable=False)
+            args = SimpleNamespace(path=source, out=output, toast=Path("toast"), toast_loadable=False,
+                                   exporter=None)
             for lane in ("barn", "toast"):
                 (output / f"{lane}_stdout.txt").write_text(
                     f'=> 0\n=> {{"M0", #0}}\n=> {{"P0", "synthetic {lane} property"}}\n', encoding="utf-8")
@@ -259,6 +261,42 @@ class FileTest(unittest.TestCase):
         self.assertTrue(barn.endswith("barn!"))
 
 
+class ExporterTest(unittest.TestCase):
+    VERBS = [["export", ["this", "none", "this"], ['"Say \\"hi\\".";', "this:emit(this.special_match);", "this.lines = {};"]],
+             ["emit gone", ["this", "none", "this"], ["return 0;"]],
+             ["emit", ["this", "none", "this"], ["this:notify();", "return this.context == this.owner;"]],
+             ["upload", ["this", "none", "this"], ["return this.auth_token;"]]]
+
+    def test_installs_only_what_export_reaches(self):
+        inputs = exporter_inputs(self.VERBS, [["special_match", '"a\\\\d"'], ["schema_version", "2"],
+                                              ["builtin_props", '{"name", "owner"}']])
+        text = "\n".join(inputs)
+        self.assertIn('"special_match", "a\\\\d", ', text)
+        self.assertIn('"context", {}, ', text)
+        self.assertIn('{@$porting_utils.lines, "\\"Say \\\\\\"hi\\\\\\".\\";"}', text)
+        self.assertIn('set_verb_code($porting_utils, "emit", ', text)
+        for absent in ("upload", "auth_token", "schema_version", '"owner"', "emit gone"):
+            self.assertNotIn(absent, text)
+
+    def test_lanes_keep_the_exported_file(self):
+        lanes = bench_differ.lane_scripts(Path("in.db"), Path("barn"), "/opt/moo", Path("b"), Path("t"),
+                                          keep_file=("world.jsonl", Path("out")))
+        for lane, script in lanes.items():
+            self.assertIn('mkdir "$d/files"', script)
+            self.assertTrue(re.search(rf'&& mv "\$d/files/world.jsonl" \S*out/{lane}_world.jsonl$', script), script)
+
+    def test_a_differing_export_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in "ab"]
+            for path, value in zip(paths, ("1", "2")):
+                path.write_text(json.dumps({"id": "#1", "type": "object", "name": value}, separators=(",", ":")) + "\n",
+                                encoding="utf-8")
+            case = {"findings": []}
+            toast_reads_barn_db.compare_export(case, "x", *paths, world_only=True, keep_details=False)
+        self.assertEqual(case["findings"], [{"kind": "export: x", "counts": {"object .name": 1}}])
+        self.assertEqual(case["exports"], {"x": {"records": [1, 1], "renumbered": 0}})
+
+
 class ReportTest(unittest.TestCase):
     def test_fuzz_report_reads_a_failed_world_as_a_divergence(self):
         case = {"name": "W00001", "origin": "seed:action-0", "choices": "007f0000",
@@ -280,6 +318,7 @@ class ReportTest(unittest.TestCase):
         for finding in ({"kind": "barn-form task", "tasks": [{"task_id": 2, "reason": "r"}]},
                         {"kind": "toast refused the file", "exit": 1, "log": ["*** DB_LOAD: Cannot load database!"]},
                         {"kind": "toast repaired the file", "log": ["VALIDATE: x"]},
+                        {"kind": "export: x", "counts": {"object .name": 1}, "records": [["object", "#1", "#1", ".name"]]},
                         {"kind": "task counts", "counts": base["tasks"]}):
             text = "\n".join(divergence_section([{**base, "findings": [finding]}]))
             self.assertEqual(fuzz_report.report(text, "./scripts", "T", "c")[0]["kind"], "divergence", finding)
@@ -316,7 +355,7 @@ class DeadlineTest(unittest.TestCase):
     def test_no_world_starts_after_the_deadline_and_results_are_written(self):
         calls = []
 
-        def fake_case(name, *_):
+        def fake_case(name, *_, exporter):
             calls.append(name)
             return {"findings": []}
 
@@ -326,7 +365,7 @@ class DeadlineTest(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 args = type("Args", (), {"corpus": [], "seed": "s", "minutes": 0.0, "out": Path(tmp),
-                                         "db": Path(__file__), "toast": "toast"})()
+                                         "db": Path(__file__), "toast": "toast", "exporter": None})()
                 status = toast_reads_barn_db.worlds_main(args, Path("barn"), [])
                 summary = json.loads((Path(tmp) / "results.json").read_text(encoding="utf-8"))["summary"]
         finally:

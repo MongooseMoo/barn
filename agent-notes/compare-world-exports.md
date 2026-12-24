@@ -42,6 +42,24 @@ their world through `$porting_utils:export()`, and all three must match.
 - The exporter now numbers values in tables of 1000 (`known_number`,
   `add_number`) and writes 200 records at a time (`flush_lines`).
 
+- With the new exporter Barn finishes: 399 s against Toast's 208 s, and all
+  111,676 objects, WAIFs and anonymous objects match. `barn eval` loads no
+  tasks, so tasks are compared between Toast on the input and Toast on Barn's
+  file.
+- Barn's export peaked at 12 GB; the CI machines have 11 GB. `GOMEMLIMIT` is
+  set for it (6 GiB being measured); a plain load works within 2 GiB.
+
+## Design
+
+`scripts/toast_reads_barn_db.py --exporter DB` adds the exports to the
+existing check, for `database` and `worlds`. Generated worlds get the exporter
+installed in both engines after the walk: its verbs are read out of DB, only
+those `:export` reaches, and only three property values. The installing inputs
+are removed from `--out` afterwards, because the fuzz job uploads that folder.
+
 ## Next step
 
-Rerun Barn's export with the new exporter, then add the three-export command.
+Try it on the generated worlds and the real save. Then: re-pin the fixture in
+goodput-series.yml to a save that holds the exporter, pass `--exporter` in
+fuzz.yml and toast-reads-mongoose-checkpoint.yml, put the pinned save on the
+fuzz guest (scripts/distribute_fixture.py GUESTS), push, open the PR.

@@ -142,13 +142,14 @@ KILL_GRACE = 5
 
 def lane_scripts(db: Path, barn_bin: Path, toast: str, barn_in: Path, toast_in: Path,
                  bound: int | None = None, *, barn_flight_recorder: bool = False,
-                 barn_promote_numbers: bool = False) -> dict[str, str]:
+                 barn_promote_numbers: bool = False, keep_file: tuple[str, Path] | None = None) -> dict[str, str]:
     """The shell script that runs each engine over its input file on a private
     copy of db. With bound, coreutils timeout kills the engine after that many
     seconds; the script then exits 124 (or 137 after SIGKILL) with whatever
     the engine printed. The bound lives in the script because the engine is a
     grandchild of the Python process: killing bash would leave it holding the
-    output pipe."""
+    output pipe. keep_file is (name, directory): the file of that name the
+    inputs write with file_open() is kept as <directory>/<lane>_<name>."""
     limit = f"timeout -k {KILL_GRACE} {bound} " if bound else ""
     recorder = "--flight-recorder " if barn_flight_recorder else ""
     # Toast fixes numeric promotion when it is compiled; Barn takes it per run.
@@ -158,15 +159,20 @@ def lane_scripts(db: Path, barn_bin: Path, toast: str, barn_in: Path, toast_in: 
     # creates its listener before emergency mode (server.cc main), so -p 0
     # binds an ephemeral port instead of the default one.
     private = 'set -euo pipefail; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; '
+    keep = {"toast": "", "barn": ""}
+    if keep_file:
+        name, directory = keep_file
+        private += 'mkdir "$d/files"; '
+        keep = {lane: f' && mv "$d/files/{name}" {to_wsl(directory / f"{lane}_{name}")}' for lane in keep}
     return {
         "toast": (
             f'{private}cp {to_wsl(db)} "$d/in.db" && cd "$d" && '
-            f'{limit}{toast} -e -p 0 "$d/in.db" "$d/out.db" < {to_wsl(toast_in)}'
+            f'{limit}{toast} -e -p 0 "$d/in.db" "$d/out.db" < {to_wsl(toast_in)}{keep["toast"]}'
         ),
         "barn": (
             f'{private}cp {to_wsl(db)} "$d/in.db" && cp {to_wsl(barn_bin)} "$d/barn" && '
             f'chmod +x "$d/barn" && cd "$d" && {limit}./barn eval --db in.db {promote}--log-dir= '
-            f"{recorder}--file {to_wsl(barn_in)}"
+            f"{recorder}--file {to_wsl(barn_in)}{keep['barn']}"
         ),
     }
 

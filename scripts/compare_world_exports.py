@@ -30,10 +30,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from toast_reads_barn_db import LiteralError, parse_literal  # noqa: E402
+from moo_literal import LiteralError, parse_literal  # noqa: E402
 
 REF = re.compile(rb'(waif|anon)_ref(\\*)" -> (\d+)')
 DEFINITION = re.compile(rb'"id":\d+,')
+TASK = b'"type":"task"'
 KINDS = {b'"type":"waif_def"': b"waif", b'"type":"anon_def"': b"anon"}
 
 
@@ -112,8 +113,11 @@ class Export:
         return self.file.readline()
 
 
-def compare(first: Path, second: Path) -> dict:
-    """Counts of the two exports' records and of those that differ."""
+def compare(first: Path, second: Path, *, world_only: bool = False) -> dict:
+    """Counts of the two exports' records and of those that differ. With
+    world_only, each export ends where its waiting tasks begin: barn eval
+    loads a world without its tasks. What only a task holds is met after the
+    first task, so the records before it are the whole world."""
     a, b = Export(first), Export(second)
     result = {"records": [0, 0], "renumbered": 0, "different": collections.Counter(), "details": []}
     pairs: dict[tuple[bytes, int], tuple[bytes, int]] = {}
@@ -136,10 +140,14 @@ def compare(first: Path, second: Path) -> dict:
             work.append((x, y))
         return True
 
+    def record(file) -> bytes:
+        line = file.readline()
+        return b"" if world_only and TASK in line else line
+
     offset_a = offset_b = 0
     with first.open("rb") as file_a, second.open("rb") as file_b:
         while True:
-            line_a, line_b = file_a.readline(), file_b.readline()
+            line_a, line_b = record(file_a), record(file_b)
             if not line_a or not line_b:
                 break
             for export, line, offset in ((a, line_a, offset_a), (b, line_b, offset_b)):
@@ -152,7 +160,10 @@ def compare(first: Path, second: Path) -> dict:
             offset_a += len(line_a)
             offset_b += len(line_b)
         for index, line, rest in ((0, line_a, file_a), (1, line_b, file_b)):
-            extra = bool(line) + sum(1 for _ in rest)
+            extra = 0
+            while line:
+                extra += 1
+                line = record(rest)
             result["records"][index] += extra
             if extra:
                 result["different"]["records only in one export"] += extra
@@ -193,7 +204,7 @@ def compare(first: Path, second: Path) -> dict:
     a.file.seek(0)
     b.file.seek(0)
     reported = {(kind, x) for kind, x, _, _ in result["details"]}
-    while (line_a := a.file.readline()) and (line_b := b.file.readline()):
+    while (line_a := record(a.file)) and (line_b := record(b.file)):
         place = a.file.tell(), b.file.tell()
         value = defined(line_a)
         if value in moved:

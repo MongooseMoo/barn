@@ -43,6 +43,16 @@ without running anything. It holds real players' data, so everything printed,
 and report.md and results.json, hold only counts and fixed text; the raw
 transcripts stay under ``--out``, which the caller keeps private.
 
+With ``--exporter DB`` the game's own export is compared as well. DB is a
+Mongoose save whose $porting_utils:export() writes a whole world to a file
+(scripts/compare_world_exports.py). After the walk both engines export the
+file Barn wrote, and the exports must match up to the waiting tasks, which
+``barn eval`` does not load. ``database`` also has Toast export the input
+itself: that export and Toast's export of the file Barn wrote must match
+whole, tasks with their stacks and variables included. A generated world has
+no exporter, so it is read out of DB and installed in each engine after the
+walk; its source is never kept under ``--out``, which the fuzz job uploads.
+
 Exit status: 0 every case compared and agreed, 1 a case failed, 2 a harness
 failure or nothing compared.
 """
@@ -65,7 +75,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_differ import (REPO, TOAST, build_barn_linux, lane_scripts, run_wsl, sha256,  # noqa: E402
                           to_wsl, write_inputs)
+from compare_world_exports import compare as compare_exports  # noqa: E402
 from fuzz_differential import MAX_LINE, iter_results, preamble, render_choices  # noqa: E402
+from moo_literal import LiteralError, parse_literal  # noqa: E402
 
 # The walk reads every property and verb of every object in one input each,
 # so it gets the largest budget both engines accept. One object's property
@@ -90,6 +102,78 @@ RECORD_RE = re.compile(r'=> \{"([OPV])(\d+)", (.*)\}', re.DOTALL)
 # compares worlds: one per action of fuzzseed.ToastWorld, the text action with
 # characters of one to four UTF-8 bytes, and a mixed history.
 SEEDS = REPO / "scripts" / "testdata" / "toast-world-seeds"
+
+
+# The exporter: $porting_utils:export and what it calls. Of its properties
+# only these three, which say how to export, are read from the save.
+EXPORT_FILE = "world.jsonl"
+EXPORTER_VALUES = ("builtin_props", "schema_version", "special_match")
+EXPORT_INPUT = f'r = $porting_utils:export("{EXPORT_FILE}"); return r["objects"];'
+EXPORTER_INPUT = ('p = $porting_utils; r = {}; for v, i in (verbs(p)) r = {@r, {v, verb_args(p, i), verb_code(p, i)}}; '
+                  'endfor return generate_json({r, {'
+                  + ", ".join(f'{{"{name}", toliteral(p.{name})}}' for name in EXPORTER_VALUES) + '}});')
+# Barn reads a save within this much memory; the CI machines have 11 GB.
+BARN_MEMORY = "GOMEMLIMIT=6GiB"
+
+
+def moo_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def exporter_inputs(verbs: list, values: list) -> list[str]:
+    """The inputs that install the exporter as a new object, $porting_utils,
+    and nothing it does not reach: :export, the verbs of its own that those
+    call, and the properties they name, empty but for EXPORTER_VALUES."""
+    code = {name: (args, lines) for name, args, lines in verbs}
+    wanted, queue = [], ["export"]
+    while queue:
+        name = queue.pop()
+        if name in wanted:
+            continue
+        wanted.append(name)
+        queue += [called for called in re.findall(r"\bthis:(\w+)", "\n".join(code[name][1])) if called in code]
+    literals = dict(values)
+    names = sorted({name for verb in wanted for name in re.findall(r"\bthis\.(\w+)", "\n".join(code[verb][1]))})
+    p = "$porting_utils"
+    inputs = ['for n in ({"nothing", "porting_utils"}) if (!(n in properties(#0))) '
+              'add_property(#0, n, #-1, {#0.owner, "r"}); endif endfor '
+              "#0.porting_utils = create(#-1); return 0;",
+              f'add_property({p}, "lines", {{}}, {{{p}.owner, ""}}); return 0;']
+    present = {"lines", *re.findall(r"\w+", literals["builtin_props"])}
+    for name in names:
+        if name not in present:
+            inputs.append(f'add_property({p}, "{name}", {literals.get(name, "{}")}, {{{p}.owner, ""}}); return 0;')
+    for name in wanted:
+        args, lines = code[name]
+        inputs.append(f'add_verb({p}, {{{p}.owner, "rxd", "{name}"}}, {{{", ".join(map(moo_string, args))}}}); return 0;')
+        inputs += [f"{p}.lines = {{@{p}.lines, {moo_string(line)}}}; return 0;" for line in lines]
+        inputs.append(f'e = set_verb_code({p}, "{name}", {p}.lines); e && raise(E_INVARG, "{name}", e); '
+                      f"{p}.lines = {{}}; return 0;")
+    assert all(len(";;" + line) <= MAX_LINE for line in inputs)
+    return inputs
+
+
+def read_exporter(db: Path, barn_bin: Path) -> list[str]:
+    """The inputs that install db's exporter in another world."""
+    proc = run_wsl(f"set -euo pipefail; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; cp {to_wsl(db)} \"$d/in.db\"; "
+                   f"cat > \"$d/in.txt\" <<'EOF'\n{EXPORTER_INPUT}\nEOF\n"
+                   f"cp {to_wsl(barn_bin)} \"$d/barn\"; chmod +x \"$d/barn\"; cd \"$d\"; "
+                   f"GOMEMLIMIT=2GiB ./barn eval --db in.db --log-dir= --file in.txt 2>/dev/null", TIMEOUT)
+    results = list(iter_results(proc.stdout.splitlines(keepends=True)))
+    if proc.returncode != 0 or len(results) != 1 or not results[0].startswith('=> "'):
+        raise RuntimeError(f"no exporter was read from {db.name}: barn eval exited {proc.returncode}")
+    return exporter_inputs(*json.loads(unescape(results[0][3:])))
+
+
+def compare_export(case: dict, name: str, first: Path, second: Path, *, world_only: bool, keep_details: bool) -> None:
+    """Compare two exports; a difference is a finding of this name."""
+    result = compare_exports(first, second, world_only=world_only)
+    case.setdefault("exports", {})[name] = {"records": result["records"], "renumbered": result["renumbered"]}
+    if result["different"]:
+        finding = {"kind": f"export: {name}", "counts": dict(result["different"])}
+        if keep_details:
+            finding["records"] = [list(detail) for detail in result["details"][:50]]
+        case["findings"].append(finding)
 
 
 def walk_inputs(max_object: int) -> list[str]:
@@ -206,67 +290,6 @@ def public_reason(reason: str, formats: list[tuple[str, re.Pattern]]) -> str:
 NOT_SHOWN = "(not a fixed string in the Go source; not shown)"
 
 
-class LiteralError(ValueError):
-    pass
-
-
-_ATOM = re.compile(r'"(?:[^"\\]|\\.)*"|#-?\d+|\*anonymous\*|E_[A-Z_]+|true|false|'
-                   r'-?(?:\d+\.?\d*(?:[eE][-+]?\d+)?|inf|nan)', re.S)
-
-
-def parse_literal(text: str):
-    """A MOO value as toliteral() or eval prints it, as nested tuples:
-    ("list", items), ("map", ((key, value), ...)), ("waif", class, owner), or
-    ("atom", spelling). Raises LiteralError on anything else."""
-    pos = 0
-
-    def skip(token: str):
-        nonlocal pos
-        if not text.startswith(token, pos):
-            raise LiteralError(f"expected {token!r} at {pos}")
-        pos += len(token)
-
-    def value():
-        nonlocal pos
-        if text.startswith("[[class = ", pos):
-            skip("[[class = ")
-            cls = value()
-            skip(", owner = ")
-            owner = value()
-            skip("]]")
-            return ("waif", cls, owner)
-        if text.startswith("{", pos):
-            skip("{")
-            items = []
-            while not text.startswith("}", pos):
-                if items:
-                    skip(", ")
-                items.append(value())
-            skip("}")
-            return ("list", tuple(items))
-        if text.startswith("[", pos):
-            skip("[")
-            entries = []
-            while not text.startswith("]", pos):
-                if entries:
-                    skip(", ")
-                key = value()
-                skip(" -> ")
-                entries.append((key, value()))
-            skip("]")
-            return ("map", tuple(entries))
-        m = _ATOM.match(text, pos)
-        if not m or not m.group(0):
-            raise LiteralError(f"no value at {pos}")
-        pos = m.end()
-        return ("atom", m.group(0))
-
-    result = value()
-    if pos != len(text):
-        raise LiteralError(f"trailing text at {pos}")
-    return result
-
-
 def _unordered_key(key) -> bool:
     return key[0] == "waif" or key == ("atom", "*anonymous*")
 
@@ -368,10 +391,12 @@ def compare_walk(case: dict, work: Path, inputs: int, max_object: int, *, keep_d
 
 
 def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str, program: str | None,
-             *, toast_loadable: bool = False) -> dict:
+             *, toast_loadable: bool = False, exporter: list[str] | None = None) -> dict:
     """Compare the Barn-written file in both engines. For a Toast-loadable
     conversion, compare the input world in Barn with the converted world in
-    Toast, and compare task counts after conversion."""
+    Toast, and compare task counts after conversion. exporter is the inputs
+    that install the exporter, none when the world has its own; without it
+    (None) no export is compared."""
     work.mkdir(parents=True, exist_ok=True)
     case: dict = {"name": name, "findings": []}
     written = work / "barn.db"
@@ -433,10 +458,19 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     max_object = max(object_count(checkpoint), object_count(source_db)) if toast_loadable else object_count(checkpoint)
     lines = walk_inputs(max_object)
     case["object headers"] = max_object + 1
+    walked = len(lines)
+    lines += [] if exporter is None else [*exporter, EXPORT_INPUT]
+    keep_file = None if exporter is None else (EXPORT_FILE, work)
     write_inputs(work / "barn_in.txt", lines, "barn")
     write_inputs(work / "toast_in.txt", [";;" + line for line in lines], "toast")
     scripts = {lane: lane_scripts(work / f"{lane}-in.db", barn_bin, toast, work / "barn_in.txt",
-                                  work / "toast_in.txt")[lane] for lane in ("barn", "toast")}
+                                  work / "toast_in.txt", keep_file=keep_file)[lane] for lane in ("barn", "toast")}
+    scripts["barn"] = f"export {BARN_MEMORY}; {scripts['barn']}"
+    if exporter is not None and program is None:
+        write_inputs(work / "original_in.txt", [";;" + line for line in (lines[0], *exporter, EXPORT_INPUT)], "toast")
+        (work / "original").mkdir(exist_ok=True)
+        scripts["original"] = lane_scripts(source_db, barn_bin, toast, work / "original_in.txt",
+                                           work / "original_in.txt", keep_file=(EXPORT_FILE, work / "original"))["toast"]
     # Toast saves its copy at quit. Its task counts are what it loaded only
     # when it ran nothing: in the Mongoose world the walk's own inputs fork
     # tasks on Toast (each add_property of a new $server_options limit forks
@@ -453,7 +487,9 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             proc = run_wsl(script, TIMEOUT, stdout=stdout, stderr=stderr)
         if proc.returncode != 0:
-            if lane != "barn":
+            if lane == "original":
+                case["error"] = f"toast exited {proc.returncode} exporting the input database"
+            elif lane != "barn":
                 # Toast's errlog lines begin "*** ".
                 with stderr_path.open(encoding="utf-8", errors="replace") as stderr:
                     log = deque((line.rstrip("\n") for line in stderr if "*** " in line), maxlen=5)
@@ -490,6 +526,22 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     if len({tuple(v) for v in case["tasks"].values()}) != 1:
         case["findings"].append({"kind": "task counts", "counts": case["tasks"]})
     compare_walk(case, work, len(lines), max_object, keep_details=program is not None)
+    if exporter is None or case.get("error"):
+        return case
+    if exporter:
+        # The exporter's source comes from a private save, and --out is uploaded.
+        write_inputs(work / "barn_in.txt", lines[:walked], "barn")
+        write_inputs(work / "toast_in.txt", [";;" + line for line in lines[:walked]], "toast")
+    kept = [work / f"{lane}_{EXPORT_FILE}" for lane in ("toast", "barn")]
+    compare_export(case, "Barn and Toast on Barn's file", *kept, world_only=True, keep_details=program is not None)
+    if "original" in scripts:
+        original = work / "original" / f"toast_{EXPORT_FILE}"
+        compare_export(case, "Toast on the input and on Barn's file", original, kept[0], world_only=False,
+                       keep_details=False)
+        kept.append(original)
+    if not case["findings"]:
+        for path in kept:
+            path.unlink()
     return case
 
 
@@ -502,6 +554,8 @@ def finding_lines(case: dict) -> tuple[str, str, str]:
         toast, barn = first_difference(first["toast"], first["barn"])
         return (f"{len(finding['records'])} walk records differ; first {first['key']}",
                 json.dumps(toast, ensure_ascii=False), json.dumps(barn, ensure_ascii=False))
+    if kind.startswith("export: "):
+        return (f"{kind}: {json.dumps(finding['counts'])}", "export of the same world", json.dumps(finding["records"]))
     if kind == "barn-form task":
         return (f"{len(finding['tasks'])} task(s) kept in Barn's frame form",
                 "cannot load a task in Barn's frame form",
@@ -569,6 +623,8 @@ def preflight(args) -> list[str]:
     problems = []
     if not args.path.is_file():
         problems.append(f"input database {args.path} is not a file")
+    if args.exporter and not args.exporter.is_file():
+        problems.append(f"--exporter {args.exporter} is not a file")
     if args.barn_linux and not args.barn_linux.is_file():
         problems.append(f"--barn-linux {args.barn_linux} is not a file")
     if os.name != "nt" and not Path(args.toast).is_file():
@@ -592,6 +648,8 @@ def main() -> int:
     for cmd in (worlds_cmd, database_cmd):
         cmd.add_argument("--toast", default=TOAST, help="Toast binary (path inside WSL on Windows)")
         cmd.add_argument("--barn-linux", type=Path, help="prebuilt linux barn (default: cross-compile now)")
+        cmd.add_argument("--exporter", type=Path, metavar="DB",
+                         help="also compare the worlds' own exports, with the exporter this Mongoose save holds")
         cmd.add_argument("--out", type=Path, default=REPO / ".tmp" / "toast_reads_barn_db")
     args = ap.parse_args()
     if args.mode != "database":
@@ -642,6 +700,7 @@ def order_worlds(worlds: list[dict], seed: str) -> list[dict]:
 def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
     deadline = None if args.minutes is None else time.monotonic() + args.minutes * 60
     worlds = order_worlds(load_worlds(args.corpus), args.seed)
+    exporter = read_exporter(args.exporter, barn_bin) if args.exporter else None
     cases, failed, errors = [], [], []
     ran = 0
     for index, world in enumerate(worlds, 1):
@@ -653,7 +712,7 @@ def worlds_main(args, barn_bin: Path, header: list[str]) -> int:
             errors.append(f"{key} {world['origin']}: {world.get('error')}")
             continue
         print(f"==> {key} {world['origin']}", file=sys.stderr)
-        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"])
+        case = run_case(key, args.db, args.out / key, barn_bin, args.toast, world["source"], exporter=exporter)
         case.update(world)
         cases.append(case)
         if case.get("error"):
@@ -689,8 +748,12 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
     outside args.out's case directory."""
     formats = go_formats()  # before the long run, so a failure here costs nothing
     (args.out / DATA_READ_MARKER).touch()
+    # A save compared with its own exporter needs nothing installed.
+    exporter = None
+    if args.exporter:
+        exporter = [] if args.exporter.samefile(args.path) else read_exporter(args.exporter, barn_bin)
     case = run_case("database", args.path, args.out / "case", barn_bin, args.toast, None,
-                    toast_loadable=args.toast_loadable)
+                    toast_loadable=args.toast_loadable, exporter=exporter)
     lines = ["# Toast reads the Barn-written checkpoint of one database", "",
              f"- input: {args.path.stat().st_size} bytes, sha256 `{sha256(args.path)}`"]
     if "file" in case:
@@ -699,11 +762,15 @@ def database_main(args, barn_bin: Path, header: list[str]) -> int:
             lines.append(f"- {reader} loaded a copy: {copy['size']} bytes, sha256 `{copy['sha256']}`")
     counts: dict = {"object headers": case.get("object headers"), "objects": case.get("objects"), "records compared": case.get("records"),
                     "tasks": case.get("tasks"), "toast repairs": case.get("toast_repairs")}
+    if "exports" in case:
+        counts["exports"] = case["exports"]
     if args.toast_loadable:
         counts["tasks omitted for Toast"] = case.get("omitted")
     for finding in case["findings"]:
         if finding["kind"] == "walk":
             counts["differing records"] = finding["counts"]
+        elif finding["kind"].startswith("export: "):
+            counts["exports"][finding["kind"].removeprefix("export: ")]["different"] = finding["counts"]
         elif finding["kind"] == "barn-form task":
             reasons: dict[str, int] = {}
             for task in finding["tasks"]:
