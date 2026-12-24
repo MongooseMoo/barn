@@ -336,24 +336,41 @@ func FuzzPcreRE2MatchesRegexp2(f *testing.F) {
 		if pattern == "" || subject == "" || len(pattern) > 64 || len(subject) > 64 {
 			return
 		}
-		re, ref, err := pcreBothForms(pattern, caseMatters)
-		if err != nil {
-			return
-		}
-		// A pattern that backtracks to PCRE2's limit at every start can need a
-		// minute here, and Go's fuzzer kills an input after ten seconds. Both
-		// searches share one real deadline, and an input that outlives it is
-		// not compared: the two would differ only in when they were stopped.
-		ctx, sub := newPcreIterationLimitExecution(t, types.NewInt(100)), types.NewStr(subject)
-		deadline := time.Now().Add(time.Second)
-		got := pcreMatch(ctx, re, sub, findAll, deadline)
-		if time.Until(deadline) <= 0 {
-			return
-		}
-		want := pcreMatch(ctx, ref, sub, findAll, deadline)
-		if time.Until(deadline) <= 0 {
-			return
-		}
-		pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+		pcreFuzzBothForms(t, pattern, subject, caseMatters, findAll)
 	})
+}
+
+// pcreFuzzBothForms compares the two forms on a fuzzed input. A pattern that
+// backtracks to PCRE2's limit at every start can need a minute, and Go's fuzzer
+// kills an input after ten seconds. Both searches share one real deadline, and
+// an input that outlives it is not compared: the two results would differ only
+// in when each search was stopped.
+func pcreFuzzBothForms(t *testing.T, pattern, subject string, caseMatters, findAll bool) {
+	t.Helper()
+	re, ref, err := pcreBothForms(pattern, caseMatters)
+	if err != nil {
+		return
+	}
+	ctx, sub := newPcreIterationLimitExecution(t, types.NewInt(100)), types.NewStr(subject)
+	deadline := time.Now().Add(time.Second)
+	got := pcreMatch(ctx, re, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	want := pcreMatch(ctx, ref, sub, findAll, deadline)
+	if time.Until(deadline) <= 0 {
+		return
+	}
+	pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
+}
+
+func TestPcreFuzzStopsASlowPattern(t *testing.T) {
+	// Issue #2578: the fuzzer killed this input after ten seconds.
+	const pattern = "(s|(|)(|)+\\D+\\D\\b)+\xffB"
+	subject := "\xed++++++\xff\xff\xff\x80\xbc" + strings.Repeat("\x8e", 32) + "\xf3U\x8fy\x8e\xe8\xce\x1a\xdcB\x84r\t\xed]ba \\b"
+	begun := time.Now()
+	pcreFuzzBothForms(t, pattern, subject, false, false)
+	if took := time.Since(begun); took >= 10*time.Second {
+		t.Fatalf("the input ran for %v; the fuzzer kills it after 10s", took)
+	}
 }
