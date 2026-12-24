@@ -16,7 +16,7 @@ env:
 
 jobs:
   package:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && vars.PR_RUNNER_LABELS) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && ((github.event.pull_request.head.repo.full_name == github.repository && vars.PR_RUNNER_LABELS) || '["ubuntu-latest"]')) || vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
