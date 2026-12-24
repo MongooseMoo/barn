@@ -55,7 +55,7 @@ func main() {
 
 func newRootCommand() *cobra.Command {
 	var corpus, builtins, attribute bool
-	var generator string
+	var generator, checkpoint string
 	root := cli.NewRoot("moo-fuzz-source", "Print the MOO program a structured fuzz target generates")
 	root.Long = `Print the MOO program that the structured fuzz targets generate from the choice
 bytes read on stdin. It prints one example program; it is not a grammar of the
@@ -89,11 +89,15 @@ builtin or operator that produced the part where the two values differ, or
   echo '"return length(\"ab\");"' | moo-fuzz-source --builtins
   echo '{"source": "return abs(n);", "toast": "1", "barn": "2"}' | moo-fuzz-source --attribute`
 	root.Args = cobra.NoArgs
+	root.Flags().StringVar(&checkpoint, "check-world", "", "Verify the final marker and waiting tasks in a generated checkpoint")
 	root.Flags().BoolVar(&corpus, "corpus", false, "Read corpus file paths on stdin and print one JSON line per file")
 	root.Flags().BoolVar(&builtins, "builtins", false, "Read JSON-quoted MOO programs on stdin and print the builtins each calls")
 	root.Flags().BoolVar(&attribute, "attribute", false, "Read JSON {source, toast, barn} lines on stdin and print what produced each differing value")
 	root.Flags().StringVar(&generator, "generator", "structured", "Generator the choices belong to: structured, structured-ascii, suspended-stack or toast-world")
 	root.RunE = cli.RunE(func(cmd *cobra.Command, _ []string) error {
+		if checkpoint != "" {
+			return checkWorld(checkpoint)
+		}
 		render, ok := generators[generator]
 		if !ok {
 			return cli.UsageErrorf("unknown generator %q: want structured, structured-ascii, suspended-stack or toast-world", generator)
