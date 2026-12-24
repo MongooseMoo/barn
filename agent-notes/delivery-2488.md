@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a2a5c7-b9d4-71d0-802b-d3f2a5738aff -->
-- [ ] Resolve #2488 with focused coverage
+- [x] Resolve #2488 with focused coverage | Evidence: SHA256SUMS verified all five archives. Linux amd64 and Windows amd64 smoke runs passed.
 - [ ] Publish the issue fix to a separate PR against master
 - [ ] Verify green checks, merge through the queue and verify closure
 
@@ -7,8 +7,7 @@
 Build and smoke-test release archives on each target platform before tagging.
 
 ## State
-Manual workflow and native smoke driver implemented. The Windows loopback check observed look with CRLF and exit 0, then no bytes and exit 1 using the #2497 client. Eval, verb-code and obj-info exited 0 on a disposable sample with the #2501 archive.
-The native smoke tests depend on the fixes for #2475, #2477, #2482 and #2483.
+The release driver passed on Linux and Windows amd64 after #2475, #2477, #2482 and #2483 landed. Both saw the same system object before and after the dump, nine empty operand errors and the correct loopback bytes and exit statuses.
 
 ## Decisions and why
 Exercise the release packaging script through a manual pre-tag workflow.
@@ -19,4 +18,4 @@ regression fails before listener reservation. Never create a draft or tag.
 The organization runner list has no online macOS or Windows runners.
 
 ## Next step
-Check the complete Linux and Windows archives together after the prerequisite changes land.
+Verify the five native jobs, required checks, merge parents and issue closure.
