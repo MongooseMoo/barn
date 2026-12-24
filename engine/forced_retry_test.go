@@ -324,7 +324,7 @@ func init() {
 		{"kill", fixed("fork victim (@K)\n  notify(player, \"victim @N ran\");\nendfork\nrival();\nkill_task(victim);\nrival();\nx = x + 1;")},
 		{"resume", fixed("fork waiter (0)\n  got = suspend();\n  rival();\n  notify(player, tostr(\"woken \", toliteral(got)));\nendfork\nsuspend(1);\nrival();\nresume(waiter, {@N, x});\nrival();\nx = x + 1;")},
 		{"queue", fixed("rival();\nnotify(player, tostr(\"queued \", length(queued_tasks()), toliteral(callers())));")},
-		{"sort", fixed("loc = {@sort({3, @K, 1}), loc[$]};\nrival();\nx = x + loc[1];")},
+		{"sort", fixed("set_thread_mode(1);\nloc = {@sort({3, @K, 1}), loc[$]};\nrival();\nx = x + loc[1];")},
 	}
 }
 
@@ -381,5 +381,11 @@ func retryProgram(choices []byte) string {
 		"rival();",
 		"notify(player, tostr(\"end \", toliteral({x, loc, table, length(tasks), #0.v, #0.l, #0.m})));",
 		"return x;")
-	return strings.Join(lines, "\n")
+	source := strings.Join(lines, "\n")
+	if strings.Contains(source, "fork ") {
+		// A sort on a background thread, as in Toast, lets another ready task
+		// go first or not, depending on when the thread finishes.
+		source = strings.ReplaceAll(source, "set_thread_mode(1)", "set_thread_mode(0)")
+	}
+	return source
 }
