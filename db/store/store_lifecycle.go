@@ -286,15 +286,14 @@ func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
 
 // parentsAfterRecycle substitutes the retired parent's parents in place and
 // keeps the first occurrence of each surviving parent.
-// RecycleConflictsFor reports whether child cannot take the parents it gets when
-// its parent id is recycled, because two of their ancestors define one name.
-func (tx *StoreTxn) RecycleConflictsFor(child, id types.ObjID) bool {
-	// child has two slots of such a name now.
-	if obj := tx.object(child); !validLiveObject(obj) || !obj.properties.shadows() {
-		return false
-	}
-	conflict, _ := tx.HasDuplicatePropertyInAncestry(tx.ParentsAfterRecycle(child, id))
-	return conflict
+// RecycleMayConflict reports whether one of children, whose parent is about to
+// be recycled, has two ancestors that define one name. No object may move to
+// parents that give it two (HasDuplicatePropertyInAncestry).
+func (tx *StoreTxn) RecycleMayConflict(children []types.ObjID) bool {
+	return slices.ContainsFunc(children, func(id types.ObjID) bool {
+		obj := tx.object(id)
+		return validLiveObject(obj) && len(obj.properties.shadowedNames()) > 0
+	})
 }
 
 // ParentsAfterRecycle returns the parents child gets when its parent id is

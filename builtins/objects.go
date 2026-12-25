@@ -544,18 +544,24 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			return types.Err(types.E_INVARG)
 		}
 		children = append(children, anonymousChildren...)
-		// Toast gives the children their new parents one at a time and stops at
-		// the first it cannot, leaving the object valid (bf_recycle, objects.cc).
-		for i, child := range children {
-			if !tx.RecycleConflictsFor(child, objID) {
-				continue
-			}
-			for _, earlier := range children[:i] {
-				if errCode := changeParentsLive(ctx, earlier, tx.ParentsAfterRecycle(earlier, objID)); errCode != types.E_NONE {
+		if tx.RecycleMayConflict(children) {
+			// Toast gives the children their new parents one at a time and stops
+			// at the first it cannot, leaving the object valid (bf_recycle,
+			// objects.cc).
+			for _, child := range children {
+				parents := tx.ParentsAfterRecycle(child, objID)
+				conflict, errCode := tx.HasDuplicatePropertyInAncestry(parents)
+				if errCode == types.E_NONE && conflict {
+					errCode = types.E_INVARG
+				}
+				if errCode == types.E_NONE {
+					errCode = changeParentsLive(ctx, child, parents)
+				}
+				if errCode != types.E_NONE {
 					return types.Err(errCode)
 				}
 			}
-			return types.Err(types.E_INVARG)
+			children, anonymousChildren = nil, nil
 		}
 		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
