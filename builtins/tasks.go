@@ -2,8 +2,10 @@ package builtins
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -43,6 +45,20 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	if !countMode && ctx.IsWizard() {
 		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
 	}
+	// Toast's resume() moves the task to the ready queue before it returns
+	// (tasks.cc do_resume), so a task this task has resumed is listed as ready
+	// even though the resume commits later.
+	var resumes map[int64]int64 // the place of each among them
+	var readyAt time.Time
+	if !countMode && ctx.Task != nil {
+		ctx.StoreTxn.VisitStagedResumes(func(id int64) {
+			if resumes == nil {
+				resumes = make(map[int64]int64)
+				_, readyAt = ctx.Task.ReadiesAt()
+			}
+			resumes[id] = int64(len(resumes))
+		})
+	}
 	var count int64
 	for _, queuedTask := range tasks {
 		// Toast's caller is the current task, in no queue (tasks.cc bf_queued_tasks).
@@ -70,6 +86,10 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if countMode {
 			count++
 		} else {
+			if place, resumed := resumes[queuedTask.ID]; resumed {
+				// Behind every task already ready at that time.
+				snapshot = snapshot.Resumed(readyAt, math.MaxInt64-int64(len(resumes))+place)
+			}
 			snapshots = append(snapshots, snapshot)
 		}
 	}

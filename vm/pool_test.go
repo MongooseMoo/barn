@@ -53,6 +53,7 @@ func dirtyVM(machine *VM) {
 	machine.retryCheckpoint = &RetryCheckpoint{}
 	machine.prof = profileState{parent: NewVM(nil, nil), ticks: 7, entry: "#1:x"}
 	machine.handlerTick = ticksExhausted
+	machine.uncaughtError = &types.Result{Flow: types.FlowException}
 	machine.wideLocals = true
 	list := types.NewList(make([]types.Value, 32))
 	list.SliceWithMemo(1, 32, &machine.listSliceMemo)
@@ -143,6 +144,9 @@ func TestResetClearsUnexportedFields(t *testing.T) {
 	}
 	if machine.handlerTick != ticksOK {
 		t.Errorf("handlerTick not cleared: %v", machine.handlerTick)
+	}
+	if machine.uncaughtError != nil {
+		t.Error("uncaughtError not cleared")
 	}
 	if len(machine.localStack) != 0 {
 		t.Errorf("localStack not released: len %d", len(machine.localStack))
