@@ -1033,12 +1033,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	if scan := re.anchored; scan != nil {
 		// Try cheap anchored starts before the greedy-prefix search. Only
 		// patterns independent of the preceding character have this scan.
-		singleByte := view.Len() == len(subject)
-		budget := -1
-		if singleByte {
-			budget = 4 + len(subject)/64
-		}
-		loc, finished := rmatchScan(subject, view, scan, singleByte, budget)
+		loc, finished := rmatchBudgetedScan(subject, view, scan)
 		if finished {
 			if loc == nil {
 				return types.Ok(types.NewEmptyList())
@@ -1066,18 +1061,27 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(buildMatchResult(args[0], view, loc))
 }
 
+// rmatchBudgetedScan runs rmatchScan with the budget for subject. Every
+// subject is budgeted: an unbounded anchored attempt walks its whole suffix,
+// so an unbudgeted backward scan is quadratic, multi-byte subjects included
+// (#2590).
+func rmatchBudgetedScan(subject string, view types.CharView, re *mooRegexp) (loc []int, finished bool) {
+	return rmatchScan(subject, view, re, 4+len(subject)/64)
+}
+
 // rmatchScan tries the anchored pattern re at each start in subject from the
-// end toward the beginning, stepping by byte when singleByte and by character
-// otherwise, and returns the first match with offsets into subject. Starts
-// whose first byte cannot begin a match are skipped. A non-negative budget
-// (single-byte subjects only) is spent by rmatchAttemptCost before each attempt.
-// When it would go negative and the attempts left, priced by rmatchScanCost,
-// cost more than len(subject) units, the scan stops and reports finished
-// false; otherwise it finishes unbudgeted.
+// end toward the beginning, stepping by character, and returns the first
+// match with offsets into subject. Starts whose first byte cannot begin a
+// match are skipped. A non-negative budget is spent by rmatchAttemptCost
+// before each attempt. When it would go negative and the attempts left,
+// priced by rmatchScanCost, cost more than len(subject) units, the scan stops
+// and reports finished false; otherwise it finishes unbudgeted. Multi-byte
+// subjects are priced as if every byte started a character, so a pattern
+// without a window is overpriced there and falls back sooner (#2590).
 //
-// On a single-byte subject a pattern whose matches span at most maxLen bytes is
-// tried on the next maxLen+1 bytes only: the match cannot reach further, and
-// the one byte past its longest reach is all an end-of-line or word-boundary
+// A pattern whose matches span at most maxLen characters is tried on the next
+// maxLen+1 characters only: the match cannot reach further, and the one
+// character past its longest reach is all an end-of-line or word-boundary
 // assertion there looks at, so the result is the same as on the whole suffix.
 //
 // The budget and costs are in units of about 34 ns, what an anchored attempt
@@ -1085,7 +1089,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 // subject byte plus a fixed cost. A budget of 4 + len(subject)/64 therefore
 // and the one pricing pass (about 1 ns per byte) bound the work a fallback
 // throws away at about 136 ns plus 4% of that search.
-func rmatchScan(subject string, view types.CharView, re *mooRegexp, singleByte bool, budget int) (loc []int, finished bool) {
+func rmatchScan(subject string, view types.CharView, re *mooRegexp, budget int) (loc []int, finished bool) {
 	for k := view.Len(); k >= 0; k-- {
 		i := view.ByteOffset(k)
 		if re.firstBytes != nil && (i == len(subject) || !re.firstBytes[subject[i]]) {
@@ -1100,8 +1104,8 @@ func rmatchScan(subject string, view types.CharView, re *mooRegexp, singleByte b
 			}
 		}
 		end := len(subject)
-		if singleByte && re.maxLen >= 0 {
-			end = min(end, i+re.maxLen+1)
+		if re.maxLen >= 0 && re.maxLen < view.Len()-k {
+			end = view.ByteOffset(k + re.maxLen + 1)
 		}
 		if loc := re.findFrom(subject[:end], i); loc != nil {
 			return loc, true
