@@ -132,7 +132,7 @@ func TestWaifClassMemoSurvivesValueWriteAndRefreshesAfterAncestorEdit(t *testing
 	other := types.NewWaif(f.sub, 0)
 	tx := f.s.BeginSnapshot(0)
 	defer tx.Release()
-	check := func(w types.Value) *waifClassDefinitions {
+	check := func(w types.Value) *types.WaifLayout {
 		t.Helper()
 		if got, ec := tx.SyncWaifProperties(w); got != f.sub || ec != types.E_NONE {
 			t.Fatalf("class synchronization = %v, %v", got, ec)

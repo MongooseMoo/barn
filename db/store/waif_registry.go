@@ -16,7 +16,10 @@ type waifRegistryShard struct {
 	classes map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
 	// A negative answer avoids walking every weak pointer for each free
 	// number. Positive answers are checked against live values.
-	owners  map[types.ObjID]bool
+	owners map[types.ObjID]bool
+	// layouts holds each class's last resolved layout, so that its WAIFs
+	// share one.
+	layouts map[types.ObjID]*types.WaifLayout
 	entries int
 	sweepAt int
 }
@@ -103,6 +106,23 @@ func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
 	shard.entries++
 }
 
+// sharedWaifLayout returns the layout listing names for class, the same one as
+// last time while the list is unchanged. It does not keep names.
+func (s *Store) sharedWaifLayout(class types.ObjID, names []string) *types.WaifLayout {
+	shard := s.waifRegistryFor(class)
+	shard.mu.RLock()
+	layout := shard.layouts[class]
+	shard.mu.RUnlock()
+	if layout != nil && layout.Matches(names) {
+		return layout
+	}
+	layout = types.NewWaifLayout(append([]string(nil), names...))
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	lazySet(&shard.layouts, class, layout)
+	return layout
+}
+
 // sweepLocked removes dead weak pointers and optionally visits the live
 // values. The next insertion-driven pass takes at least one full batch or
 // the current live count of new entries, amortizing scans of retained WAIFs.
@@ -133,6 +153,11 @@ func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)
 				compact[id] = weak
 			}
 			shard.classes[class] = compact
+		}
+	}
+	for class := range shard.layouts {
+		if shard.classes[class] == nil {
+			delete(shard.layouts, class)
 		}
 	}
 	if live == 0 {
