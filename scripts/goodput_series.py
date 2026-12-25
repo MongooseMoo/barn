@@ -185,6 +185,15 @@ def repin(base_outputs, head_outputs, levels):
     return rows
 
 
+def same_series(points):
+    """Points measured like the newest one: on its database and on its runner.
+
+    A different database or machine gives different numbers. Points from before the
+    series moved to the cluster name no runner, so they are never compared with it.
+    """
+    return [p for p in points if all(p.get(key) == points[-1].get(key) for key in ("fixture", "runner"))]
+
+
 def after_close(points, closed):
     """Points measured after the newest alarm issue was closed (all of them when none was).
 
@@ -201,6 +210,7 @@ def main():
     make.add_argument("--commit", required=True)
     make.add_argument("--measured-at", required=True, help="UTC time, ISO 8601")
     make.add_argument("--fixture", required=True, help="sha256 of the database the runs loaded")
+    make.add_argument("--runner", required=True, help="name of the runner that measured them")
     make.add_argument("--load", required=True, help="1-minute load average before the runs")
     make.add_argument("--levels", default="1,16")
     make.add_argument("outputs", nargs="+", type=Path)
@@ -235,6 +245,7 @@ def main():
         # Other jobs share the CPUs; the load after each run is kept to judge the spread later.
         loads = [float(load) for output in outputs for load in LOAD_AFTER.findall(output)]
         print(json.dumps({"commit": args.commit, "measured_at": args.measured_at, "fixture": args.fixture,
+                          "runner": args.runner,
                           "load": float(args.load), "load_after_runs": loads, "runs": len(outputs),
                           "levels": levels}, indent=1))
         return 0
@@ -242,13 +253,12 @@ def main():
     points = past_points(args.repo)
     if args.newest and args.newest.exists():  # absent when the machine was too busy to measure
         points.append(json.loads(args.newest.read_text(encoding="utf-8")))
-    # A different database gives different numbers; compare only points on the newest one.
-    points = [p for p in points if points and p["fixture"] == points[-1]["fixture"]]
+    points = same_series(points)
     closed = last_closed(args.repo, LABEL)
     points = after_close(points, closed)
     if closed:
         print(f"comparing only points after the last alarm issue was closed at {closed:%Y-%m-%dT%H:%M:%SZ}")
-    print(f"{len(points)} points on the newest fixture")
+    print(f"{len(points)} points on the newest fixture and runner")
     for title, level, field, _, unit in WATCHED:
         print(f"{title} ({unit.strip()}): {[round(p['levels'][level][field], 2) for p in points if level in p['levels']]}")
     reasons = findings(points)

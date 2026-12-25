@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import datetime  # noqa: E402
 
 from goodput_series import (LOAD_AFTER, after_close, change, findings, issue, milliseconds, point,  # noqa: E402
-                            repin, run_results)
+                            repin, run_results, same_series)
 
 # The line engine/mongoose_real_bench_test.go logs per player level, inside go test -v output.
 OUTPUT = """=== RUN   TestMongooseRealWorkload
@@ -121,6 +121,14 @@ class FindingsTests(unittest.TestCase):
         self.assertEqual([p["measured_at"] for p in after_close(series, closed)][0], "2026-11-12T06:00:00Z")
         self.assertEqual(len(after_close(series, closed)), len(NOISY) - 6)
         self.assertEqual(after_close(series, None), series)
+
+    def test_points_from_another_machine_or_fixture_are_not_compared(self):
+        workstation = points([800] * 10)  # these name no runner
+        cluster = [dict(p, runner="cluster-goodput-1") for p in points([300, 310, 290])]
+        self.assertTrue(findings(workstation + cluster))
+        self.assertEqual(same_series(workstation + cluster), cluster)
+        self.assertEqual(same_series([dict(p, fixture="old") for p in cluster] + cluster), cluster)
+        self.assertEqual(same_series([]), [])
 
     def test_steady_series_finds_nothing(self):
         self.assertEqual(findings(points(NOISY)), [])

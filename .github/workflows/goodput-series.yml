@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           python3 scripts/goodput_series.py point --commit "$(git rev-parse HEAD)" \
             --measured-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --fixture "$FIXTURE_SHA256" \
-            --load "${{ steps.harness.outputs.load }}" --levels "$LEVELS" \
+            --runner "$RUNNER_NAME" --load "${{ steps.harness.outputs.load }}" --levels "$LEVELS" \
             "$RUNNER_TEMP"/goodput/run-*.txt > "$RUNNER_TEMP/goodput/point.json"
           cat "$RUNNER_TEMP/goodput/point.json"
 
