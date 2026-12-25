@@ -279,3 +279,40 @@ func TestLateChildGetsBothSlotsInOrder(t *testing.T) {
 		}
 	}
 }
+
+// A task that writes a slot, changes the object's parents and then clears the
+// slot again can still commit what it read.
+func TestClearAfterParentChangeCommits(t *testing.T) {
+	s := NewStore()
+	addChild(t, s, 1, nil)
+	addChild(t, s, 2, nil)
+	addChild(t, s, 3, []types.ObjID{1})
+	if ec := s.DirectTxn().DefineProperty(1, "q", Property{value: types.NewInt(1)}); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx := s.BeginSnapshot(0)
+	if ec := tx.SetPropertyValue(3, "q", types.NewInt(5)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := s.ChangeParents(3, []types.ObjID{2, 1}); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for _, step := range []func() types.ErrorCode{
+		func() types.ErrorCode { return tx.AdoptLiveRelationships(1, 2, 3) },
+		func() types.ErrorCode { return tx.AdoptLiveVerbs(3) },
+		func() types.ErrorCode { return tx.ReseedInheritedProperties(3, []types.ObjID{1}) },
+		func() types.ErrorCode { return tx.ClearPropertyOverride(3, "q") },
+	} {
+		if ec := step(); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	wantValue(t, tx, 3, "q", 1)
+	// Only a task that writes something validates its reads.
+	if ec := tx.SetPropertyValue(1, "q", types.NewInt(2)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatalf("commit = %s", ec)
+	}
+}

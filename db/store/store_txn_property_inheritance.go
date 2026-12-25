@@ -314,6 +314,9 @@ func (tx *StoreTxn) rekeyStagedSlots(obj *Object, w *objectWrites, ancestry move
 			if name != key.name {
 				write.name = name
 			}
+			// The slot has a new version now, so putting its old value back is
+			// still a write.
+			write.hasOrig = false
 			writes[propertyWriteKey{objID: obj.id, name: name}] = write
 		}
 		delete(tx.propertyWrites, key)
