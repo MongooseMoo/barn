@@ -5,18 +5,21 @@ import (
 	"net"
 	"slices"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/types"
 )
 
 // offlineQueue is the input queue of a player object without a connection.
 // force_input() creates it, as in Toast (tasks.cc bf_force_input,
-// find_tqueue), and it lasts while it holds a line or its player owns queued
-// tasks (the end of run_ready_tasks). conn holds the queue's command state;
-// its ID is 0 and what it is sent goes nowhere.
+// find_tqueue), and a player's queue stays when the connection is lost
+// (free_task_queue). It lasts while it holds a line, its player owns queued
+// tasks (the end of run_ready_tasks) or a task reads from it. conn holds the
+// queue's command state; its ID is 0 and what it is sent goes nowhere.
 type offlineQueue struct {
-	conn  *Connection
-	lines int // forced, not yet completed
+	conn             *Connection
+	lines            int  // in lane 0 or running
+	hold, disableOOB bool // the options that the lost connection had
 }
 
 type discardTransport struct{}
@@ -29,25 +32,33 @@ func (discardTransport) RemoteAddr() string             { return "" }
 // offlineQueueLocked requires offlineMu. It drops a queue whose lifetime is over.
 func (p *InputProcessor) offlineQueueLocked(player types.ObjID) *offlineQueue {
 	queue := p.offline[player]
-	if queue != nil && queue.lines == 0 && !p.runtime.OwnsQueuedTasks(player) {
+	if queue != nil && queue.lines == 0 && !p.runtime.OwnsQueuedTasks(player) && !p.runtime.Session().IsReading(player) {
 		delete(p.offline, player)
 		return nil
 	}
 	return queue
 }
 
-// addOfflineLine counts a line forced on a player without a connection. The
-// returned function is called when the line has run or was discarded.
+// addOfflineLine counts a line queued for a player without a connection. The
+// returned function is called when the line has left the queue.
 func (p *InputProcessor) addOfflineLine(player types.ObjID) func() {
 	p.offlineMu.Lock()
 	defer p.offlineMu.Unlock()
 	queue := p.offlineQueueLocked(player)
 	if queue == nil {
-		conn := NewConnection(0, discardTransport{})
-		conn.SetPlayer(player)
-		queue = &offlineQueue{conn: conn}
+		queue = newOfflineQueue(player)
 		p.offline[player] = queue
 	}
+	return p.countOfflineLineLocked(player, queue)
+}
+
+func newOfflineQueue(player types.ObjID) *offlineQueue {
+	conn := NewConnection(0, discardTransport{})
+	conn.SetPlayer(player)
+	return &offlineQueue{conn: conn}
+}
+
+func (p *InputProcessor) countOfflineLineLocked(player types.ObjID, queue *offlineQueue) func() {
 	queue.lines++
 	return func() {
 		p.offlineMu.Lock()
@@ -57,9 +68,94 @@ func (p *InputProcessor) addOfflineLine(player types.ObjID) func() {
 	}
 }
 
+// keepLinesOffline moves the lines left on a logged-in player's lost connection
+// to the player's offline queue, with the options that decide about them. They
+// can be read at once, and run once the returned function is called: Toast
+// calls user_disconnected first (server.cc main_loop).
+func (p *InputProcessor) keepLinesOffline(conn *Connection, player types.ObjID) (run func()) {
+	ownsTasks := p.runtime.OwnsQueuedTasks(player)
+	hold, disableOOB := p.inputOptions(player, conn.ID)
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane := p.workers[conn.ID]
+	if lane == nil || p.ctx.Err() != nil {
+		return func() {}
+	}
+	lane.mu.Lock()
+	pending := lane.pending()
+	var lines []command.InputEvent
+	kept := pending[:0]
+	for _, input := range pending {
+		if isLine(input) {
+			lines = append(lines, input)
+		} else {
+			kept = append(kept, input)
+		}
+	}
+	lane.keepPending(len(kept))
+	lane.offline = true
+	lane.mu.Unlock()
+	if len(lines) == 0 && !ownsTasks {
+		return func() {}
+	}
+
+	offline := p.workers[0]
+	if offline == nil {
+		offline = p.startLaneLocked(0)
+	}
+	offline.mu.Lock()
+	offline.freeze(conn)
+	offline.mu.Unlock()
+	queue := newOfflineQueue(player)
+	queue.hold, queue.disableOOB = hold, disableOOB
+	conn.mu.Lock()
+	queue.conn.listenerObject, queue.conn.lastInputTaskID = conn.listenerObject, conn.lastInputTaskID
+	queue.conn.outputPrefix, queue.conn.outputSuffix = conn.outputPrefix, conn.outputSuffix
+	queue.conn.programming = conn.programming
+	conn.mu.Unlock()
+	p.offlineMu.Lock()
+	p.offline[player] = queue
+	for i := range lines {
+		lines[i].ConnID, lines[i].Player = 0, player
+		lines[i].OnRemoved = p.countOfflineLineLocked(player, queue)
+	}
+	p.offlineMu.Unlock()
+	for _, line := range lines {
+		line.AtFront = false
+		p.dispatchLocked(line)
+	}
+	return func() { offline.unfreeze(conn) }
+}
+
+// discardOfflineInput drops the queue that a player had without a connection,
+// as a login does (tasks.cc do_login_task, bf_switch_player).
+func (p *InputProcessor) discardOfflineInput(player types.ObjID) {
+	for _, input := range p.drainPendingInputs(player, 0) {
+		input.Complete()
+	}
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	delete(p.offline, player)
+}
+
+// wakeDrainedReaders ends read() on every queue without a connection that has
+// no line left (tasks.cc is_out_of_input, run_ready_tasks). Only lane 0's
+// worker calls it, when it has nothing to run.
+func (p *InputProcessor) wakeDrainedReaders() {
+	p.offlineMu.Lock()
+	players := slices.Collect(maps.Keys(p.offline))
+	p.offlineMu.Unlock()
+	for _, player := range players {
+		if p.runtime.Session().IsReading(player) && !p.HasPendingInput(player, 0) &&
+			(p.connManager == nil || p.connManager.GetConnection(player) == nil) {
+			p.runtime.WakeReadersFor(player)
+		}
+	}
+}
+
 // inputConnection is the connection a line runs on: the one it arrived on, or
-// the queue of a player without one. A login discards the lines still queued
-// for its player (tasks.cc do_login_task), so those have none.
+// the queue of a player without one.
 func (p *InputProcessor) inputConnection(input command.InputEvent) *Connection {
 	cm := p.connManager
 	if cm == nil {
@@ -67,9 +163,6 @@ func (p *InputProcessor) inputConnection(input command.InputEvent) *Connection {
 	}
 	if input.ConnID != 0 {
 		return cm.getConnectionByConnID(input.ConnID)
-	}
-	if cm.GetConnection(input.Player) != nil {
-		return nil
 	}
 	p.offlineMu.Lock()
 	defer p.offlineMu.Unlock()
@@ -79,17 +172,19 @@ func (p *InputProcessor) inputConnection(input command.InputEvent) *Connection {
 	return nil
 }
 
-// OfflineInputInfo is QueueInputInfo and the last input task for a player
-// without a connection. ok is false when the player has no input queue.
-func (p *InputProcessor) OfflineInputInfo(player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool) {
+// OfflineInputInfo describes the queue of a player without a connection. ok is
+// false when the player has no input queue.
+func (p *InputProcessor) OfflineInputInfo(player types.ObjID) (info builtins.OfflineInput, ok bool) {
 	p.offlineMu.Lock()
 	queue := p.offlineQueueLocked(player)
 	p.offlineMu.Unlock()
 	if queue == nil {
-		return 0, -1, 0, false
+		return info, false
 	}
-	bytes, usage = p.QueueInputInfo(player, 0)
-	return bytes, usage, queue.conn.LastInputTaskID(), true
+	info.Bytes, info.Usage = p.QueueInputInfo(player, 0)
+	info.Handler, info.LastInputTaskID = queue.conn.ListenerObject(), queue.conn.LastInputTaskID()
+	info.HoldInput, info.DisableOOB = queue.hold, queue.disableOOB
+	return info, true
 }
 
 // OfflineInputPlayers lists the players without a connection that have an

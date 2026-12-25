@@ -34,10 +34,6 @@ type sessionRuntime struct {
 		flushDefaults map[int64]types.Value
 		binary        sync.Map // set of physical connection IDs in binary mode
 	}
-	heldCommands struct {
-		mu       sync.Mutex
-		byPlayer map[types.ObjID][]string
-	}
 	// Blocking read and read_http compete for the same connection. Keep
 	// their check and registration atomic without holding the store gate.
 	readerRegistration sync.Mutex
@@ -68,7 +64,6 @@ func newSessionRuntime() *sessionRuntime {
 	s.sqlite.init()
 	s.recycle.ids = make(map[types.ObjID]int)
 	s.connectionOptions.byConnection = make(map[int64]map[string]types.Value)
-	s.heldCommands.byPlayer = make(map[types.ObjID][]string)
 	s.heldHTTPInput.byPlayer = make(map[types.ObjID]*httpHeldInput)
 	s.background.next, s.background.active = 1, make(map[int64]struct{})
 	s.protected.Store(&protectedSet{byName: map[string]bool{}})
@@ -119,10 +114,6 @@ func (s *Session) Close() error {
 	r.runtime.connectionOptions.flushDefaults = nil
 	r.runtime.connectionOptions.binary.Clear()
 	r.runtime.connectionOptions.mu.Unlock()
-
-	r.runtime.heldCommands.mu.Lock()
-	r.runtime.heldCommands.byPlayer = make(map[types.ObjID][]string)
-	r.runtime.heldCommands.mu.Unlock()
 
 	r.runtime.heldHTTPInput.mu.Lock()
 	var waiters []httpReadWaiter

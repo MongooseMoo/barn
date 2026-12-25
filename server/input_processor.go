@@ -16,6 +16,7 @@ import (
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
 	"github.com/MongooseMoo/barn/metrics"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/trace"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -45,16 +46,45 @@ type InputProcessor struct {
 	offline   map[types.ObjID]*offlineQueue
 }
 
+// inputLane is the input queue of one connection, as Toast's tqueue is. A line
+// stays in it until it runs, a task reads it or it is flushed, so hold-input,
+// disable-oob and a waiting reader decide about a line when it is its turn, not
+// when it arrives (tasks.cc dequeue_input_task, run_ready_tasks). Lane 0 has
+// the lines of every player without a connection.
+//
 // Transport readers bound outstanding events independently of execution.
 // Forced input must never block the dispatcher behind a VM awaiting admission.
 type inputLane struct {
-	// Acquire after workersMu when both locks are needed.
+	// Acquire after workersMu when both locks are needed. The connection
+	// manager's lock and task locks come after it.
 	mu         sync.Mutex
 	events     []command.InputEvent
 	head       int
 	ready      chan struct{}
 	processing bool
 	usage      time.Duration
+	closing    bool // the connection is closed: its lines wait for the disconnect
+	offline    bool // set under workersMu too: its lines are in lane 0 now
+
+	// frozen has the tasks whose current slice has touched this queue. Nothing
+	// leaves the lane by itself until they end: Toast runs no line while a task
+	// runs. The scheduler ends a slice under its own lock, so frozenMu guards
+	// nothing else and no lock is taken under it.
+	frozenMu sync.Mutex
+	frozen   map[any]struct{}
+}
+
+// takenInput is an event taken from its lane by the lane's worker.
+type takenInput struct {
+	command.InputEvent
+	rules inputRules
+}
+
+// inputRules is what decides which line of a queue is next and how it is seen.
+type inputRules struct {
+	hold       bool // hold-input
+	disableOOB bool // disable-oob
+	reading    bool // a task waits in read() or read_http(); looked up under hold
 }
 
 func (lane *inputLane) pending() []command.InputEvent {
@@ -91,6 +121,50 @@ func (lane *inputLane) pop() command.InputEvent {
 		lane.reset()
 	}
 	return input
+}
+
+func (lane *inputLane) remove(index int) command.InputEvent {
+	if index == 0 {
+		return lane.pop()
+	}
+	pending := lane.pending()
+	input := pending[index]
+	copy(pending[index:], pending[index+1:])
+	lane.keepPending(len(pending) - 1)
+	return input
+}
+
+func (lane *inputLane) freeze(owner any) (added bool) {
+	lane.frozenMu.Lock()
+	defer lane.frozenMu.Unlock()
+	if _, ok := lane.frozen[owner]; ok {
+		return false
+	}
+	if lane.frozen == nil {
+		lane.frozen = make(map[any]struct{})
+	}
+	lane.frozen[owner] = struct{}{}
+	return true
+}
+
+func (lane *inputLane) unfreeze(owner any) {
+	lane.frozenMu.Lock()
+	delete(lane.frozen, owner)
+	lane.frozenMu.Unlock()
+	lane.wake()
+}
+
+func (lane *inputLane) isFrozen() bool {
+	lane.frozenMu.Lock()
+	defer lane.frozenMu.Unlock()
+	return len(lane.frozen) != 0
+}
+
+func (lane *inputLane) wake() {
+	select {
+	case lane.ready <- struct{}{}:
+	default:
+	}
 }
 
 func (lane *inputLane) keepPending(count int) {
@@ -163,6 +237,7 @@ func (p *InputProcessor) SetConnectionManager(cm *ConnectionManager) {
 		cm.connectionEventHandler = p.EnqueueInput
 		cm.optionStore = p.store
 		cm.initializeConnectionOptions = p.initializeConnectionOptions
+		cm.playerConnected = p.discardOfflineInput
 		cm.mu.Unlock()
 	}
 }
@@ -204,7 +279,7 @@ func (p *InputProcessor) tryEnqueueEstablished(input command.InputEvent) bool {
 	}
 	defer p.workersMu.RUnlock()
 	lane := p.workers[input.ConnID]
-	if lane == nil || !lane.mu.TryLock() {
+	if lane == nil || lane.offline || !lane.mu.TryLock() {
 		return false
 	}
 	defer lane.mu.Unlock()
@@ -418,13 +493,12 @@ func (p *InputProcessor) flushConnectionInput(conn *Connection, line string) boo
 	player := conn.inputPlayer()
 	p.connManager.mu.RLock()
 	current := p.connManager.playerConns[player] == conn
-	var held []string
 	if current {
-		held = session.FlushHeldCommands(player)
+		session.FlushHTTPInput(player)
 	}
 	p.connManager.mu.RUnlock()
 	if current {
-		builtins.ReportFlushedInput(append(held, pending...), conn.Send)
+		builtins.ReportFlushedInput(pending, conn.Send)
 	}
 	return true
 }
@@ -536,7 +610,7 @@ func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) 
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	p.routePendingInputsLocked()
-	lane := p.workers[connectionID]
+	lane, connectionID := p.laneLocked(player, connectionID)
 	if lane == nil {
 		return 0, -1
 	}
@@ -548,10 +622,76 @@ func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) 
 			size += int64(len(input.Line))
 		}
 	}
-	if !lane.processing && len(lane.pending()) == 0 {
-		return size, -1
+	if !lane.processing {
+		if next := p.nextInput(lane, connectionID); next.index < 0 && !lane.isFrozen() {
+			return size, -1
+		}
 	}
 	return size, int64(lane.usage / time.Second)
+}
+
+// laneLocked returns the lane that has the lines of player's queue and the
+// number it goes by, or nil. It requires workersMu.
+func (p *InputProcessor) laneLocked(player types.ObjID, connectionID int64) (*inputLane, int64) {
+	if connectionID == 0 && player < 0 {
+		connectionID = int64(player)
+	}
+	lane := p.workers[connectionID]
+	if lane != nil && lane.offline {
+		return p.workers[0], 0
+	}
+	return lane, connectionID
+}
+
+func (p *InputProcessor) startLaneLocked(connectionID int64) *inputLane {
+	lane := &inputLane{ready: make(chan struct{}, 1)}
+	p.workers[connectionID] = lane
+	p.wg.Add(1)
+	go p.connectionWorker(connectionID, lane)
+	return lane
+}
+
+// FreezeInput keeps the lines of player's queue where they are until t's
+// current slice ends, and has the queue looked at again then. Call it before
+// anything that changes the queue or decides what may leave it. Without a task
+// the returned function has the queue looked at.
+func (p *InputProcessor) FreezeInput(player types.ObjID, connectionID int64, t *task.State) (done func()) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	if p.ctx.Err() != nil {
+		return func() {}
+	}
+	lane, connectionID := p.laneLocked(player, connectionID)
+	if lane == nil {
+		lane = p.startLaneLocked(connectionID)
+	}
+	if t == nil {
+		return lane.wake
+	}
+	// A worker takes an event under lane.mu, so it has either taken one before
+	// this or takes none until the slice ends.
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	if lane.freeze(t) {
+		t.AfterSlice(func() { lane.unfreeze(t) })
+	}
+	return func() {}
+}
+
+// HasPendingInput reports whether any line, out-of-band or not, is in the queue.
+func (p *InputProcessor) HasPendingInput(player types.ObjID, connectionID int64) bool {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane, connectionID := p.laneLocked(player, connectionID)
+	if lane == nil {
+		return false
+	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	return slices.ContainsFunc(lane.pending(), func(input command.InputEvent) bool {
+		return isPendingLine(input, player, connectionID)
+	})
 }
 
 func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
@@ -561,10 +701,13 @@ func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 	}
 	ch, ok := p.workers[input.ConnID]
 	if !ok {
-		ch = &inputLane{ready: make(chan struct{}, 1)}
-		p.workers[input.ConnID] = ch
-		p.wg.Add(1)
-		go p.connectionWorker(input.ConnID, ch)
+		ch = p.startLaneLocked(input.ConnID)
+	}
+	if ch.offline && isLine(input) {
+		// force_input() found the connection just before it was gone.
+		input.ConnID, input.OnRemoved = 0, p.addOfflineLine(input.Player)
+		p.dispatchLocked(input)
+		return
 	}
 	ch.mu.Lock()
 	ch.enqueueReady(input)
@@ -573,10 +716,7 @@ func (p *InputProcessor) dispatchLocked(input command.InputEvent) {
 
 func (lane *inputLane) enqueueReady(input command.InputEvent) {
 	lane.enqueue(input)
-	select {
-	case lane.ready <- struct{}{}:
-	default:
-	}
+	lane.wake()
 }
 
 // ReadPendingInput consumes the first pending in-band line for this connection.
@@ -596,24 +736,23 @@ func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	p.routePendingInputsLocked()
-	lane := p.workers[connectionID]
+	lane, connectionID := p.laneLocked(player, connectionID)
 	if lane == nil {
 		return command.InputEvent{}, false
 	}
 	lane.mu.Lock()
 	defer lane.mu.Unlock()
-	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
-	pending := lane.pending()
-	for i, input := range pending {
-		if !isPendingLine(input, player, connectionID) ||
-			(!disableOOB && !input.IsBinary && (input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#"))) {
+	_, disableOOB := p.inputOptions(player, connectionID)
+	for i, input := range lane.pending() {
+		if !isPendingLine(input, player, connectionID) {
 			continue
 		}
-		copy(pending[i:], pending[i+1:])
-		lane.keepPending(len(pending) - 1)
-		if !disableOOB && !input.IsBinary {
-			input.Line = unquoteInBandInput(input.Line)
+		line, outOfBand := dequeuedLine(&input, disableOOB)
+		if outOfBand {
+			continue
 		}
+		lane.remove(i)
+		input.Line = line
 		return input, true
 	}
 	return command.InputEvent{}, false
@@ -623,9 +762,6 @@ func (p *InputProcessor) takePendingInput(player types.ObjID, connectionID int64
 // connection lifecycle events. Their transport and force_input receipts still
 // complete exactly once.
 func (p *InputProcessor) FlushPendingInput(player types.ObjID, connectionID int64) []string {
-	if connectionID == 0 && player < 0 {
-		connectionID = int64(player)
-	}
 	inputs := p.drainPendingInputs(player, connectionID)
 	lines := make([]string, 0, len(inputs))
 	for _, input := range inputs {
@@ -639,7 +775,7 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	p.routePendingInputsLocked()
-	lane := p.workers[connectionID]
+	lane, connectionID := p.laneLocked(player, connectionID)
 	if lane == nil {
 		return nil
 	}
@@ -648,12 +784,10 @@ func (p *InputProcessor) drainPendingInputs(player types.ObjID, connectionID int
 	var drained []command.InputEvent
 	pending := lane.pending()
 	kept := pending[:0]
-	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connectionID, "disable-oob")
+	_, disableOOB := p.inputOptions(player, connectionID)
 	for _, input := range pending {
 		if isPendingLine(input, player, connectionID) {
-			if !disableOOB && !input.IsBinary {
-				input.Line = unquoteInBandInput(input.Line)
-			}
+			input.Line, _ = dequeuedLine(&input, disableOOB)
 			drained = append(drained, input)
 		} else {
 			kept = append(kept, input)
@@ -696,7 +830,9 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 		elapsed = 0
 		if ok {
 			start := time.Now()
-			p.processInputOnWorker(input, worker)
+			if !p.processInputOnWorker(input, worker) {
+				p.putBack(ch, input)
+			}
 			elapsed = time.Since(start)
 			if input.IsDisconnect {
 				ch.mu.Lock()
@@ -708,8 +844,11 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			continue
 		}
 		worker.Close()
-		if connID < 0 {
+		if connID < 0 && p.retireForcedLane(connID, ch) {
 			return
+		}
+		if connID == 0 {
+			p.wakeDrainedReaders()
 		}
 		select {
 		case <-p.ctx.Done():
@@ -719,59 +858,188 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 	}
 }
 
-func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time.Duration) (command.InputEvent, bool) {
+func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time.Duration) (takenInput, bool) {
 	if connID >= 0 {
 		lane.mu.Lock()
 		if p.ctx.Err() != nil {
 			lane.mu.Unlock()
-			return command.InputEvent{}, false
+			return takenInput{}, false
 		}
 		// Read the channel first. A prior receive still bound for this lane
 		// cannot complete its transfer while we hold the lane lock.
-		if pending := lane.pending(); (len(pending) == 0 || !pending[0].IsDisconnect) &&
-			len(p.inputQueue) == 0 && !p.routingIngress.Load() {
-			input, ok := lane.dequeue(elapsed, p.holding.Load())
-			lane.mu.Unlock()
-			return input, ok
+		if len(p.inputQueue) == 0 && !p.routingIngress.Load() {
+			next := p.nextInput(lane, connID)
+			if next.index < 0 || !lane.pending()[next.index].IsDisconnect {
+				input, ok := lane.dequeue(next, elapsed)
+				lane.mu.Unlock()
+				return input, ok
+			}
 		}
 		lane.mu.Unlock()
 	}
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	if p.ctx.Err() != nil {
-		return command.InputEvent{}, false
+		return takenInput{}, false
 	}
 	p.routePendingInputsLocked()
 	lane.mu.Lock()
 	defer lane.mu.Unlock()
-	input, ok := lane.dequeue(elapsed, connID >= 0 && p.holding.Load())
-	if !ok && connID < 0 {
-		// Synthetic force_input login lanes have no transport disconnect.
-		delete(p.workers, connID)
-	}
-	return input, ok
+	return lane.dequeue(p.nextInput(lane, connID), elapsed)
 }
 
-func (lane *inputLane) dequeue(elapsed time.Duration, hold bool) (command.InputEvent, bool) {
-	if pending := lane.pending(); len(pending) == 0 || hold && !slices.ContainsFunc(pending, isNotLine) {
-		lane.processing = false
-		lane.usage = 0
-		return command.InputEvent{}, false
+// retireForcedLane drops a lane that has only forced login lines, and so gets
+// no disconnect, once it is empty.
+func (p *InputProcessor) retireForcedLane(connID int64, lane *inputLane) bool {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	if p.ctx.Err() == nil && (len(lane.pending()) != 0 || lane.isFrozen()) {
+		return false
 	}
-	lane.processing = true
+	delete(p.workers, connID)
+	return true
+}
+
+// nextEvent is what a lane's worker is to take now.
+type nextEvent struct {
+	index int // in pending(), or -1
+	held  int // how many lines before it hold-input keeps
+	rules inputRules
+}
+
+// nextInput requires lane.mu. It chooses as Toast's run_ready_tasks does: the
+// first line, or under hold-input, unless a task is reading, the first
+// out-of-band one.
+func (p *InputProcessor) nextInput(lane *inputLane, connID int64) nextEvent {
+	pending := lane.pending()
+	if len(pending) == 0 || lane.isFrozen() ||
+		connID >= 0 && p.holding.Load() && !slices.ContainsFunc(pending, isNotLine) {
+		return nextEvent{index: -1}
+	}
+	var rules inputRules
+	known, held := false, 0
+	for i := range pending {
+		input := &pending[i]
+		if !isLine(*input) {
+			return nextEvent{index: i, held: held}
+		}
+		if lane.closing {
+			continue
+		}
+		if !known || connID == 0 && input.Player != pending[i-1].Player {
+			rules, known = p.inputRules(input.Player, connID), true
+		}
+		if rules.hold && !rules.reading {
+			if _, outOfBand := dequeuedLine(input, rules.disableOOB); !outOfBand {
+				held++
+				continue
+			}
+		}
+		return nextEvent{i, held, rules}
+	}
+	return nextEvent{index: -1, held: held}
+}
+
+func (p *InputProcessor) inputRules(player types.ObjID, connID int64) inputRules {
+	var rules inputRules
+	rules.hold, rules.disableOOB = p.inputOptions(player, connID)
+	if rules.hold {
+		if connID > 0 && p.connManager != nil {
+			// The line can have been read before the connection logged in.
+			if conn := p.connManager.getConnectionByConnID(connID); conn != nil {
+				player = conn.inputPlayer()
+			}
+		}
+		rules.reading = p.runtime.Session().IsReading(player)
+	}
+	return rules
+}
+
+// inputOptions returns hold-input and disable-oob of a queue.
+func (p *InputProcessor) inputOptions(player types.ObjID, connID int64) (hold, disableOOB bool) {
+	if connID == 0 {
+		p.offlineMu.Lock()
+		defer p.offlineMu.Unlock()
+		if queue := p.offline[player]; queue != nil {
+			return queue.hold, queue.disableOOB
+		}
+		return false, false
+	}
+	session := p.runtime.Session()
+	return session.ConnectionOptionTruthy(connID, "hold-input"), session.ConnectionOptionTruthy(connID, "disable-oob")
+}
+
+// dequeuedLine is what a line is once it leaves its queue (tasks.cc
+// enqueue_input_task, dequeue_input_task). Toast classifies binary input as
+// TASK_BINARY before any prefix test.
+func dequeuedLine(input *command.InputEvent, disableOOB bool) (line string, outOfBand bool) {
+	if disableOOB || input.IsBinary {
+		return input.Line, false
+	}
+	if input.IsOutOfBand || strings.HasPrefix(input.Line, "#$#") {
+		return input.Line, true
+	}
+	return strings.TrimPrefix(input.Line, "#$\""), false
+}
+
+// dequeue takes the event that nextInput chose.
+func (lane *inputLane) dequeue(next nextEvent, elapsed time.Duration) (takenInput, bool) {
+	for i := range lane.pending()[:next.held] {
+		hold(&lane.pending()[i])
+	}
+	lane.processing = next.index >= 0
 	lane.usage += elapsed
-	return lane.pop(), true
+	if !lane.processing {
+		if !lane.isFrozen() {
+			lane.usage = 0
+		}
+		return takenInput{}, false
+	}
+	return takenInput{lane.remove(next.index), next.rules}, true
 }
 
+// hold is called for a line that its worker passes over. The line stays queued,
+// but no one waits for it: hold-input can keep it for ever.
+func hold(input *command.InputEvent) {
+	if input.Done == nil && input.OnProcessed == nil && input.ReleaseBytes == nil && input.Diagnostic == nil {
+		return
+	}
+	input.Diagnostic.Dequeued()
+	input.Diagnostic.Classify("held_input")
+	input.Diagnostic.FinishInput("processed")
+	passed := *input
+	passed.OnRemoved = nil
+	passed.Complete()
+	input.Done, input.OnProcessed, input.ReleaseBytes, input.ReservedBytes, input.Diagnostic = nil, nil, nil, 0, nil
+}
+
+// putBack returns a line that could not run now to the front of its lane.
+func (p *InputProcessor) putBack(lane *inputLane, input takenInput) {
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	lane.events = slices.Insert(lane.events, lane.head, input.InputEvent)
+}
+
+// processInput runs one event that is in no lane.
 func (p *InputProcessor) processInput(input command.InputEvent) {
 	worker := p.runtime.NewCommandWorker()
 	defer worker.Close()
-	p.processInputOnWorker(input, worker)
+	p.processInputOnWorker(takenInput{input, p.inputRules(input.Player, input.ConnID)}, worker)
 }
 
-func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *engine.CommandWorker) {
+// processInputOnWorker runs an event. It returns false for a line that has to
+// stay in its queue.
+func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.CommandWorker) (done bool) {
+	input := taken.InputEvent
+	defer func() {
+		if done {
+			input.Diagnostic.FinishInput("processed")
+			input.Complete()
+		}
+	}()
 	defer input.Complete()
-	defer input.Diagnostic.FinishInput("processed")
 	input.Diagnostic.Dequeued()
 	if input.UserHook != "" {
 		if input.After != nil {
@@ -781,20 +1049,20 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 		if ec == types.E_NONE && isUser {
 			p.callUserHook(input.Handler, input.UserHook, input.Player)
 		}
-		return
+		return true
 	}
 
 	if input.IsDisconnect {
 		p.processDisconnect(input)
-		return
+		return true
 	}
 	if input.IsTimeout {
 		p.processLoginTimeout(input)
-		return
+		return true
 	}
 	if input.ConnID < 0 && input.Player < 0 {
 		p.forcePhantomLogin(input.Player, input.Line)
-		return
+		return true
 	}
 	// Toast chooses do_login_task or do_command_task when the queued line runs,
 	// from the connection's player at that moment (tasks.cc run_ready_tasks),
@@ -803,73 +1071,61 @@ func (p *InputProcessor) processInputOnWorker(input command.InputEvent, worker *
 	if cm := p.connManager; cm != nil && input.ConnID > 0 {
 		cm.mu.RLock()
 		conn := cm.connections[input.ConnID]
-		if conn == nil || conn.ctx.Err() != nil {
+		if conn == nil {
 			cm.mu.RUnlock()
-			return
+			return true
 		}
 		input.Player = conn.inputPlayer()
 		// A displaced transport can still be open while writing its redirect.
 		isCurrent := cm.playerConns[input.Player] == conn
 		cm.mu.RUnlock()
 		if !isCurrent {
-			return
+			return true
 		}
-	}
-	disableOOB := p.runtime.Session().ConnectionOptionTruthy(input.ConnID, "disable-oob")
-	// Toast classifies binary input as TASK_BINARY before any OOB prefix test.
-	if !input.IsBinary && (input.IsOutOfBand || (!disableOOB && strings.HasPrefix(input.Line, "#$#"))) {
-		input.Diagnostic.Classify("out_of_band")
-		if !disableOOB {
-			p.processOutOfBand(input)
-		}
-		return
-	}
-	if !disableOOB && !input.IsBinary {
-		input.Line = unquoteInBandInput(input.Line)
-	}
-	var handled bool
-	var flushed []string
-	if input.Forced {
-		handled = p.runtime.Session().HoldInput(input.Player, input.ConnID, input.Line, false)
-	} else {
-		handled, flushed = p.runtime.Session().HandleHeldInput(input.Player, input.ConnID, input.Line, false)
-	}
-	if handled {
-		input.Diagnostic.Classify("held_input")
-		if flushed != nil && p.connManager != nil {
-			if conn := p.connManager.getConnectionByConnID(input.ConnID); conn != nil {
-				builtins.ReportFlushedInput(flushed, conn.Send)
+		if conn.ctx.Err() != nil {
+			if input.Player < 0 {
+				return true
 			}
+			// Toast runs the rest after user_disconnected, on the queue of the
+			// player who has no connection any more (server.cc main_loop).
+			p.markClosing(input.ConnID)
+			return false
 		}
-		return
 	}
-
-	if p.deliverToReadingTask(input.Player, input.Line) {
+	var outOfBand bool
+	if input.Line, outOfBand = dequeuedLine(&input, taken.rules.disableOOB); outOfBand {
+		input.Diagnostic.Classify("out_of_band")
+		p.processOutOfBand(input)
+		return true
+	}
+	if p.runtime.Session().FeedHTTPReader(input.Player, input.ConnID, input.Line) || p.deliverToReadingTask(input.Player, input.Line) {
 		input.Diagnostic.Classify("read_delivery")
-		return
+		return true
 	}
-	// A held line passed over for a reader that has since gone (killed or
-	// woken by another line) stays held instead of becoming a command.
-	if session := p.runtime.Session(); session.ConnectionOptionTruthy(input.ConnID, "hold-input") &&
-		session.HoldInput(input.Player, input.ConnID, input.Line, false) {
-		input.Diagnostic.Classify("held_input")
-		return
+	if taken.rules.hold {
+		// The reader that let this line past hold-input is gone.
+		return false
 	}
 
 	if input.Player < 0 {
 		input.Diagnostic.Classify("login")
 		p.processPreLogin(input)
-		return
+		return true
 	}
 
 	p.processCommand(input, worker)
+	return true
 }
 
-func unquoteInBandInput(line string) string {
-	if strings.HasPrefix(line, "#$\"") {
-		return line[3:]
+func (p *InputProcessor) markClosing(connID int64) {
+	p.workersMu.RLock()
+	lane := p.workers[connID]
+	p.workersMu.RUnlock()
+	if lane != nil {
+		lane.mu.Lock()
+		lane.closing = true
+		lane.mu.Unlock()
 	}
-	return line
 }
 
 func (p *InputProcessor) processLoginTimeout(input command.InputEvent) {
@@ -919,24 +1175,6 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 			connID = conn.ConnectionID()
 		}
 	}
-	oob := strings.HasPrefix(line, "#$#")
-	disableOOB := p.runtime.Session().ConnectionOptionTruthy(connID, "disable-oob")
-	if !oob || disableOOB {
-		// Held lines are read as processInput would see them: without the
-		// in-band quote prefix (tasks.cc dequeue_input_task). A line a
-		// suspended read() should take is not held and goes to the queue.
-		held := line
-		if !disableOOB {
-			held = unquoteInBandInput(line)
-		}
-		if p.runtime.Session().HoldInput(player, connID, held, atFront) {
-			if onProcessed != nil {
-				onProcessed()
-			}
-			return
-		}
-	}
-
 	// Toast's bf_force_input calls enqueue_input_task: the line joins the
 	// connection's input queue and is processed by the server loop like a line
 	// that arrived over the network, after the calling task's slice. It is never
@@ -947,14 +1185,9 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	if player < 0 && connID == 0 {
 		connID = int64(player)
 	}
+	var onRemoved func()
 	if connID == 0 {
-		ran, processed := p.addOfflineLine(player), onProcessed
-		onProcessed = func() {
-			ran()
-			if processed != nil {
-				processed()
-			}
-		}
+		onRemoved = p.addOfflineLine(player)
 	}
 	p.EnqueueInput(command.InputEvent{
 		ConnID:      connID,
@@ -963,6 +1196,7 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 		AtFront:     atFront,
 		Forced:      true,
 		OnProcessed: onProcessed,
+		OnRemoved:   onRemoved,
 	})
 }
 
@@ -981,17 +1215,21 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 		return
 	}
 
-	cm.mu.Lock()
-	conn := cm.connections[input.ConnID]
+	conn := cm.getConnectionByConnID(input.ConnID)
 	if conn == nil {
-		cm.mu.Unlock()
 		return
 	}
 
 	wasLoggedIn := conn.IsLoggedIn()
 	player := conn.GetPlayer()
 	handler := conn.ListenerObject()
+	if wasLoggedIn && cm.GetConnection(player) == conn {
+		// The lines are the player's before the connection stops being it, so
+		// that a task finds them on one or the other.
+		defer p.keepLinesOffline(conn, player)()
+	}
 
+	cm.mu.Lock()
 	delete(cm.connections, conn.ID)
 	replacementActive := false
 	if wasLoggedIn {
@@ -1004,6 +1242,10 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 		delete(cm.playerConns, types.ObjID(-conn.ID))
 	}
 	cm.mu.Unlock()
+
+	if replacementActive {
+		p.discardOfflineInput(player)
+	}
 
 	conn.cancel()
 	p.runtime.Session().ForgetConnectionOptions(conn.ID)
@@ -1033,7 +1275,8 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	if !replacementActive {
 		p.runtime.Session().CloseHeldHTTPInput(player)
 	}
-	if !replacementActive && cm.GetConnection(player) == nil {
+	// Lines that are left go to the reader first; see wakeDrainedReaders.
+	if !replacementActive && cm.GetConnection(player) == nil && !(wasLoggedIn && p.HasPendingInput(player, 0)) {
 		p.runtime.WakeReadersFor(player)
 	}
 	conn.markDisconnected()

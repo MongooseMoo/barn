@@ -32,8 +32,8 @@ type handover struct {
 	// Lines holds the input that waits in each connection's lane. Lane 0 has
 	// the forced input of players without a connection.
 	Lines   map[int64][]waitingLine
-	Held    map[types.ObjID][]string
-	Reading map[int64]types.ObjID // the player each task in read() waits for
+	Offline map[types.ObjID]offlineState // the queues of players without a connection
+	Reading map[int64]types.ObjID        // the player each task in read() waits for
 }
 
 type listenerState struct {
@@ -48,6 +48,13 @@ type waitingLine struct {
 	OutOfBand, IsBinary, Forced bool
 	Reserved                    int // room it takes in the connection's input buffer
 	HasRoom                     bool
+}
+
+// offlineState is what an offlineQueue has besides its lines.
+type offlineState struct {
+	HoldInput, DisableOOB bool
+	Handler               types.ObjID
+	LastInputTaskID       int64
 }
 
 // handOverAttempts bounds how often handOver starts again because work slipped
@@ -113,7 +120,7 @@ func (s *Server) handOver(ctx context.Context, take func(state handover, listene
 // saveForHandover publishes a checkpoint and describes the rest. The world is
 // paused.
 func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
-	state := handover{Options: make(map[int64]map[string][]byte), Held: s.runtime.Session().HeldCommands()}
+	state := handover{Options: make(map[int64]map[string][]byte)}
 	for _, conn := range connections {
 		described, err := conn.state(s.connManager.isCurrent(conn))
 		if err != nil {
@@ -128,7 +135,7 @@ func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
 		}
 		state.Options[conn.ID] = options
 	}
-	state.Lines = s.input.waitingLines()
+	state.Lines, state.Offline = s.input.waitingLines(), s.input.offlineQueues()
 
 	queued, suspended := s.runtime.TaskSnapshots()
 	state.Reading = engine.ReadingTasks(suspended)
@@ -187,7 +194,7 @@ func (s *Server) arrive(sockets map[int64]arrivedSocket) (start func()) {
 		}
 		connections = append(connections, conn)
 	}
-	session.RestoreHeldCommands(state.Held)
+	s.input.restoreOfflineQueues(state.Offline)
 	return func() {
 		s.input.restoreLines(0, state.Lines[0], nil)
 		for _, conn := range connections {
@@ -276,6 +283,28 @@ func (p *InputProcessor) waitingLines() map[int64][]waitingLine {
 	return lines
 }
 
+func (p *InputProcessor) offlineQueues() map[types.ObjID]offlineState {
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	states := make(map[types.ObjID]offlineState, len(p.offline))
+	for player, queue := range p.offline {
+		states[player] = offlineState{HoldInput: queue.hold, DisableOOB: queue.disableOOB,
+			Handler: queue.conn.ListenerObject(), LastInputTaskID: queue.conn.LastInputTaskID()}
+	}
+	return states
+}
+
+func (p *InputProcessor) restoreOfflineQueues(states map[types.ObjID]offlineState) {
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	for player, state := range states {
+		queue := newOfflineQueue(player)
+		queue.hold, queue.disableOOB = state.HoldInput, state.DisableOOB
+		queue.conn.listenerObject, queue.conn.lastInputTaskID = state.Handler, state.LastInputTaskID
+		p.offline[player] = queue
+	}
+}
+
 // restoreLines queues lines that waited in another process.
 func (p *InputProcessor) restoreLines(connectionID int64, lines []waitingLine, buffer *transportInputBuffer) {
 	for _, line := range lines {
@@ -284,6 +313,9 @@ func (p *InputProcessor) restoreLines(connectionID int64, lines []waitingLine, b
 		if line.HasRoom && buffer != nil {
 			buffer.reserve(line.Reserved)
 			input.ReleaseBytes, input.ReservedBytes = buffer.release, line.Reserved
+		}
+		if connectionID == 0 {
+			input.OnRemoved = p.addOfflineLine(line.Player)
 		}
 		p.dispatch(input)
 	}
