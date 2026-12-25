@@ -251,9 +251,24 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, renames []p
 	w.img = &img
 }
 
+// applyPropertyDeletes removes from img the published inherited slots whose
+// definition the transaction deleted or renamed. The caller applies it before
+// anything the transaction then put under those names: a definition, a renamed
+// slot or a new inherited slot.
+func applyPropertyDeletes(img *Object, w *objectWrites, ts uint64) {
+	for _, actualName := range w.propDeletes {
+		if key, prop, ok := img.properties.find(actualName); ok && !prop.defined {
+			w.refsDirty = w.refsDirty || prop.value.MayHoldFinalizable()
+			img.properties.remove(key)
+		}
+		stampObjectProperties(img, ts)
+	}
+}
+
 // applyHeadWrites applies w's scalar, relationship and property-definition
 // writes, and renames (the property renames staged on w's object), to img,
-// which the caller owns. Definition deletes go first, so a delete-then-redefine
+// which the caller owns. Inherited slots leave first, so a definition can take
+// the name of one. Definition deletes go next, so a delete-then-redefine
 // of one name replaces the definition and keeps its order; renames go before
 // defines, so a name a rename gives up can be defined again.
 func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts uint64) {
@@ -294,6 +309,7 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 		}
 		img.relationshipVersion = ts
 	}
+	applyPropertyDeletes(img, w, ts)
 	for _, actualName := range w.defDeletes {
 		if key, _, ok := img.properties.find(actualName); ok {
 			img.properties.remove(key)
@@ -324,9 +340,9 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 	}
 }
 
-// applyTailWrites applies w's property values, property deletes, verb edits and
-// recycle to img, which the caller owns. A replaced value matters as much as
-// the new one when deciding whether to refresh this object's direct references.
+// applyTailWrites applies w's property values, verb edits and recycle to img,
+// which the caller owns. A replaced value matters as much as the new one when
+// deciding whether to refresh this object's direct references.
 func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, refsDirty bool) bool {
 	for _, writeKey := range w.props {
 		write := tx.propertyWrites[writeKey]
@@ -357,13 +373,6 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 			w.propShape = true
 		}
 		img.propertyVersion = ts
-	}
-	for _, actualName := range w.propDeletes {
-		if key, prop, ok := img.properties.find(actualName); ok {
-			refsDirty = refsDirty || prop.value.MayHoldFinalizable()
-			img.properties.remove(key)
-		}
-		stampObjectProperties(img, ts)
 	}
 	for _, write := range w.verbCode {
 		// A commit's preflight found the verb; a renumber replay
@@ -415,6 +424,14 @@ func (c commitImages) view(id types.ObjID) *Object {
 		return joined.img
 	}
 	return c.s.liveObjectLocked(id)
+}
+
+// creates reports whether the commit creates id. The inheritance walks leave
+// such an object's slots alone: it was created with the slots its transaction
+// saw, which staged every later change to them.
+func (c commitImages) creates(id types.ObjID) bool {
+	w := c.writes.get(id)
+	return w != nil && w.created != nil
 }
 
 // Live inheritance adds clear slots and moves existing values. Only
