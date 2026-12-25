@@ -286,6 +286,23 @@ func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
 
 // parentsAfterRecycle substitutes the retired parent's parents in place and
 // keeps the first occurrence of each surviving parent.
+// RecycleConflictsFor reports whether child cannot take the parents it gets when
+// its parent id is recycled, because two of their ancestors define one name.
+func (tx *StoreTxn) RecycleConflictsFor(child, id types.ObjID) bool {
+	// child has two slots of such a name now.
+	if obj := tx.object(child); !validLiveObject(obj) || !obj.properties.shadows() {
+		return false
+	}
+	conflict, _ := tx.HasDuplicatePropertyInAncestry(tx.ParentsAfterRecycle(child, id))
+	return conflict
+}
+
+// ParentsAfterRecycle returns the parents child gets when its parent id is
+// recycled.
+func (tx *StoreTxn) ParentsAfterRecycle(child, id types.ObjID) []types.ObjID {
+	return parentsAfterRecycle(tx.object(child).parents, id, tx.object(id).parents)
+}
+
 func parentsAfterRecycle(parents []types.ObjID, retired types.ObjID, replacement []types.ObjID) []types.ObjID {
 	result := make([]types.ObjID, 0, len(parents))
 	seen := make(map[types.ObjID]bool)

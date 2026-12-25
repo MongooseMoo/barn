@@ -228,27 +228,25 @@ func (s *slotNameSources) of(obj *store.ObjectBuilder) *store.ObjectBuilder {
 	return source
 }
 
-// distinctSlotNames renames each slot whose name repeats an earlier slot's
-// (case-insensitively) to its positional placeholder. A database can define
-// one name on an object and on its ancestor; the earlier slot is the one
-// lookups find (Toast db_properties.cc db_find_property), and the store keys values by name, so
-// a shadowed slot left under the same name would be dropped and the next
-// checkpoint would write one slot fewer each time. Under a placeholder its
-// value is kept and written back in its position, as Toast keeps every slot.
+// distinctSlotNames gives each slot whose name repeats an earlier slot's
+// (case-insensitively) the name the store keeps a shadowed slot under. Two
+// ancestors can define one name, and an object and its ancestor can in a
+// damaged database. The earlier slot is the one lookups find (Toast
+// db_properties.cc db_find_property); the others keep their values.
 func distinctSlotNames(names []string) []string {
-	seen := make(map[string]bool, len(names))
+	seen := make(map[string]int, len(names))
 	var distinct []string
 	for i, name := range names {
 		key := store.PropertyNameKey(name)
-		if !seen[key] {
-			seen[key] = true
+		rank := seen[key]
+		seen[key]++
+		if rank == 0 {
 			continue
 		}
 		if distinct == nil {
 			distinct = slices.Clone(names)
 		}
-		distinct[i] = inheritedSlotPlaceholder(i)
-		seen[store.PropertyNameKey(distinct[i])] = true
+		distinct[i] = store.ShadowedSlotName(name, rank)
 	}
 	if distinct == nil {
 		return names
@@ -358,6 +356,11 @@ func (database *Database) resolveWaifProperties() {
 				// Strip the ":" prefix for storage in WaifValue; values are keyed
 				// by the canonical (case-folded) property key.
 				name := store.PropertyNameKey(strings.TrimPrefix(class.names[idx], ":"))
+				if slices.ContainsFunc(class.names[:idx], func(earlier string) bool { return types.EqualFoldASCII(earlier, class.names[idx]) }) {
+					// An earlier definition has the name, and reads find its
+					// value (Toast waif.cc find_propval_offset).
+					continue
+				}
 				wd.waif.SetProperty(name, val)
 			}
 		}

@@ -91,7 +91,7 @@ func TestStoreDoesNotMirrorTransactionRuntimeSurface(t *testing.T) {
 		"ExpandAnonymousReachability", "FindCallableVerb", "FindParentVerb", "FindProperty",
 		"FindVerb", "FindVerbOnObject", "HasAncestor", "HasChparentDescendantPropertyConflict",
 		"HasContentDescendant", "HasDefinedPropertyConflictWithAncestry",
-		"HasDefinedPropertyInDescendants", "HasDuplicateDefinedPropertyAmong", "HasObjectFlag",
+		"HasDefinedPropertyInDescendants", "HasDuplicatePropertyInAncestry", "HasObjectFlag",
 		"IsRecycled", "LastMove", "LocalProperty", "Location", "MaxObject", "MoveObject",
 		"ObjectByteEstimate", "ObjectExists", "ObjectFlags", "ObjectIsAnonymous", "ObjectName",
 		"ObjectOwner", "Parent", "Parents", "PropertyClearState", "PropertyValue",

@@ -6,23 +6,49 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func (tx *StoreTxn) HasDuplicateDefinedPropertyAmong(ids []types.ObjID) (bool, types.ErrorCode) {
-	seen := make(map[string]bool)
-	for _, id := range ids {
-		obj := tx.object(id)
-		if !validLiveObject(obj) {
+// HasDuplicatePropertyInAncestry reports whether two of the objects in parents
+// and their ancestors define properties of one name. No object may be created
+// under, or moved to, such parents (Toast dbpriv_check_properties_for_chparent).
+func (tx *StoreTxn) HasDuplicatePropertyInAncestry(parents []types.ObjID) (bool, types.ErrorCode) {
+	for _, id := range parents {
+		if !validLiveObject(tx.object(id)) {
 			return false, types.E_INVARG
 		}
-		tx.markPropertyScan(id, obj)
-		for name, prop := range obj.properties.all() {
-			if !prop.defined {
+	}
+	for _, id := range parents {
+		// A parent holds two slots of a name its own ancestry defines twice. The
+		// caller's copy of its slots records the read that there is none.
+		parent := tx.object(id)
+		if len(parent.properties.shadowedNames()) > 0 {
+			tx.markPropertyShapeScan(id, parent)
+			return true, types.E_NONE
+		}
+	}
+	if len(parents) == 1 {
+		return false, types.E_NONE
+	}
+	// Otherwise one definition is above an earlier parent, which has a slot for
+	// it, and the other only above a later one.
+	visited := make(map[types.ObjID]bool)
+	for i, parentID := range parents {
+		queue := []types.ObjID{parentID}
+		for head := 0; head < len(queue); head++ {
+			id := queue[head]
+			obj := tx.object(id)
+			if visited[id] || !validLiveObject(obj) {
 				continue
 			}
-			key := propertyNameKey(name)
-			if seen[key] {
-				return true, types.E_NONE
+			visited[id] = true
+			tx.markPropertyShapeScan(id, obj)
+			tx.markObjectParentsRead(id, obj)
+			for name := range obj.definedPropertyNames {
+				for _, earlier := range parents[:i] {
+					if _, exists := tx.object(earlier).properties.lookup(propertyNameKey(name)); exists {
+						return true, types.E_NONE
+					}
+				}
 			}
-			seen[key] = true
+			queue = append(queue, obj.parents...)
 		}
 	}
 	return false, types.E_NONE
@@ -259,7 +285,7 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 		if w == nil {
 			continue
 		}
-		tx.dropStagedSlotsNotKept(obj, w, objID, oldParents, object)
+		tx.rekeyStagedSlots(obj, w, movedAncestry{moved: objID, oldParents: oldParents, object: object})
 		// The replay stamps versions a read of a staged slot never records; the
 		// view keeps the live ones it adopted (as ApplyStagedObjectWrites does).
 		version, shapeVersion := obj.propertyVersion, obj.propertyShapeVersion
@@ -275,33 +301,33 @@ func sameOutsideProperties(a, b *Object) bool {
 	return a.scalarVersion == b.scalarVersion && a.relationshipVersion == b.relationshipVersion && a.verbVersion == b.verbVersion
 }
 
-// dropStagedSlotsNotKept removes from w, and from the txn, the staged writes and
-// deletes of obj's slots that the reseed did not keep: obj keeps the slots it
-// defines and those of ancestors in both its old and new ancestry.
-func (tx *StoreTxn) dropStagedSlotsNotKept(obj *Object, w *objectWrites, moved types.ObjID, movedOldParents []types.ObjID, object func(types.ObjID) *Object) {
-	kept := keptInheritedNames(obj.id, moved, movedOldParents, object)
-	keeps := func(key string) bool {
-		if prop, ok := obj.properties.lookup(key); ok && prop.defined {
-			return true
-		}
-		return kept[key]
-	}
-	props := w.props[:0]
+// rekeyStagedSlots moves w's, and the txn's, staged writes and deletes of obj's
+// slots to the keys the reseed gave those slots, and drops those of slots it did
+// not keep: obj keeps the slots it defines and those of ancestors in both its old
+// and new ancestry.
+func (tx *StoreTxn) rekeyStagedSlots(obj *Object, w *objectWrites, ancestry movedAncestry) {
+	writes := make(map[propertyWriteKey]*propertyWrite, len(w.props))
 	for _, key := range w.props {
-		if keeps(key.name) {
-			props = append(props, key)
-		} else {
-			delete(tx.propertyWrites, key)
+		if name, kept := ancestry.rekey(obj.id, key.name); kept {
+			write := tx.propertyWrites[key]
+			if name != key.name {
+				write.name = name
+			}
+			writes[propertyWriteKey{objID: obj.id, name: name}] = write
 		}
+		delete(tx.propertyWrites, key)
 	}
-	w.props = props
+	w.props = w.props[:0]
+	for key, write := range writes {
+		w.props = append(w.props, key)
+		lazySet(&tx.propertyWrites, key, write)
+	}
 	deletes := w.propDeletes[:0]
 	for _, actualName := range w.propDeletes {
-		key := propertyWriteKey{objID: obj.id, name: propertyNameKey(actualName)}
-		if keeps(key.name) {
+		if name, kept := ancestry.rekey(obj.id, propertyNameKey(actualName)); kept && name == propertyNameKey(actualName) {
 			deletes = append(deletes, actualName)
 		} else if tx.staged != nil {
-			delete(tx.staged.propertyDeletes, key)
+			delete(tx.staged.propertyDeletes, propertyWriteKey{objID: obj.id, name: propertyNameKey(actualName)})
 		}
 	}
 	w.propDeletes = deletes
@@ -380,6 +406,10 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 			if old.defined {
 				return false
 			}
+			// Another ancestor defines the name too.
+			slots := insertSlot(tx.readNamedSlots(id, child, canonical), tx.definerRank(id, objID, canonical), inheritedSlot(prop, child.owner))
+			tx.stageNamedSlots(id, tx.mutableFacetsOf(id, child, facetProperties), canonical, slots, false)
+			return false
 		} else {
 			tx.markPropertyScan(id, child)
 		}
@@ -454,6 +484,7 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 		lazySet(&st.propertyDefinitionDeletes, publishedKey, published)
 	}
 
+	tx.uncoverOwnSlot(objID, obj, actualName)
 	tx.removeInheritedProperty(objID, actualName, stagedDefine)
 	return types.E_NONE
 }
@@ -477,9 +508,21 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, 
 			return false
 		}
 		tx.markPropertyReadKey(id, oldName, slot)
+		if _, taken := obj.properties.lookup(newName); obj.properties.shadows() || (taken && newName != oldName) {
+			slots, slot, ok := takeSlot(tx.readNamedSlots(id, obj, oldName), tx.definerRank(id, objID, oldName))
+			if !ok || slot.defined {
+				return false
+			}
+			obj = tx.mutableFacetsOf(id, obj, facetProperties)
+			tx.stageNamedSlots(id, obj, oldName, slots, stagedDefine)
+			renamed := insertSlot(tx.readNamedSlots(id, obj, newName), tx.definerRank(id, objID, newName), slot)
+			tx.stageNamedSlots(id, obj, newName, renamed, stagedDefine)
+			return false
+		}
 		if slot.defined {
 			return false
 		}
+		tx.markPropertyShapeScan(id, obj)
 		obj = tx.mutableFacetsOf(id, obj, facetProperties)
 		obj.properties.remove(oldName)
 		obj.properties.put(newName, slot)
@@ -506,6 +549,13 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stag
 			return false
 		}
 		tx.markPropertyReadKey(id, canonical, prop)
+		if child.properties.shadows() {
+			slots, slot, ok := takeSlot(tx.readNamedSlots(id, child, canonical), tx.definerRank(id, objID, canonical))
+			if ok && !slot.defined {
+				tx.stageNamedSlots(id, tx.mutableFacetsOf(id, child, facetProperties), canonical, slots, stagedDefine)
+			}
+			return false
+		}
 		if prop.defined {
 			return false
 		}

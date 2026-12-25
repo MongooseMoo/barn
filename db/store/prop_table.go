@@ -43,6 +43,8 @@ type propState struct {
 	// that is every slot.
 	over                      *propChunk[string]
 	setCount, overCount, gone int
+	// shadowed is set once over has held a shadowed slot (shadowed_slots.go).
+	shadowed bool
 }
 
 type setSlot = propSlot[int32]
@@ -66,6 +68,8 @@ type propShape struct {
 	index map[string]int32
 	// hash is the hash of keys under the seed of the pool that made the shape.
 	hash uint64
+	// shadowed reports whether keys holds a shadowed slot's key.
+	shadowed bool
 	// One immutable shape whose keys are all present in this one.
 	includes atomic.Pointer[propShape]
 }
@@ -119,7 +123,10 @@ func propTableFromMap(m map[string]Property) propTable {
 		slots = append(slots, propSlot[string]{idx: name, prop: prop})
 	}
 	slices.SortFunc(slots, func(a, b propSlot[string]) int { return strings.Compare(a.idx, b.idx) })
-	return propTable{s: &propState{over: propChunksFromSorted(slots), overCount: len(slots)}}
+	return propTable{s: &propState{
+		over: propChunksFromSorted(slots), overCount: len(slots),
+		shadowed: slices.ContainsFunc(slots, func(slot propSlot[string]) bool { return isShadowedKey(slot.idx) }),
+	}}
 }
 
 func (s *propState) baseIndex(key string) (int32, bool) {
@@ -187,6 +194,7 @@ func (t propTable) put(key string, prop Property) {
 	s.over, found, _ = s.over.put(edit, propSlot[string]{idx: key, prop: prop})
 	if !found {
 		s.overCount++
+		s.shadowed = s.shadowed || isShadowedKey(key)
 	}
 }
 
@@ -420,6 +428,7 @@ func (p *propSharePool) shape(keys []string) *propShape {
 	shape := &propShape{keys: slices.Clone(keys), index: make(map[string]int32, len(keys)), hash: sum}
 	for i, key := range keys {
 		shape.index[key] = int32(i)
+		shape.shadowed = shape.shadowed || isShadowedKey(key)
 	}
 	p.shapes[sum] = append(p.shapes[sum], shape)
 	return shape

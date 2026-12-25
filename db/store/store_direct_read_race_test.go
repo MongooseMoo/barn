@@ -83,7 +83,7 @@ func TestDirectReadsRaceWritersAndCommits(t *testing.T) {
 					d.FindParentVerb(id, "go")
 					d.ObjectByteEstimate(id)
 				}
-				d.HasDuplicateDefinedPropertyAmong([]types.ObjID{parent, room})
+				d.HasDuplicatePropertyInAncestry([]types.ObjID{parent, room})
 				d.MaxObject()
 				d.ReadTimestamp()
 				d.ExpandAnonymousReachability(map[types.ObjID]struct{}{}, map[types.ObjID]struct{}{anon: {}})
