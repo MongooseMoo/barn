@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run real flight and magic in a private, hash-pinned Mongoose checkpoint copy."""
+"""Run real flight, magic or the world's own tests in a private, hash-pinned Mongoose copy."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -342,9 +343,13 @@ def arguments(argv=None):
     parser.add_argument("--go-cpu-seconds", type=int, default=0)
     parser.add_argument("--sound-db", type=Path, required=True)
     parser.add_argument("--sound-db-sha256", required=True)
+    parser.add_argument("--world-files", type=Path,
+                        help="tar of the world's files/ directory (mongoose-ops local/world_files.py); its executables are left out")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--source-commit")
-    parser.add_argument("--scenario", choices=("both", "flight", "magic"), default="both")
+    parser.add_argument("--scenario", choices=("both", "flight", "magic", "suites"), default="both",
+                        help="both is flight and magic; suites runs the world's own tests")
+    parser.add_argument("--suites", default="all", help="for --scenario suites: all, a share such as 2/6, or #N,#N")
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--deadline-seconds", type=float, default=120)
     parser.add_argument("--warmup-seconds", type=float, default=30)
@@ -446,6 +451,11 @@ def main():
         manifest["sound_catalog"] = offline.prepare_sound_catalog(options.sound_db, options.sound_db_sha256, options.run_dir)
         manifest["immutable_inputs"]["sound_catalog"] = {
             "path": str(options.sound_db.resolve()), "sha256": manifest["sound_catalog"]["source_sha256"]}
+        if options.world_files:
+            # The sound catalog is already in place and stays the one named.
+            subprocess.run(["tar", "-xf", str(options.world_files.resolve(strict=True)), "-C", str(options.run_dir),
+                            "--no-same-owner", "--skip-old-files", "--exclude=executables"], check=True)
+            manifest["world_files"] = str(options.world_files)
         offline.adapt_bootstrap(bootstrap_executable, options.run_dir)
         proxy, user, password = offline.bench.bootstrap_control_account(options.run_dir, database, options.port)
         manifest["prepared_database_sha256"] = offline.bench.sha256_file(database)

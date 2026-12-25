@@ -43,35 +43,11 @@ for t in (q)
       "estimated_bytes" -> t[10]]};
   endif
 endfor
-jobs = $sunnet_scheduler.scheduled_tasks;
-scheduled = {};
-overdue = 0;
-oldest = 0.0;
-examined = 0;
-for n in (jobs)
-  if (examined >= 500)
-    break;
-  endif
-  examined = examined + 1;
-  lag = max(0.0, now - n[3]);
-  if (lag > 0.0)
-    overdue = overdue + 1;
-  endif
-  oldest = max(oldest, lag);
-  if (length(scheduled) < 64)
-    scheduled = {@scheduled, ["id" -> n[2], "interval_s" -> n[1],
-      "due_in_s" -> n[3] - now, "programmer" -> tostr(n[4]),
-      "receiver" -> tostr(n[12]), "verb" -> n[13]]};
-  endif
-endfor
 return generate_json(["server_time" -> now, "queued_count" -> queue_count,
   "queue_inspection_limited" -> (queue_count > 500),
   "queued_shown" -> length(rows), "queued_estimated_bytes" -> bytes,
   "groups" -> groups, "group_overflow" -> overflow, "queued" -> rows,
-  "scheduled_count" -> length(jobs), "scheduled_shown" -> length(scheduled),
-  "scheduled_examined" -> examined, "scheduled_inspection_limited" -> (length(jobs) > examined),
-  "scheduled_overdue" -> overdue, "oldest_scheduled_lag_s" -> oldest,
-  "scheduled" -> scheduled, "current_cycle" -> $space_objects.universe.current_cycle,
+  "current_cycle" -> $space_objects.universe.current_cycle,
   "universe_cycling" -> $space_objects.universe.cycling]);
 """
 
@@ -327,8 +303,7 @@ def main():
         if "moo_state" in record["summary"]:
             moo = record["summary"]["moo_state"]
             summary["moo"] = {k: moo[k] for k in (
-                "queued_count", "queued_shown", "scheduled_count", "scheduled_overdue",
-                "oldest_scheduled_lag_s", "current_cycle", "universe_cycling")}
+                "queued_count", "queued_shown", "current_cycle", "universe_cycling")}
             summary["queued_groups"] = moo["groups"]
         summary["remote_exit"] = record["remote_exit"]
         summary["evidence"] = str(args.out.resolve())
