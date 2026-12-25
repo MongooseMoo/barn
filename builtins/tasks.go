@@ -726,14 +726,17 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	var lastInputTaskID, inputBytes int64
 	usage := int64(-1)
 	offline := false
+	var handler types.ObjID
+	var suspended, holdInput, disableOOB bool
 	if conn == nil {
-		inputBytes, usage, lastInputTaskID, offline = offlineInput(ctx, target)
+		var info OfflineInput
+		info, offline = offlineInput(ctx, target)
+		inputBytes, usage, lastInputTaskID = info.Bytes, info.Usage, info.LastInputTaskID
+		handler, holdInput, disableOOB = info.Handler, info.HoldInput, info.DisableOOB
 	}
 	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline {
 		return types.Ok(types.NewInt(0))
 	}
-	var handler types.ObjID
-	var suspended, holdInput, disableOOB bool
 	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			lastInputTaskID = inputConn.LastInputTaskID()
@@ -750,7 +753,6 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			inputBytes, usage = observer.QueueInputInfo(target, connectionID)
 		}
 	}
-	inputBytes += ctx.Session.heldInputBytes(target)
 	if activeBackground {
 		usage = max(usage, backgroundUsage)
 	}

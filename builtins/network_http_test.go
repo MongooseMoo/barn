@@ -471,9 +471,7 @@ func TestPrepareHTTPReadReturnsZeroAfterInvalidBinaryInput(t *testing.T) {
 	r := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}}).Session
 
 	r.setConnectionOption(int64(player), nil, "hold-input", types.NewInt(1))
-	if handled, _ := r.HandleHeldInput(player, int64(player), "~ZZ~!!", false); !handled {
-		t.Fatal("expected held input to be intercepted")
-	}
+	bufferHTTPInput(r.getOrCreateHeldHTTPInput(player), "~ZZ~!!")
 
 	readTask := task.NewState(99, player, 1000, 5)
 	value, complete := r.prepareHTTPRead(player, int64(player), "request", readTask)
@@ -497,7 +495,7 @@ func TestPrepareHTTPReadPublishesSuspendedWaiter(t *testing.T) {
 	}
 
 	const request = "GET /pending HTTP/1.1~0D~0A~0D~0A"
-	if handled, _ := ctx.Session.HandleHeldInput(7, 7, request, false); !handled {
+	if !ctx.Session.FeedHTTPReader(7, 7, request) {
 		t.Fatalf("input missed the registered waiter with task state %s", ctx.Task.GetState())
 	}
 	if got := ctx.Task.GetState(); got != task.TaskQueued {
@@ -520,8 +518,11 @@ func TestReadHTTPConcurrentInput(t *testing.T) {
 		handled := make(chan bool)
 		go func() {
 			<-start
-			ok, _ := ctx.Session.HandleHeldInput(7, 7, request, false)
-			handled <- ok
+			// The queue keeps the line until a task reads.
+			for !ctx.Session.FeedHTTPReader(7, 7, request) {
+				runtime.Gosched()
+			}
+			handled <- true
 		}()
 
 		close(start)
@@ -570,9 +571,7 @@ func TestKilledHTTPReadClearsBufferAndAllowsFreshParse(t *testing.T) {
 	r := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 8}}).Session
 
 	r.setConnectionOption(int64(player), nil, "hold-input", types.NewInt(1))
-	if handled, _ := r.HandleHeldInput(player, int64(player), "GET /1~0D~0Aone: two~0D~0A", false); !handled {
-		t.Fatal("expected partial input to be intercepted")
-	}
+	bufferHTTPInput(r.getOrCreateHeldHTTPInput(player), "GET /1~0D~0Aone: two~0D~0A")
 
 	stalled := task.NewState(101, player, 1000, 5)
 	if value, complete := r.prepareHTTPRead(player, int64(player), "request", stalled); complete {
@@ -580,9 +579,7 @@ func TestKilledHTTPReadClearsBufferAndAllowsFreshParse(t *testing.T) {
 	}
 	r.CancelHTTPReadTask(stalled.ID)
 
-	if handled, _ := r.HandleHeldInput(player, int64(player), "GET /2~0D~0Afoo: bar~0D~0A~0D~0A", false); !handled {
-		t.Fatal("expected fresh input to be intercepted")
-	}
+	bufferHTTPInput(r.getOrCreateHeldHTTPInput(player), "GET /2~0D~0Afoo: bar~0D~0A~0D~0A")
 
 	fresh := task.NewState(102, player, 1000, 5)
 	value, complete := r.prepareHTTPRead(player, int64(player), "request", fresh)
@@ -633,7 +630,7 @@ func TestReadHTTPCaseInsensitiveTypeAndPermBeforeInvarg(t *testing.T) {
 	if result := builtinReadHTTP(authCtx, []types.Value{types.NewStr("REQUEST"), types.NewObj(7)}); result.Flow != types.FlowSuspend {
 		t.Fatalf("read_http(REQUEST, #7) = %#v, want suspend", result)
 	}
-	if handled, _ := authCtx.Session.HandleHeldInput(7, 7, "GET /upper HTTP/1.1~0D~0A~0D~0A", false); !handled {
+	if !authCtx.Session.FeedHTTPReader(7, 7, "GET /upper HTTP/1.1~0D~0A~0D~0A") {
 		t.Fatal("expected input to be handled by uppercase REQUEST waiter")
 	}
 	if got := mustStringAt(t, mustMapValue(t, authCtx.Task.WakeValue), "uri"); got != "/upper" {
@@ -812,7 +809,7 @@ func TestParseHTTPHeaderOverflowAndBodyLimits(t *testing.T) {
 	t.Run("bufferHTTPInputWithLimit caps total buffer without unbounded append", func(t *testing.T) {
 		state := &httpHeldInput{}
 		huge := strings.Repeat("a", httpMaxHeaderSize+2048)
-		bufferHTTPInputWithLimit(state, huge, false, 1024)
+		bufferHTTPInputWithLimit(state, huge, 1024)
 		if len(state.buffer) != 0 {
 			t.Fatalf("expected buffer cleared on overflow, got %d bytes", len(state.buffer))
 		}
