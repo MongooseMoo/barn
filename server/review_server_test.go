@@ -39,7 +39,7 @@ func TestLoginWithoutCallbackStaysPrelogin(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	conn.SetListener(10, 7789, true)
 
-	s.dispatchLoginCommand(conn, "hello")
+	s.dispatchLoginCommand(conn, types.ObjID(-conn.ID), "hello")
 	if player := conn.inputPlayer(); conn.IsLoggedIn() || player != types.ObjID(-conn.ID) {
 		t.Fatalf("connection with no login callback has player #%d, want pre-login connection identity", player)
 	}

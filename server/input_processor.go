@@ -657,9 +657,6 @@ func (p *InputProcessor) hasLineToRun(lane *inputLane, player types.ObjID, conne
 // laneLocked returns the lane that has the lines of player's queue and the
 // number it goes by, or nil. It requires workersMu.
 func (p *InputProcessor) laneLocked(player types.ObjID, connectionID int64) (*inputLane, int64) {
-	if connectionID == 0 && player < 0 {
-		connectionID = int64(player)
-	}
 	lane := p.workers[connectionID]
 	if lane != nil && lane.offline {
 		return p.workers[0], 0
@@ -893,9 +890,6 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 			continue
 		}
 		worker.Close()
-		if connID < 0 && p.retireForcedLane(connID, ch) {
-			return
-		}
 		if connID == 0 {
 			p.wakeDrainedReaders()
 		}
@@ -908,24 +902,22 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 }
 
 func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time.Duration) (takenInput, bool) {
-	if connID >= 0 {
-		lane.mu.Lock()
-		if p.ctx.Err() != nil {
-			lane.mu.Unlock()
-			return takenInput{}, false
-		}
-		// Read the channel first. A prior receive still bound for this lane
-		// cannot complete its transfer while we hold the lane lock.
-		if len(p.inputQueue) == 0 && !p.routingIngress.Load() {
-			next := p.nextInput(lane, connID)
-			if next.index < 0 || !lane.pending()[next.index].IsDisconnect {
-				input, ok := lane.dequeue(next, elapsed)
-				lane.mu.Unlock()
-				return input, ok
-			}
-		}
+	lane.mu.Lock()
+	if p.ctx.Err() != nil {
 		lane.mu.Unlock()
+		return takenInput{}, false
 	}
+	// Read the channel first. A prior receive still bound for this lane
+	// cannot complete its transfer while we hold the lane lock.
+	if len(p.inputQueue) == 0 && !p.routingIngress.Load() {
+		next := p.nextInput(lane, connID)
+		if next.index < 0 || !lane.pending()[next.index].IsDisconnect {
+			input, ok := lane.dequeue(next, elapsed)
+			lane.mu.Unlock()
+			return input, ok
+		}
+	}
+	lane.mu.Unlock()
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	if p.ctx.Err() != nil {
@@ -937,24 +929,10 @@ func (p *InputProcessor) dequeueLane(connID int64, lane *inputLane, elapsed time
 	return lane.dequeue(p.nextInput(lane, connID), elapsed)
 }
 
-// retireForcedLane drops a lane that has only forced login lines, and so gets
-// no disconnect, once it is empty.
-func (p *InputProcessor) retireForcedLane(connID int64, lane *inputLane) bool {
-	p.workersMu.Lock()
-	defer p.workersMu.Unlock()
-	lane.mu.Lock()
-	defer lane.mu.Unlock()
-	if p.ctx.Err() == nil && (len(lane.pending()) != 0 || lane.isFrozen()) {
-		return false
-	}
-	delete(p.workers, connID)
-	return true
-}
-
 // nextEvent is what a lane's worker is to take now.
 type nextEvent struct {
 	index int // in pending(), or -1
-	held  int // how many lines before it hold-input keeps
+	held  int // how many lines before it stay queued
 	rules inputRules
 }
 
@@ -964,7 +942,7 @@ type nextEvent struct {
 func (p *InputProcessor) nextInput(lane *inputLane, connID int64) nextEvent {
 	pending := lane.pending()
 	if len(pending) == 0 || lane.isFrozen() ||
-		connID >= 0 && p.holding.Load() && !slices.ContainsFunc(pending, isNotLine) {
+		p.holding.Load() && !slices.ContainsFunc(pending, isNotLine) {
 		return nextEvent{index: -1}
 	}
 	var rules inputRules
@@ -975,6 +953,7 @@ func (p *InputProcessor) nextInput(lane *inputLane, connID int64) nextEvent {
 			return nextEvent{index: i, held: held}
 		}
 		if lane.closing {
+			held++
 			continue
 		}
 		if !known || connID == 0 && input.Player != pending[i-1].Player {
@@ -1116,10 +1095,6 @@ func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.C
 		p.processLoginTimeout(input)
 		return true
 	}
-	if input.ConnID < 0 && input.Player < 0 {
-		p.forcePhantomLogin(input.Player, input.Line)
-		return true
-	}
 	// Toast chooses do_login_task or do_command_task when the queued line runs,
 	// from the connection's player at that moment (tasks.cc run_ready_tasks),
 	// not when the line was read: a login slice that yielded can log the
@@ -1139,11 +1114,8 @@ func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.C
 			return true
 		}
 		if conn.ctx.Err() != nil {
-			if input.Player < 0 {
-				return true
-			}
-			// Toast runs the rest after user_disconnected, on the queue of the
-			// player who has no connection any more (server.cc main_loop).
+			// Toast runs the rest after user_disconnected, on the same queue,
+			// which has no connection any more (server.cc main_loop).
 			p.markClosing(input.ConnID)
 			return false
 		}
@@ -1238,9 +1210,6 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	// task inline inside the calling task's builtin; once the caller held the
 	// commit gate (its irreversible-effect boundary) and the resumed slice took
 	// the gate too, the server deadlocked and no connection could log in again.
-	if player < 0 && connID == 0 {
-		connID = int64(player)
-	}
 	var onRemoved func()
 	if connID == 0 {
 		onRemoved = p.addOfflineLine(player)
@@ -1256,15 +1225,6 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	})
 }
 
-func (p *InputProcessor) forcePhantomLogin(player types.ObjID, line string) {
-	words := command.CommandWordList(line)
-	args := make([]types.Value, len(words))
-	for i, word := range words {
-		args[i] = types.NewStr(word)
-	}
-	p.runtime.CallVerbWithArgstr(types.ObjID(0), "do_login_command", args, player, line)
-}
-
 func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	cm := p.connManager
 	if cm == nil {
@@ -1276,10 +1236,10 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 		return
 	}
 
-	wasLoggedIn := conn.IsLoggedIn()
-	player := conn.GetPlayer()
+	// A connection that has not logged in goes by its negative number.
+	player := conn.inputPlayer()
 	handler := conn.ListenerObject()
-	if wasLoggedIn && cm.GetConnection(player) == conn {
+	if cm.GetConnection(player) == conn {
 		// The lines are the player's before the connection stops being it, so
 		// that a task finds them on one or the other.
 		defer p.keepLinesOffline(conn, player)()
@@ -1288,14 +1248,10 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	cm.mu.Lock()
 	delete(cm.connections, conn.ID)
 	replacementActive := false
-	if wasLoggedIn {
-		if mapped := cm.playerConns[player]; mapped == conn {
-			delete(cm.playerConns, player)
-		} else {
-			replacementActive = mapped != nil
-		}
-	} else if mapped := cm.playerConns[types.ObjID(-conn.ID)]; mapped == conn {
-		delete(cm.playerConns, types.ObjID(-conn.ID))
+	if mapped := cm.playerConns[player]; mapped == conn {
+		delete(cm.playerConns, player)
+	} else {
+		replacementActive = mapped != nil
 	}
 	cm.mu.Unlock()
 
@@ -1308,15 +1264,8 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 
 	conn.SetLoginTaskID(0)
 
-	if wasLoggedIn {
-		trace.Connection("DISCONNECT", conn.ID, player)
-	} else {
-		trace.Connection("DISCONNECT", conn.ID, types.ObjID(-conn.ID))
-	}
+	trace.Connection("DISCONNECT", conn.ID, player)
 
-	if !wasLoggedIn {
-		player = types.ObjID(-conn.ID)
-	}
 	if hook := conn.getDisconnectHook(); hook != "" {
 		p.callUserHook(handler, hook, player)
 	}
@@ -1332,7 +1281,7 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 		p.runtime.Session().CloseHeldHTTPInput(player)
 	}
 	// Lines that are left go to the reader first; see wakeDrainedReaders.
-	if !replacementActive && cm.GetConnection(player) == nil && (!wasLoggedIn || !p.HasPendingInput(player, 0)) {
+	if !replacementActive && cm.GetConnection(player) == nil && !p.HasPendingInput(player, 0) {
 		p.runtime.WakeReadersFor(player)
 	}
 	conn.markDisconnected()
@@ -1346,7 +1295,7 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 		return
 	}
 
-	conn := cm.getConnectionByConnID(input.ConnID)
+	conn := p.inputConnection(input)
 	if conn == nil {
 		return
 	}
@@ -1362,7 +1311,7 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 	if !ok {
 		return
 	}
-	p.dispatchLoginCommand(conn, line)
+	p.dispatchLoginCommand(conn, input.Player, line)
 }
 
 // dispatchLoginCommand runs the listener's do_login_command as a registered,
@@ -1370,7 +1319,7 @@ func (p *InputProcessor) processPreLogin(input command.InputEvent) {
 // (username, password, ...); each read() suspends and resumes the same task.
 // Only a return before suspension can log in implicitly. A resumed task can
 // use switch_player(); its eventual return value is ignored.
-func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
+func (p *InputProcessor) dispatchLoginCommand(conn *Connection, connID types.ObjID, line string) {
 	handler := conn.ListenerObject()
 	if errCode := p.store.DirectTxn().ObjectExists(handler); errCode != types.E_NONE {
 		return
@@ -1380,7 +1329,6 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 		return
 	}
 
-	connID := types.ObjID(-conn.ID)
 	words := command.CommandWordList(line)
 	args := make([]types.Value, len(words))
 	for i, word := range words {
@@ -1404,7 +1352,8 @@ func (p *InputProcessor) dispatchLoginCommand(conn *Connection, line string) {
 		}
 		// Don't log in a connection that has since disconnected (the live conn
 		// for this connID was removed/replaced): that would resurrect a dead
-		// connection or hijack a recycled connID.
+		// connection or hijack a recycled connID. The queue it left is never
+		// that connection (tasks.cc do_login_task tests tq->connected).
 		if p.connManager == nil || p.connManager.getConnectionByConnID(conn.ID) != conn {
 			return
 		}
