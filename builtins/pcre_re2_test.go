@@ -76,6 +76,29 @@ func TestPcreRE2TranslateLiteralBrace(t *testing.T) {
 	}
 }
 
+// Issue #2595: Go reads a repeat count with a leading zero as literal text,
+// where PCRE2 reads it as a count, so such a pattern stays with PCRE2.
+func TestPcreRE2LeadingZeroCount(t *testing.T) {
+	for _, pattern := range []string{`(5*){055}`, `a{01}`, `a{1,05}`, `a{00,}`} {
+		if form, ok := pcreRE2Translate(pattern, false); ok {
+			t.Errorf("pcreRE2Translate(%q) = %q, want refusal", pattern, form.pattern)
+		}
+	}
+	for pattern, want := range map[string]string{`a{0}`: `a{0}`, `a{0,}`: `a{0,}`, `a{1,0}`: `a{1,0}`, `a{10,20}`: `a{10,20}`} {
+		if form, ok := pcreRE2Translate(pattern, false); !ok || form.pattern != want {
+			t.Errorf("pcreRE2Translate(%q) = %q, %v; want %q", pattern, form.pattern, ok, want)
+		}
+	}
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	for _, tc := range []struct{ pattern, subject string }{
+		{"({{h|^lb{|5*l555{j{|5*|5*{{{55{{{{(b)>){055}||5{55555|5(5b)", "jgJ/"},
+		{"x(a){02}y", "xaay"},
+		{"x(a){1,03}y", "xaaay"},
+	} {
+		pcreMatchBothEngines(t, ctx, tc.pattern, tc.subject, false, false)
+	}
+}
+
 func TestPcreRE2PrefilterDropsLookaround(t *testing.T) {
 	for pattern, want := range map[string]string{
 		mongooseURLPattern:  `(?:\w+://|www\.)[^ ,.?!#%=+][^ ]*`,
