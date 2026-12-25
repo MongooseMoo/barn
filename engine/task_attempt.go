@@ -458,7 +458,8 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 					slog.Bool("retryable_task", retryState.canRetry),
 					slog.Bool("live_store_mutated", ctx.LiveStoreMutated),
 					slog.Bool("irreversible_side_effect", ctx.IrreversibleSideEffect),
-					slog.Int("attempt", attempt))
+					slog.Int("attempt", attempt),
+					slog.String("stale_reads", ctx.StoreTxn.StaleReads(8)))
 			}
 			result = types.Err(errCode)
 			t.Result = result

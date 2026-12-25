@@ -260,10 +260,10 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 			continue
 		}
 		tx.dropStagedSlotsNotKept(obj, w, objID, oldParents, object)
-		// The replay stamps versions a read of a staged slot never records; the
-		// view keeps the live ones it adopted (as ApplyStagedObjectWrites does).
+		// The view keeps the live object versions it adopted, as in
+		// ApplyStagedObjectWrites.
 		version, shapeVersion := obj.propertyVersion, obj.propertyShapeVersion
-		tx.applyTailWrites(obj, w, tx.readTS, true)
+		tx.replayTailWrites(obj, w)
 		obj.propertyVersion, obj.propertyShapeVersion = version, shapeVersion
 	}
 	return types.E_NONE

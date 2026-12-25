@@ -2,7 +2,9 @@ package store
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -538,6 +540,30 @@ func (tx *StoreTxn) Conflicts() []ReadConflict {
 		out[i].retryPart = nil
 	}
 	return out
+}
+
+// StaleReads describes up to limit of the reads the last validation of tx found
+// stale, for a log line.
+func (tx *StoreTxn) StaleReads(limit int) string {
+	var out strings.Builder
+	conflicts := tx.Conflicts()
+	for i, c := range conflicts {
+		if i == limit {
+			fmt.Fprintf(&out, " and %d more", len(conflicts)-limit)
+			break
+		}
+		if i > 0 {
+			out.WriteByte(' ')
+		}
+		fmt.Fprintf(&out, "%s:#%d", c.Kind, c.ObjID)
+		if c.Name != "" {
+			out.WriteString("." + c.Name)
+		}
+		if c.Missing {
+			out.WriteString("(gone)")
+		}
+	}
+	return out.String()
 }
 
 // SetConflictLabel names the task tx runs for, for the census.
