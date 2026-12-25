@@ -180,24 +180,13 @@ type lifetimeOptionConn struct {
 func (c *lifetimeOptionConn) Done() <-chan struct{} { return c.done }
 func (c *lifetimeOptionConn) WakeInputReader()      { c.wakes++ }
 
-type optionDrainRecorder struct{ calls int }
-
-func (r *optionDrainRecorder) ForceInput(types.ObjID, string, bool, func()) {
-	r.calls++
-}
-
-func TestClosedOptionMutationSkipsWakeAndHeldDrain(t *testing.T) {
+func TestClosedOptionMutationSkipsWake(t *testing.T) {
 	const connectionID int64 = 91
 	done := make(chan struct{})
 	conn := &lifetimeOptionConn{stubConn: stubConn{id: connectionID}, done: done}
 	ctx := ctxWithConnManager(&stubConnManager{conn: conn})
 	setProgrammerWizard(ctx.Context, true)
-	forcer := &optionDrainRecorder{}
-	configureTestHost(ctx.Session, func(host *Host) { host.InputForcer = forcer })
 	ctx.Session.setConnectionOption(connectionID, done, "hold-input", types.NewInt(1))
-	if handled, _ := ctx.Session.HandleHeldInput(7, connectionID, "pending command", false); !handled {
-		t.Fatal("live fixture failed to hold input")
-	}
 	close(done)
 	ctx.Session.ForgetConnectionOptions(connectionID)
 	for _, option := range []struct {
@@ -215,11 +204,8 @@ func TestClosedOptionMutationSkipsWakeAndHeldDrain(t *testing.T) {
 	if _, exists := ctx.Session.runtime.connectionOptions.byConnection[connectionID]; exists {
 		t.Fatal("closed builtin recreated an option bag")
 	}
-	if conn.wakes != 0 || forcer.calls != 0 {
-		t.Fatalf("skipped mutations performed wakes=%d, forced inputs=%d", conn.wakes, forcer.calls)
-	}
-	if lines := ctx.Session.drainHeldCommands(7); len(lines) != 1 || lines[0] != "pending command" {
-		t.Fatalf("skipped mutation drained held commands: %q", lines)
+	if conn.wakes != 0 {
+		t.Fatalf("skipped mutations performed %d wakes", conn.wakes)
 	}
 }
 
@@ -356,7 +342,7 @@ func BenchmarkConnectionOptionConsumers(b *testing.B) {
 					case "Getter":
 						singleOptionResultSink = builtinConnectionOptions(ctx, getterArgs)
 					case "Input":
-						singleOptionBoolSink, _ = ctx.Session.HandleHeldInput(7, 7, "hello", false)
+						singleOptionBoolSink = ctx.Session.FeedHTTPReader(7, 7, "hello")
 					}
 				}
 				b.StopTimer()

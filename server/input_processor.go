@@ -1039,7 +1039,6 @@ func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.C
 			input.Complete()
 		}
 	}()
-	defer input.Complete()
 	input.Diagnostic.Dequeued()
 	if input.UserHook != "" {
 		if input.After != nil {

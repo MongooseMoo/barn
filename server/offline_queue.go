@@ -131,6 +131,12 @@ func (p *InputProcessor) keepLinesOffline(conn *Connection, player types.ObjID) 
 // discardOfflineInput drops the queue that a player had without a connection,
 // as a login does (tasks.cc do_login_task, bf_switch_player).
 func (p *InputProcessor) discardOfflineInput(player types.ObjID) {
+	p.offlineMu.Lock()
+	queue := p.offline[player]
+	p.offlineMu.Unlock()
+	if queue == nil {
+		return
+	}
 	for _, input := range p.drainPendingInputs(player, 0) {
 		input.Complete()
 	}
@@ -155,7 +161,8 @@ func (p *InputProcessor) wakeDrainedReaders() {
 }
 
 // inputConnection is the connection a line runs on: the one it arrived on, or
-// the queue of a player without one.
+// the queue of a player without one. A login discards the lines still queued
+// for its player (tasks.cc do_login_task), so a line that met one has none.
 func (p *InputProcessor) inputConnection(input command.InputEvent) *Connection {
 	cm := p.connManager
 	if cm == nil {
@@ -163,6 +170,9 @@ func (p *InputProcessor) inputConnection(input command.InputEvent) *Connection {
 	}
 	if input.ConnID != 0 {
 		return cm.getConnectionByConnID(input.ConnID)
+	}
+	if cm.GetConnection(input.Player) != nil {
+		return nil
 	}
 	p.offlineMu.Lock()
 	defer p.offlineMu.Unlock()

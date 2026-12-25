@@ -156,7 +156,13 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 			queued.expect("ticking")
 			old.runtime.Session().RestoreConnectionOptions(3, map[string]types.Value{
 				"flush-command": types.NewStr(".f"), "disable-oob": types.NewInt(1)})
-			old.runtime.Session().RestoreHeldCommands(map[types.ObjID][]string{3: {"held"}})
+			// A player without a connection has a line that hold-input keeps.
+			forced := old.input.addOfflineLine(5)
+			old.input.offlineMu.Lock()
+			old.input.offline[5].hold = true
+			old.input.offlineMu.Unlock()
+			old.input.ForceInput(5, "held", false, nil)
+			forced()
 
 			// Hold the lanes early, so that the commands below wait in one.
 			old.input.holding.Store(true)
@@ -228,8 +234,8 @@ func TestHandoverCarriesOnWhereTheOldServerStopped(t *testing.T) {
 			if options["flush-command"].Str() != ".f" || options["disable-oob"].Int() != 1 {
 				t.Errorf("options: %v", options)
 			}
-			if held := serving.runtime.Session().HeldCommands()[3]; len(held) != 1 || held[0] != "held" {
-				t.Errorf("held commands: %q", held)
+			if held := serving.input.FlushPendingInput(5, 0); len(held) != 1 || held[0] != "held" {
+				t.Errorf("held lines: %q", held)
 			}
 			if !refused {
 				// Stopping the old server must not reach the moved connections.

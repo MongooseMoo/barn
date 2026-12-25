@@ -18,14 +18,14 @@ func TestRuntimeKillDropsPendingHTTPReadBytes(t *testing.T) {
 	})
 	code := `return read_http("request", #5)["uri"];`
 	target := suspendRowTarget(t, rt, 6100, player, code)
-	if handled, _ := rt.Session().HandleHeldInput(player, connectionID, "GET /old HTTP/1.1~0D~0A", false); !handled {
+	if !rt.Session().FeedHTTPReader(player, connectionID, "GET /old HTTP/1.1~0D~0A") {
 		t.Fatal("first reader did not accept the incomplete request")
 	}
 	if err := rt.KillTask(target.ID, player); err != nil {
 		t.Fatal(err)
 	}
 	fresh := suspendRowTarget(t, rt, 6101, player, code)
-	if handled, _ := rt.Session().HandleHeldInput(player, connectionID, "GET /fresh HTTP/1.1~0D~0A~0D~0A", false); !handled {
+	if !rt.Session().FeedHTTPReader(player, connectionID, "GET /fresh HTTP/1.1~0D~0A~0D~0A") {
 		t.Fatal("second reader did not accept the fresh request")
 	}
 	rt.ProcessReadyTasks()

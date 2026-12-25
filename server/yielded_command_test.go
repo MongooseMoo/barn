@@ -50,7 +50,7 @@ func TestInputOrderAtYin(t *testing.T) {
 			worker := rt.NewCommandWorker()
 			defer worker.Close()
 			for _, line := range lines {
-				p.processInputOnWorker(command.InputEvent{ConnID: conn.ID, Line: line}, worker)
+				p.processInputOnWorker(takenInput{InputEvent: command.InputEvent{ConnID: conn.ID, Line: line}}, worker)
 			}
 			want := append([]string{p.connectMessage(), "welcome"}, lines[1:]...)
 			if got := transport.writtenLines(); !slices.Equal(got, want) {

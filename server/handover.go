@@ -315,7 +315,15 @@ func (p *InputProcessor) restoreLines(connectionID int64, lines []waitingLine, b
 			input.ReleaseBytes, input.ReservedBytes = buffer.release, line.Reserved
 		}
 		if connectionID == 0 {
-			input.OnRemoved = p.addOfflineLine(line.Player)
+			// Its queue came along, with the options that it had.
+			p.offlineMu.Lock()
+			queue := p.offline[line.Player]
+			if queue == nil {
+				queue = newOfflineQueue(line.Player)
+				p.offline[line.Player] = queue
+			}
+			input.OnRemoved = p.countOfflineLineLocked(line.Player, queue)
+			p.offlineMu.Unlock()
 		}
 		p.dispatch(input)
 	}

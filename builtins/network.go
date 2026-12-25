@@ -1058,11 +1058,11 @@ func takeHTTPMessageWithLimit(state *httpHeldInput, kind string, maxBodyBytes in
 	return value, complete
 }
 
-func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
-	bufferHTTPInputWithLimit(state, line, atFront, defaultMaxStringConcat)
+func bufferHTTPInput(state *httpHeldInput, line string) {
+	bufferHTTPInputWithLimit(state, line, defaultMaxStringConcat)
 }
 
-func bufferHTTPInputWithLimit(state *httpHeldInput, line string, atFront bool, maxBodyBytes int) {
+func bufferHTTPInputWithLimit(state *httpHeldInput, line string, maxBodyBytes int) {
 	decoded, invalid := decodeBinaryString(line)
 	if invalid {
 		state.invalidCount++
@@ -1089,16 +1089,10 @@ func bufferHTTPInputWithLimit(state *httpHeldInput, line string, atFront bool, m
 		state.parser = httpMessageParser{}
 		return
 	}
-	if atFront {
-		state.parser = httpMessageParser{}
-		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
+	allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
+	state.buffer = append(state.buffer, decoded...)
+	if allocated || state.bufferCapacity == 0 {
 		state.bufferCapacity = cap(state.buffer)
-	} else {
-		allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
-		state.buffer = append(state.buffer, decoded...)
-		if allocated || state.bufferCapacity == 0 {
-			state.bufferCapacity = cap(state.buffer)
-		}
 	}
 }
 
@@ -1140,7 +1134,7 @@ func (r *Session) FeedHTTPReader(player types.ObjID, connectionID int64, line st
 		if len(state.waiters) == 0 {
 			return nil, false
 		}
-		bufferHTTPInputWithLimit(state, line, false, r.httpMaxBodyBytes())
+		bufferHTTPInputWithLimit(state, line, r.httpMaxBodyBytes())
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
 	for _, wake := range wakes {
