@@ -170,19 +170,10 @@ func (vm *VM) visitValues(visit valueVisitor) {
 	for _, value := range vm.PendingFinalizations {
 		visit(value, valueRootPendingFinalization)
 	}
-	visit(vm.yieldResult.Val, valueRootLive)
-	for _, activation := range vm.yieldResult.CallStack {
-		visit(activation.ThisValue, valueRootLive)
-		for _, value := range activation.Args {
-			visit(value, valueRootLive)
-		}
-		visit(activation.RuntimeVariables, valueRootLive)
-		if snapshot := activation.RuntimeVariableSnapshot; snapshot != nil {
-			for _, value := range snapshot.Values {
-				visit(value, valueRootLive)
-			}
-		}
+	if vm.uncaughtError != nil {
+		visitResultValues(vm.uncaughtError, visit)
 	}
+	visitResultValues(&vm.yieldResult, visit)
 	if fork := vm.yieldResult.ForkInfo; fork != nil {
 		visit(fork.ThisValue, valueRootLive)
 		for _, value := range fork.Variables {
@@ -198,6 +189,22 @@ func (vm *VM) visitValues(visit valueVisitor) {
 	}
 	if vm.Task != nil {
 		visit(vm.Task.GetTaskLocal(), valueRootLive)
+	}
+}
+
+func visitResultValues(result *types.Result, visit valueVisitor) {
+	visit(result.Val, valueRootLive)
+	for _, activation := range result.CallStack {
+		visit(activation.ThisValue, valueRootLive)
+		for _, value := range activation.Args {
+			visit(value, valueRootLive)
+		}
+		visit(activation.RuntimeVariables, valueRootLive)
+		if snapshot := activation.RuntimeVariableSnapshot; snapshot != nil {
+			for _, value := range snapshot.Values {
+				visit(value, valueRootLive)
+			}
+		}
 	}
 }
 

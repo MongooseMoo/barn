@@ -36,14 +36,14 @@ type waifRep struct {
 	owner    ObjID // the waif's owner (the programmer who created it)
 	// mu guards properties: concurrently running tasks can reach one waif
 	// through a shared property value.
-	mu          sync.RWMutex
-	properties  map[string]Value  // property values
-	loadedNames map[string]string // restored definition identities until first attachment
-	domain      *WaifDomain
-	pending     *publication.Record // visibility of the last image, while being installed
-	images      []*WaifImage        // oldest to newest; each published image is immutable
-	recycled    atomic.Bool         // finalizer has started, including a suspended callback
-	tag         FinalizerTag        // creating task and escape state (finalizer_tag.go)
+	mu         sync.RWMutex
+	properties map[string]Value // property values
+	layout     *WaifLayout      // restored class definitions until first attachment
+	domain     *WaifDomain
+	pending    *publication.Record // visibility of the last image, while being installed
+	images     []*WaifImage        // oldest to newest; each published image is immutable
+	recycled   atomic.Bool         // finalizer has started, including a suspended callback
+	tag        FinalizerTag        // creating task and escape state (finalizer_tag.go)
 }
 
 // BeginWaifRecycle claims the one finalizer invocation for this identity.
@@ -116,30 +116,26 @@ func (v Value) GetProperty(name string) (Value, bool) {
 // SetProperty initializes a detached WAIF during construction or deserialization.
 // Once a store owns the value, writes must use its transaction publication API.
 func (v Value) SetProperty(name string, value Value) Value {
-	return v.setDetachedProperty(name, value, "")
-}
-
-// SetLoadedWaifProperty restores an override with its original class
-// definition string. The folded key alone cannot identify a redefinition.
-func (v Value) SetLoadedWaifProperty(name string, value Value, definition string) {
-	v.setDetachedProperty(name, value, definition)
-}
-
-func (v Value) setDetachedProperty(name string, value Value, definition string) Value {
 	w := v.waifRep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.domain != nil {
 		panic("SetProperty on store-owned WAIF: use StoreTxn.SetWaifProperty")
 	}
-	if definition != "" {
-		if w.loadedNames == nil {
-			w.loadedNames = make(map[string]string)
-		}
-		w.loadedNames[name] = definition
-	}
 	w.setLocked(name, value)
 	return v
+}
+
+// SetLoadedWaifLayout records the class definitions a restored WAIF's
+// properties were saved under.
+func (v Value) SetLoadedWaifLayout(layout *WaifLayout) {
+	w := v.waifRep()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.domain != nil {
+		panic("SetLoadedWaifLayout on store-owned WAIF")
+	}
+	w.layout = layout
 }
 
 func (w *waifRep) setLocked(name string, value Value) {

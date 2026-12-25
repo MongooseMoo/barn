@@ -506,6 +506,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 			if !validLiveObject(child) {
 				continue
 			}
+			if images.creates(childID) {
+				queue = append(queue, childID)
+				continue
+			}
 			if actualName, existing, ok := child.properties.find(name); ok {
 				if existing.defined {
 					queue = append(queue, childID)
@@ -567,6 +571,10 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 			if !validLiveObject(child) {
 				continue
 			}
+			if images.creates(childID) {
+				queue = append(queue, childID)
+				continue
+			}
 			if actualName, prop, ok := child.properties.find(name); ok && !prop.defined {
 				child = images.own(child, prop.value.MayHoldFinalizable())
 				child.properties.remove(actualName)
@@ -619,7 +627,9 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 		}
 		for _, childID := range current.children.ids() {
 			if child := images.view(childID); validLiveObject(child) {
-				move(child)
+				if !images.creates(childID) {
+					move(child)
+				}
 				queue = append(queue, childID)
 			}
 		}

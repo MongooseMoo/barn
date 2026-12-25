@@ -130,7 +130,7 @@ func (m *TaskManager) GetQueuedTasks(programmer *types.ObjID) []*task.State {
 // programmer (Toast's num_bg_tasks).
 func (s *Runtime) OwnsQueuedTasks(programmer types.ObjID) bool {
 	for _, t := range s.taskManager.GetQueuedTasks(&programmer) {
-		if t.IsSuspendedInputReader() {
+		if t.WaitsOffQueue() {
 			continue
 		}
 		if _, owned := t.QueuedTaskSnapshot(&programmer, false, true); owned {

@@ -15,13 +15,13 @@ type WaifDomain struct{ _ byte }
 
 // WaifImage is an immutable property image owned by one publication clock.
 type WaifImage struct {
-	timestamp     uint64
-	structure     uint64
-	fields        map[string]uint64
-	properties    map[string]Value
-	propertyNames map[string]string
-	invalidClass  bool
-	shallowBytes  atomic.Int64 // cached ShallowBytes(nil): 0=unset, -1=nested, >0=bytes
+	timestamp    uint64
+	structure    uint64
+	fields       map[string]uint64
+	properties   map[string]Value
+	layout       *WaifLayout // the class definitions properties were last reconciled with
+	invalidClass bool
+	shallowBytes atomic.Int64 // cached ShallowBytes(nil): 0=unset, -1=nested, >0=bytes
 }
 
 func (i *WaifImage) Timestamp() uint64 { return i.timestamp }
@@ -66,19 +66,26 @@ func (i *WaifImage) VisitFinalizable(visit func(string, Value)) {
 }
 
 // Reconciled returns the image a WAIF's first access after a class change
-// leaves: the overrides keep accepts, given each one's name and definition
-// name. It is i itself when nothing is discarded.
-func (i *WaifImage) Reconciled(keep func(name, definition string) bool) *WaifImage {
+// leaves, given the class's layout. hasSlot reports whether the class has a
+// slot for an override neither layout lists. The result is i itself when
+// nothing is discarded.
+func (i *WaifImage) Reconciled(current *WaifLayout, hasSlot func(name string) bool) *WaifImage {
 	reconciled := i
-	for name := range i.properties {
-		if keep(name, i.propertyNames[name]) {
-			continue
+	drop := func(name string) {
+		if _, held := i.properties[name]; !held {
+			return
 		}
 		if reconciled == i {
 			reconciled = &WaifImage{timestamp: i.timestamp, structure: i.structure, fields: i.fields,
-				properties: maps.Clone(i.properties), propertyNames: i.propertyNames}
+				properties: maps.Clone(i.properties), layout: current}
 		}
 		delete(reconciled.properties, name)
+	}
+	i.layout.VisitDropped(current, drop)
+	for name := range i.properties {
+		if i.layout.Definition(name) == "" && current.Definition(name) == "" && !hasSlot(name) {
+			drop(name)
+		}
 	}
 	return reconciled
 }
@@ -96,8 +103,12 @@ var InvalidClassWaifImage = &WaifImage{invalidClass: true}
 // InvalidClass reports whether a WAIF access observed that the class was gone.
 func (i *WaifImage) InvalidClass() bool { return i.invalidClass }
 
-func (i *WaifImage) PropertyNames() map[string]string { return maps.Clone(i.propertyNames) }
-func (i *WaifImage) PropertyName(key string) string   { return i.propertyNames[key] }
+// Layout returns the class definitions the image's overrides were last
+// reconciled with, or nil when it has not been used with its class yet.
+func (i *WaifImage) Layout() *WaifLayout { return i.layout }
+
+// HasProperties reports whether the image holds any override.
+func (i *WaifImage) HasProperties() bool { return len(i.properties) != 0 }
 
 // ShallowBytes reports the byte size of this WAIF image when none of its
 // stored values can contain another WAIF, including unassigned overflow slots.
@@ -175,7 +186,7 @@ func (v Value) LatestWaifImage() *WaifImage {
 	if n := len(images); n != 0 {
 		return images[n-1]
 	}
-	return &WaifImage{properties: maps.Clone(w.properties), propertyNames: maps.Clone(w.loadedNames)}
+	return &WaifImage{properties: maps.Clone(w.properties), layout: w.layout}
 }
 
 // WaifImageAt attaches a detached value to a clock and selects its snapshot.
@@ -195,8 +206,8 @@ func (v Value) WaifImageAt(domain *WaifDomain, timestamp uint64) (*WaifImage, bo
 	defer w.mu.Unlock()
 	if w.domain == nil {
 		w.domain = domain
-		w.images = []*WaifImage{{properties: maps.Clone(w.properties), propertyNames: w.loadedNames}}
-		w.loadedNames = nil
+		w.images = []*WaifImage{{properties: maps.Clone(w.properties), layout: w.layout}}
+		w.layout = nil
 	}
 	return w.imageAtLocked(domain, timestamp)
 }
@@ -217,19 +228,19 @@ func (w *waifRep) imageAtLocked(domain *WaifDomain, timestamp uint64) (*WaifImag
 
 // PublishWaifImage is called under the owning store's publication lock after
 // validation. Copying the map prevents a transaction retaining a mutable alias.
-func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool) {
-	v.PublishWaifFields(domain, timestamp, properties, propertyNames, invalidClass, nil)
+func (v Value) PublishWaifImage(domain *WaifDomain, timestamp uint64, properties map[string]Value, layout *WaifLayout, invalidClass bool) {
+	v.PublishWaifFields(domain, timestamp, properties, layout, invalidClass, nil)
 }
 
 // PublishWaifFields merges a validated set of field writes into the current
 // image. A nil write set replaces the whole image and invalidates every field.
-func (v Value) PublishWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool, writes map[string]bool) {
-	v.PrepareWaifFields(domain, timestamp, properties, propertyNames, invalidClass, writes, nil)
+func (v Value) PublishWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, layout *WaifLayout, invalidClass bool, writes map[string]bool) {
+	v.PrepareWaifFields(domain, timestamp, properties, layout, invalidClass, writes, nil)
 }
 
 // PrepareWaifFields installs a replacement hidden until the shared
 // record becomes visible. A nil record publishes immediately.
-func (v Value) PrepareWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, propertyNames map[string]string, invalidClass bool, writes map[string]bool, record *publication.Record) *WaifImage {
+func (v Value) PrepareWaifFields(domain *WaifDomain, timestamp uint64, properties map[string]Value, layout *WaifLayout, invalidClass bool, writes map[string]bool, record *publication.Record) *WaifImage {
 	w := v.waifRep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -240,7 +251,7 @@ func (v Value) PrepareWaifFields(domain *WaifDomain, timestamp uint64, propertie
 	image := &WaifImage{timestamp: timestamp, structure: timestamp, invalidClass: invalidClass}
 	if writes == nil {
 		image.properties = maps.Clone(properties)
-		image.propertyNames = maps.Clone(propertyNames)
+		image.layout = layout
 	} else {
 		image.structure = prev.structure
 		image.fields = maps.Clone(prev.fields)
@@ -248,19 +259,17 @@ func (v Value) PrepareWaifFields(domain *WaifDomain, timestamp uint64, propertie
 			image.fields = make(map[string]uint64, len(writes))
 		}
 		image.properties = prev.Properties()
-		image.propertyNames = maps.Clone(prev.propertyNames)
+		// The writer validated its reads of the class, so prev's overrides
+		// stand under its layout too.
+		if image.layout = layout; layout == nil {
+			image.layout = prev.layout
+		}
 		for name, write := range writes {
 			if !write {
 				continue
 			}
 			image.fields[name] = timestamp
 			image.properties[name] = properties[name]
-			if token := propertyNames[name]; token != "" {
-				if image.propertyNames == nil {
-					image.propertyNames = make(map[string]string)
-				}
-				image.propertyNames[name] = token
-			}
 		}
 	}
 	w.images = append(w.images, image)

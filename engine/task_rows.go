@@ -36,16 +36,10 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 		case dbstore.TaskRowQueued:
 			var readier *task.State
 			var order task.Order
-			// Toast's do_resume puts the task straight on the ready queue: behind
-			// those already there, ahead of the tasks the resuming slice forked,
-			// which still wait to be moved to it.
 			readyAt := now
 			if by := s.taskManager.GetTask(row.By); by != nil && row.By != 0 {
 				readier = &by.State
-				var began time.Time
-				if order, began = by.Readied(); !began.IsZero() {
-					readyAt = began.Add(-1) // a clock tick can be long
-				}
+				order, readyAt = by.ReadiesAt()
 			} else {
 				if together == 0 {
 					together = task.NewOrder()

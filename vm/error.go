@@ -103,8 +103,18 @@ func (e VMException) Error() string {
 	return e.Code.String()
 }
 
+// reraisedError is an error a finished finally body lets continue. It unwinds
+// whatever the verb's d flag: the instruction that raised it was elsewhere
+// (Toast EOP_CONTINUE).
+type reraisedError struct{ err error }
+
+func (e reraisedError) Error() string { return e.err.Error() }
+
+func (e reraisedError) Unwrap() error { return e.err }
+
 // unreportedAbort carries no MOO error. A task.PendingAbort unwinds through
-// enclosing finally bodies after an uncaught error has already been reported.
+// enclosing finally bodies after an error nothing catches; vm.uncaughtError
+// holds that error, if any is still to be reported.
 // A task that explicitly kills itself skips those bodies (Toast FIN_ABORT).
 type unreportedAbort struct{ skipFinally bool }
 

@@ -39,7 +39,9 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	var connectionID, lastInputTaskID int64
 	offline := false
 	if conn == nil {
-		_, _, lastInputTaskID, offline = offlineInput(ctx, player)
+		var info OfflineInput
+		info, offline = offlineInput(ctx, player)
+		lastInputTaskID = info.LastInputTaskID
 	} else {
 		connectionID = conn.ConnectionID()
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
@@ -71,18 +73,16 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 			FlushPendingEffects(ctx)
 		}
 	}
-	if nonblocking || offline {
-		if line, ok := ctx.Session.takeHeldCommand(player); ok {
-			return types.Ok(types.NewStr(line))
-		}
-		if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
+	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
+	defer touchInput(ctx, player, connectionID)()
+	if offline && (queue == nil || !queue.HasPendingInput(player, connectionID)) {
+		return types.Err(types.E_INVARG) // tasks.cc is_out_of_input
+	}
+	if nonblocking {
+		if queue != nil {
 			if line, found := queue.ReadPendingInput(player, connectionID); found {
 				return types.Ok(types.NewStr(line))
 			}
-		}
-		if offline {
-			// No line can arrive (tasks.cc is_out_of_input).
-			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewInt(0))
 	}
@@ -92,12 +92,8 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	if mgr.FindReadingTaskState(player) != nil || ctx.Session.HasPendingHTTPRead(player) {
 		return types.Err(types.E_INVARG)
 	}
-	// hold-input keeps lines from becoming commands, not from a reader
-	// (tasks.cc make_reading_task; run_ready_tasks dequeues DQ_FIRST while
-	// reading). A line held before this call is the one read() returns.
-	if line, ok := ctx.Session.takeHeldCommand(player); ok {
-		return types.Ok(types.NewStr(line))
-	}
+	// The queue gives a line that already waits to the reader once this slice
+	// has ended, past hold-input (tasks.cc make_reading_task, run_ready_tasks).
 	t.SetReadingPlayer(player)
 	t.SuspendSeconds(-1)
 
@@ -122,9 +118,11 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
 	return publishOnCommit(ctx, "flush_input", func() {
-		lines := session.FlushHeldCommands(player)
+		defer touchInput(ctx, player, connectionID)()
+		session.FlushHTTPInput(player)
+		var lines []string
 		if queue != nil {
-			lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
+			lines = queue.FlushPendingInput(player, connectionID)
 		}
 		if report {
 			ReportFlushedInput(lines, func(line string) error {
@@ -155,7 +153,14 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
 		// Create the receipt only for the winning attempt, so a discarded
 		// force_input cannot leave the task waiting on an undeliverable line.
-		return publishOnCommit(ctx, "force_input", func() { forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx)) })
+		return publishOnCommit(ctx, "force_input", func() {
+			var connectionID int64
+			if conn := resolveConnection(ctx, target.ID()); conn != nil {
+				connectionID = conn.ConnectionID()
+			}
+			defer touchInput(ctx, target.ID(), connectionID)()
+			forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx))
+		})
 	}
 	return types.Ok(types.NewInt(0))
 }

@@ -2,6 +2,9 @@ package engine
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -418,41 +421,68 @@ func TestKillAndResumeRefusals(t *testing.T) {
 	}
 }
 
-func TestBackgroundTestWaitCannotBeResumed(t *testing.T) {
-	store := newBoundaryTestStore(t)
-	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
-	defer s.Stop()
-	target := suspendRowTarget(t, s, 6701, 5, `set_thread_mode(1); return background_test("ready", 2);`)
-	if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning {
-		t.Fatalf("background task row = %+v, present %v; want running", row, ok)
-	}
-	target.Mu.RLock()
-	snapshot := target.PersistenceSnapshotLocked()
-	target.Mu.RUnlock()
-	if !snapshot.IsExecSuspended || snapshot.ExecCommandName != "background_test" {
-		t.Fatalf("checkpoint wait = %t %q, want a named background_test wait", snapshot.IsExecSuspended, snapshot.ExecCommandName)
-	}
-	if info := target.ToQueuedTaskInfo(true); info.Get(2).Str() != "background_test" || info.Len() != 10 {
-		t.Fatalf("queued task info = %s, want a named external wait without variables", info)
-	}
-	owner := newRowTask(t, s, 6700, 5, "return `resume(6701, \"replacement\") ! ANY';")
-	setTestWizardFlag(s.store, 5, false) // the owner resumes as a non-wizard
-	if err := s.runTask(owner); err != nil {
+// Toast's do_resume does not look at tasks waiting for a background thread. It
+// lists and saves them as it does tasks in exec(), under the thread's handle.
+func TestThreadWaitCannotBeResumed(t *testing.T) {
+	answer := make(chan struct{})
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-answer
+		_, _ = w.Write([]byte("ready"))
+	}))
+	defer site.Close()
+	options, err := config.Parse(strings.NewReader("OUTBOUND_ALLOWLIST = 127.0.0.1"), "test")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resultString(owner); got != "E_INVARG" {
-		t.Errorf("owner resume() = %s, want E_INVARG", got)
-	}
-	if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
-		t.Errorf("wizard resume() = %s, want E_INVARG", got)
-	}
-	deadline := time.Now().Add(4 * time.Second)
-	for target.GetState() == task.TaskSuspended && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	s.ProcessReadyTasks()
-	if got := resultString(target); got != `"ready"` {
-		t.Errorf("background_test result = %s, want %q", got, "ready")
+	options.OutboundNetwork = true
+	for _, tc := range []struct{ name, code string }{
+		{"background_test", `return background_test("ready", 1);`},
+		{"curl", `return curl("` + site.URL + `");`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newBoundaryTestStore(t)
+			s := newTestRuntimeWithWorkersAndBuiltins(t, store, options, 1)
+			defer s.Stop()
+			target := suspendRowTarget(t, s, 6701, 5, tc.code)
+			if row, ok := store.TaskRow(target.ID); !ok || row.Status != dbstore.TaskRowRunning || row.Owner != 5 {
+				t.Errorf("task row = %+v, present %v; want running and owned by #5", row, ok)
+			}
+			target.Mu.RLock()
+			snapshot := target.PersistenceSnapshotLocked()
+			target.Mu.RUnlock()
+			if !snapshot.IsInterruptedForPersistence() || snapshot.ExecCommandName != "waiting on thread 1" {
+				t.Errorf("checkpoint wait: interrupted = %t, label %q", snapshot.IsInterruptedForPersistence(), snapshot.ExecCommandName)
+			}
+			if info := target.ToQueuedTaskInfo(true); info.Get(2).String() != `"waiting on thread 1"` || info.Len() != 10 {
+				t.Errorf("queued task info = %s, want the thread's label and no variables", info)
+			}
+			stranger := newRowTask(t, s, 6699, 9, "return {`resume(6701) ! ANY', `kill_task(6701) ! ANY'};")
+			setTestWizardFlag(s.store, 9, false)
+			owner := newRowTask(t, s, 6700, 5, "return `resume(6701, \"replacement\") ! ANY';")
+			setTestWizardFlag(s.store, 5, false) // the owner resumes as a non-wizard
+			for asker, want := range map[*Task]string{stranger: "{E_INVARG, E_PERM}", owner: "E_INVARG"} {
+				if err := s.runTask(asker); err != nil {
+					t.Fatal(err)
+				}
+				if got := resultString(asker); got != want {
+					t.Errorf("task of #%d got %s, want %s", asker.Programmer, got, want)
+				}
+			}
+			if got := resumeVia(t, s, target.ID, `"replacement"`); got != "E_INVARG" {
+				t.Errorf("wizard resume() = %s, want E_INVARG", got)
+			}
+			if tc.name == "curl" {
+				close(answer)
+			}
+			deadline := time.Now().Add(4 * time.Second)
+			for target.GetState() == task.TaskSuspended && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			s.ProcessReadyTasks()
+			if got := resultString(target); got != `"ready"` {
+				t.Errorf("result = %s, want %q", got, "ready")
+			}
+		})
 	}
 }
 
