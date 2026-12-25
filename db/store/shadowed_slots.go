@@ -166,7 +166,6 @@ func (tx *StoreTxn) stageNamedSlots(id types.ObjID, obj *Object, key string, slo
 		name := shadowedKey(key, rank)
 		obj.properties.put(name, slot)
 		writeKey := propertyWriteKey{objID: id, name: name}
-		delete(st.propertyDeletes, writeKey)
 		if _, defined := st.propertyDefines[writeKey]; !defined {
 			lazySet(&tx.propertyWrites, writeKey, &propertyWrite{name: name, prop: slot})
 		}

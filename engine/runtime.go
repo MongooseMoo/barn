@@ -130,10 +130,8 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 	host.BackgroundQueueUsage = func(owner types.ObjID) (int64, bool) {
 		return s.scheduler.backgroundQueuePosition(owner)
 	}
-	host.TrySuspend = func(execution *builtins.Execution, seconds float64) bool {
-		return manager.withBackgroundQueueSlot(execution.StoreTxn, execution.Programmer, func() {
-			execution.Task.SuspendSeconds(seconds)
-		})
+	host.WithQueueSlot = func(execution *builtins.Execution, programmer types.ObjID, enqueue func()) bool {
+		return manager.withBackgroundQueueSlot(execution.StoreTxn, programmer, enqueue)
 	}
 	host.VerbCaller = func(objID types.ObjID, verbName string, args []types.Value, execution *builtins.Execution) types.Result {
 		var tc *task.Context

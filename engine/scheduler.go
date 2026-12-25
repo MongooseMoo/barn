@@ -814,7 +814,7 @@ func (s *scheduler) idleForYieldLocked(t *Task, catalog []*Task) bool {
 }
 
 // commitYieldUnheld reports whether t is a player's command whose slice just
-// ended at a yin() that yielded only to commit (task.State.MarkCommitYield)
+// ended at a yin() that yielded only to commit (task.State.YieldToCommit)
 // and no task t forked or resumed holds its next slice back. Background loops
 // can roll over only in complete isolation. Under load, one kept running commits far more often, and on
 // Mongoose #0:server_started's commits change property slots, which fails

@@ -1961,6 +1961,9 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	// the reverse lookup starts after this slice commits and releases the
 	// commit gate, and the task suspends until it answers; inline, a rewrite
 	// is an irreversible effect inside the slice.
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if threadedCall(ctx) {
 		return runInBackground(ctx, lookup)
 	}

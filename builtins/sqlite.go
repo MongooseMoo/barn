@@ -179,6 +179,9 @@ func sqliteExecOrQuery(handle *sqliteHandle, sqlText string, params types.Value,
 var errSQLiteDriverUnreachable = errors.New("SQLite connection is unavailable")
 
 func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle, sqlText string, params types.Value, includeHeaders bool) types.Result {
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	id := runtimeIdentity(ctx)
 	store := ctx.Store
 	writer := ctx.StoreTxn.CaptureExternalWriter(handle.id)

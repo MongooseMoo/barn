@@ -560,6 +560,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(changes definitionChanges, 
 			if !validLiveObject(child) {
 				continue
 			}
+			if images.creates(childID) {
+				queue = append(queue, childID)
+				continue
+			}
 			if actualName, existing, ok := child.properties.find(name); ok {
 				if existing.defined {
 					queue = append(queue, childID)
@@ -638,7 +642,9 @@ func (s *Store) removeInheritedPropertyLocked(changes definitionChanges, objID t
 			if !validLiveObject(child) {
 				continue
 			}
-			remove(child)
+			if !images.creates(childID) {
+				remove(child)
+			}
 			queue = append(queue, childID)
 		}
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
@@ -687,7 +693,9 @@ func (s *Store) renameInheritedPropertiesLocked(changes definitionChanges, objID
 		}
 		for _, childID := range current.children.ids() {
 			if child := images.view(childID); validLiveObject(child) {
-				move(child)
+				if !images.creates(childID) {
+					move(child)
+				}
 				queue = append(queue, childID)
 			}
 		}

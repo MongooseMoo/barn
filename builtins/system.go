@@ -901,6 +901,9 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 	if delay < 0 {
 		return types.Err(types.E_INVARG)
 	}
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if delay == 0 || !threadedCall(ctx) {
 		return types.Ok(args[0])
 	}

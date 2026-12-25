@@ -112,9 +112,6 @@ func samePropertySlot(a, b Property) bool {
 
 func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, before Property, hasBefore bool) *propertyWrite {
 	if st := tx.staged; st != nil {
-		if len(st.propertyDeletes) > 0 {
-			delete(st.propertyDeletes, key)
-		}
 		if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
 			def.prop = prop
 			st.propertyDefines[key] = def
@@ -869,7 +866,6 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	canonical := propertyNameKey(name)
 	key := propertyWriteKey{objID: objID, name: canonical}
 	st := tx.ensureStage()
-	delete(st.propertyDeletes, key)
 	lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
 	obj.properties.put(canonical, prop)
 
