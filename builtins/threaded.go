@@ -85,11 +85,31 @@ func threadedCall(ctx *Execution) bool {
 	return ctx.Task != nil && ctx.CanSuspend && ctx.ThreadMode
 }
 
+// threadedCallAllowed reports whether queued_task_limit lets a threaded builtin
+// suspend its task; the call raises E_QUOTA otherwise. Toast's
+// background_suspender (background.cc) charges the programmer of the task's
+// first activation, not of the verb making the call as suspend() does.
+func threadedCallAllowed(ctx *Execution) bool {
+	withQueueSlot := hostOf(ctx).WithQueueSlot
+	if withQueueSlot == nil || ctx.Task == nil || ctx.Context == nil || !ctx.ThreadMode {
+		return true
+	}
+	programmer := ctx.Programmer
+	if _, frames := ctx.Task.CallStackProgrammer(0); frames > 1 {
+		programmer, _ = ctx.Task.CallStackProgrammer(frames - 1)
+	}
+	// The wait itself takes no place in the queue (task.State.WaitsOffQueue).
+	return withQueueSlot(ctx, programmer, func() {})
+}
+
 // backgroundValue runs the pure work of a threaded builtin (sort,
 // all_members), which returns its result or an error value. held are the
 // values the work reads, which its goroutine holds while the task is
 // suspended.
 func backgroundValue(ctx *Execution, work func() types.Value, held ...types.Value) types.Result {
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if threadedCall(ctx) {
 		return runInBackground(ctx, func() types.Result { return types.Ok(work()) }, held...)
 	}
@@ -135,7 +155,7 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	if mgr == nil {
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendSeconds(-1)
+	t.SuspendForThread()
 	return deferThreadedOperation(ctx, operation, t.ResumeGenerationWithState)
 }
 

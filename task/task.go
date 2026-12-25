@@ -156,7 +156,11 @@ type State struct {
 	// commitYield marks a slice that ended at a yin() only to commit
 	// (builtins yinCommitTicks): not a MOO suspension, so the task keeps its
 	// dispatch slot for its next slice.
-	commitYield     bool
+	commitYield bool
+	// ranOnPastYin marks the queued continuation of a commitYield slice until
+	// it runs. Toast's yin() returned there, so the task counts as running.
+	ranOnPastYin    bool
+	threadWait      bool // the current suspension waits for a background thread
 	cancelRequested bool // explicit kill, distinct from an uncaught MOO exception
 	killContext     context.Context
 	cancelKill      context.CancelFunc
@@ -301,13 +305,19 @@ func (t *State) IsReadingFrom(player types.ObjID) bool {
 	return ok
 }
 
-// IsSuspendedInputReader reports whether input owns this suspension.
-// Input waiters appear in queued_tasks() but are separate from queue_info()'s
-// background task count.
-func (t *State) IsSuspendedInputReader() bool {
+// WaitsOffQueue reports whether t is suspended on input, a child process or a
+// background thread. Toast keeps such tasks in tables of their own:
+// queued_tasks() lists them, but neither queue_info() nor queued_task_limit
+// counts them until what they wait for arrives.
+func (t *State) WaitsOffQueue() bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended)
+	return t.waitsOffQueueLocked()
+}
+
+func (t *State) waitsOffQueueLocked() bool {
+	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing ||
+		t.IsHTTPReadSuspended || t.IsExecSuspended || t.threadWait)
 }
 
 // ReadingOrder atomically snapshots the deterministic order of a matching
@@ -524,7 +534,9 @@ func (t *State) setStateLocked(state TaskState) {
 	t.noteReadWaiterLocked(previousReader)
 	if state != TaskQueued {
 		t.wokenUnrun = false
+		t.ranOnPastYin = false
 	}
+	t.threadWait = false
 	t.noteChangedLocked()
 	t.noteSettledLocked(was)
 }
@@ -770,13 +782,13 @@ func (t *State) WaitingForkLocked() bool {
 }
 
 // BackgroundQueueOwner reports the programmer charged for a pending background
-// task. Executing tasks and connection input waits are outside this queue.
+// task. Executing tasks and WaitsOffQueue tasks are outside this queue.
 func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	switch t.Status {
 	case TaskSuspended:
-		if t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended || t.IsExecSuspended {
+		if t.waitsOffQueueLocked() {
 			return 0, false
 		}
 	case TaskQueued:
@@ -1162,22 +1174,32 @@ func (t *State) releaseInputLocked() {
 	}
 }
 
-// MarkCommitYield records that the current slice is ending at a yin() that
-// yields only to commit.
-func (t *State) MarkCommitYield() {
+// YieldToCommit ends the current slice at a yin() that yields only to commit,
+// and queues the task to run on.
+func (t *State) YieldToCommit() {
 	t.Mu.Lock()
-	t.commitYield = true
-	t.Mu.Unlock()
+	defer t.Mu.Unlock()
+	t.suspendUntilLocked(time.Time{})
+	t.commitYield, t.ranOnPastYin = true, true
+	t.resumeLocked(types.NewInt(0))
 }
 
-// CommitYieldMarked reports MarkCommitYield without clearing it.
+// RanOnPastYin reports whether t is queued only to run on after YieldToCommit.
+func (t *State) RanOnPastYin() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.ranOnPastYin
+}
+
+// CommitYieldMarked reports whether YieldToCommit ended the last slice, without
+// clearing the mark.
 func (t *State) CommitYieldMarked() bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	return t.commitYield
 }
 
-// TakeCommitYield reports and clears MarkCommitYield.
+// TakeCommitYield reports and clears the YieldToCommit mark.
 func (t *State) TakeCommitYield() bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
@@ -1409,6 +1431,10 @@ func (t *State) Suspend(duration time.Duration) {
 func (t *State) suspendUntil(wake time.Time) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.suspendUntilLocked(wake)
+}
+
+func (t *State) suspendUntilLocked(wake time.Time) {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = wake
@@ -1451,6 +1477,14 @@ func (t *State) SuspendIndefiniteWithWakeErrorValue() {
 	defer t.Mu.Unlock()
 	t.WakeErrorAsValue = true
 	t.suspendIndefiniteLocked()
+}
+
+// SuspendForThread suspends the task until its background thread finishes.
+func (t *State) SuspendForThread() {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.suspendIndefiniteLocked()
+	t.threadWait = true
 }
 
 // SuspendExec installs the cancellation hook and the wait in one transition.
