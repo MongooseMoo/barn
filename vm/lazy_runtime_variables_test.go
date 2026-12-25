@@ -118,6 +118,34 @@ func suspendedVariableSnapshot(t testing.TB) *types.RuntimeVariableSnapshot {
 	return nil
 }
 
+// A later activation waiting at the same call shares the names already found:
+// finding them compiles the whole verb again.
+func TestClearedVariablesAreResolvedOncePerProgram(t *testing.T) {
+	registry := BuildVMRegistry()
+	program, diagnostics := registry.Compiler().CompileMOO([]string{"delay = 1; suspend(delay); fork (0) x = 1; suspend(x); endfork return 0;"})
+	if len(diagnostics) != 0 {
+		t.Fatal(diagnostics)
+	}
+	machine := &VM{Builtins: newTestSessionWithTaskManager(registry)}
+	for _, body := range []*bytecode.Program{program, program.ExtractFork(1)} {
+		seen := 0
+		for ip := 1; ip <= len(body.Code); ip++ {
+			first := machine.clearedVariables(&StackFrame{Program: body, IP: ip})()
+			if len(first) == 0 {
+				continue
+			}
+			seen++
+			second := machine.clearedVariables(&StackFrame{Program: body, IP: ip})()
+			if &first[0] != &second[0] {
+				t.Errorf("position %d was resolved again", ip)
+			}
+		}
+		if seen == 0 {
+			t.Error("no call clears a variable")
+		}
+	}
+}
+
 func TestConcurrentSuspendedVariables(t *testing.T) {
 	snapshot := suspendedVariableSnapshot(t)
 	var wg sync.WaitGroup

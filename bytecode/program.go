@@ -82,6 +82,13 @@ type Program struct {
 	// not part of what the program means.
 	ForkBodies *ForkBodies
 
+	// Cleared is runtime scratch holding, for each call already asked about, the
+	// variables Toast holds unbound while an activation waits there. The
+	// compiler makes it, and each fork body it extracts has its own; a program
+	// built anywhere else has none and is resolved on every question. It is not
+	// part of what the program means.
+	Cleared *ClearedNames
+
 	// ForkSources holds, for each fork instruction in code order, its body
 	// as Toast unparses a fork vector: fully parenthesized, not indented. It
 	// is the code a checkpoint saves for a task queued by that fork. The
@@ -98,6 +105,27 @@ type ForkBodies struct {
 }
 
 type forkBodyRange struct{ ip, length int }
+
+// ClearedNames maps the instruction position after a call to the variables
+// cleared there. Programs are shared by every task running them, so the map is
+// safe for concurrent use and its names are never changed.
+type ClearedNames struct {
+	names sync.Map // int -> []string
+}
+
+// ClearedAt is the variables cleared at the call ending at ip. It asks resolve
+// once for each position: the answer depends on the program alone, and finding
+// it compiles the program's source again.
+func (p *Program) ClearedAt(ip int, resolve func() []string) []string {
+	if p.Cleared == nil {
+		return resolve()
+	}
+	if names, ok := p.Cleared.names.Load(ip); ok {
+		return names.([]string)
+	}
+	names, _ := p.Cleared.names.LoadOrStore(ip, resolve())
+	return names.([]string)
+}
 
 // CallSites indexes verb calls and pass by the PC of the final
 // argument-count byte, independent of opcode width. Fork bodies retain
@@ -575,6 +603,7 @@ func (p *Program) ExtractForkBody(bodyIP, bodyLen int) *Program {
 		return nil
 	}
 	body.ForkBodies = &ForkBodies{}
+	body.Cleared = &ClearedNames{}
 	stored, _ := p.ForkBodies.bodies.LoadOrStore(key, body)
 	return stored.(*Program)
 }

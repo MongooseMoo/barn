@@ -264,6 +264,7 @@ func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Progra
 	c.program.ClassifyFrameBindings()
 	c.program.CallSites = bytecode.NewCallSites(c.callPCs)
 	c.program.ForkBodies = &bytecode.ForkBodies{}
+	c.program.Cleared = &bytecode.ClearedNames{}
 
 	return c.program, nil
 }
