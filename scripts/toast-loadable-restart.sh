@@ -4,10 +4,11 @@
 # frame form, which Toast cannot load, are left out and listed on stderr.
 # A managed-harness restart command, as in scripts/cross-engine-checkpoint.sh:
 #
-#   --restart-server-command "bash scripts/toast-loadable-restart.sh BARN TOAST {db} {port}"
+#   --restart-server-command "scripts/toast-loadable-restart.sh BARN TOAST {db} {port}"
 #
 #   BARN   Linux barn binary built from this checkout
 #   TOAST  ToastStunt moo binary
+# Startup options the harness inserts before BARN are passed on to Toast.
 # With TOAST_LOADABLE_LOG set, the command's output (one `omitted task` line
 # per task left out, then its `wrote` line) is also appended to that file.
 # The converted copy replaces {db}, and Toast writes its own checkpoint to
@@ -17,10 +18,12 @@
 # stop Barn loading what Toast writes there later.
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-    echo "usage: $0 BARN TOAST DB PORT" >&2
+if [ "$#" -lt 4 ]; then
+    echo "usage: $0 [STARTUP-OPTION...] BARN TOAST DB PORT" >&2
     exit 2
 fi
+startup=("${@:1:$#-4}")
+shift "$(($# - 4))"
 barn="$1"
 toast="$2"
 db="$3"
@@ -35,4 +38,4 @@ else
 fi
 mv -f "$db.new" "$db"
 rm -f "$db.new.waifids"
-exec "$toast" "$db" "$db.new" -p "$port"
+exec "$toast" "${startup[@]}" "$db" "$db.new" -p "$port"
