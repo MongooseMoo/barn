@@ -37,6 +37,7 @@ func TestVMRootCollectorsObserveEveryValueBearingField(t *testing.T) {
 			vm.Frames[0].RecycleContinuation = &recycleContinuation{request: builtins.RecycleLifecycleRequest{Object: v}}
 		}},
 		{"operand stack", func(vm *VM, v types.Value) { vm.Stack, vm.SP = []types.Value{v}, 1 }},
+		{"held uncaught error", func(vm *VM, v types.Value) { vm.uncaughtError = &types.Result{Val: v} }},
 		{"yield result", func(vm *VM, v types.Value) { vm.yieldResult.Val = v }},
 		{"yield traceback receiver", func(vm *VM, v types.Value) {
 			vm.yieldResult.CallStack = []types.ActivationFrame{{ThisValue: v}}
