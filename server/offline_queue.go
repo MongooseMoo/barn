@@ -175,7 +175,7 @@ func (p *InputProcessor) offlineUsage(player types.ObjID) time.Duration {
 	return 0
 }
 
-// wakeDrainedReaders ends read() on every queue without a connection that has
+// wakeDrainedReaders ends read() and read_http() on every queue without a connection that has
 // no line left (tasks.cc is_out_of_input, run_ready_tasks). Only lane 0's
 // worker calls it, after each line and when it has nothing to run.
 func (p *InputProcessor) wakeDrainedReaders() {
@@ -185,6 +185,7 @@ func (p *InputProcessor) wakeDrainedReaders() {
 	for _, player := range players {
 		if p.runtime.Session().IsReading(player) && !p.HasPendingInput(player, 0) &&
 			(p.connManager == nil || p.connManager.GetConnection(player) == nil) {
+			p.runtime.Session().CloseHeldHTTPInput(player)
 			p.runtime.WakeReadersFor(player)
 		}
 	}

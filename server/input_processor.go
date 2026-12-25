@@ -79,6 +79,7 @@ type inputLane struct {
 type takenInput struct {
 	command.InputEvent
 	rules inputRules
+	lane  *inputLane
 }
 
 // inputRules is what decides which line of a queue is next and how it is seen.
@@ -1033,7 +1034,7 @@ func (lane *inputLane) dequeue(next nextEvent, elapsed time.Duration) (takenInpu
 	}
 	input := lane.remove(next.index)
 	lane.running = input.Player
-	return takenInput{input, next.rules}, true
+	return takenInput{input, next.rules, lane}, true
 }
 
 // hold is called for a line that its worker passes over. The line stays queued,
@@ -1062,7 +1063,7 @@ func (p *InputProcessor) putBack(lane *inputLane, input takenInput) {
 func (p *InputProcessor) processInput(input command.InputEvent) {
 	worker := p.runtime.NewCommandWorker()
 	defer worker.Close()
-	p.processInputOnWorker(takenInput{input, p.inputRules(input.Player, input.ConnID)}, worker)
+	p.processInputOnWorker(takenInput{InputEvent: input, rules: p.inputRules(input.Player, input.ConnID)}, worker)
 }
 
 // processInputOnWorker runs an event. It returns false for a line that has to
@@ -1126,7 +1127,7 @@ func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.C
 		p.processOutOfBand(input)
 		return true
 	}
-	if p.runtime.Session().FeedHTTPReader(input.Player, input.ConnID, input.Line) || p.deliverToReadingTask(input.Player, input.Line) {
+	if p.runtime.Session().FeedHTTPReader(input.Player, input.ConnID, input.Line, taken.lane) || p.deliverToReadingTask(input.Player, input.Line) {
 		input.Diagnostic.Classify("read_delivery")
 		return true
 	}
@@ -1143,6 +1144,22 @@ func (p *InputProcessor) processInputOnWorker(taken takenInput, worker *engine.C
 
 	p.processCommand(input, worker)
 	return true
+}
+
+// HoldUntilRun keeps the lines in the lane until the next slice of t, which is
+// about to be woken, has ended or t is killed.
+func (lane *inputLane) HoldUntilRun(t *task.State) {
+	if lane == nil {
+		return // the line came through processInput
+	}
+	type wake struct{ *task.State } // apart from what t's own slice freezes
+	owner := &wake{t}
+	lane.freeze(owner)
+	stop := context.AfterFunc(t.KillContext(), func() { lane.unfreeze(owner) })
+	t.AfterSlice(func() {
+		stop()
+		lane.unfreeze(owner)
+	})
 }
 
 func (p *InputProcessor) markClosing(connID int64) {
@@ -1277,11 +1294,12 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	// A superseded connection can close after a replacement has already assumed
 	// the same player. Held input and readers belong to that active player
 	// connection, so the stale physical close must not discard or wake them.
-	if !replacementActive {
+	// Lines that are left go to the reader first; see wakeDrainedReaders.
+	pending := p.HasPendingInput(player, 0)
+	if !replacementActive && (!pending || !p.runtime.Session().IsReading(player)) {
 		p.runtime.Session().CloseHeldHTTPInput(player)
 	}
-	// Lines that are left go to the reader first; see wakeDrainedReaders.
-	if !replacementActive && cm.GetConnection(player) == nil && !p.HasPendingInput(player, 0) {
+	if !replacementActive && cm.GetConnection(player) == nil && !pending {
 		p.runtime.WakeReadersFor(player)
 	}
 	conn.markDisconnected()

@@ -40,6 +40,11 @@ func TestUnloggedLinesRunAfterTheConnectionCloses(t *testing.T) {
 			connect: "force_input(player, \"one\"); boot_player(player); #0:note(\"read\", read(player)); #0:note(\"read\", `read(player) ! ANY');",
 			want:    `{{"closed", 0}, {"read", "one"}, {"read", E_INVARG}}`,
 		},
+		{
+			name:    "read_http takes them as well",
+			connect: "force_input(player, \"GET /a HTTP/1.1~0D~0A\"); force_input(player, \"~0D~0A\"); force_input(player, \"GET /b HTTP/1.1~0D~0A\"); boot_player(player); #0:note(\"read\", read_http(\"request\", player)[\"uri\"]); #0:note(\"read\", `read_http(\"request\", player) ! ANY');",
+			want:    `{{"closed", 0}, {"read", "/a"}, {"read", E_INVARG}}`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := dbstore.NewStore()

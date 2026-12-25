@@ -495,7 +495,7 @@ func TestPrepareHTTPReadPublishesSuspendedWaiter(t *testing.T) {
 	}
 
 	const request = "GET /pending HTTP/1.1~0D~0A~0D~0A"
-	if !ctx.Session.FeedHTTPReader(7, 7, request) {
+	if !ctx.Session.FeedHTTPReader(7, 7, request, nil) {
 		t.Fatalf("input missed the registered waiter with task state %s", ctx.Task.GetState())
 	}
 	if got := ctx.Task.GetState(); got != task.TaskQueued {
@@ -519,7 +519,7 @@ func TestReadHTTPConcurrentInput(t *testing.T) {
 		go func() {
 			<-start
 			// The queue keeps the line until a task reads.
-			for !ctx.Session.FeedHTTPReader(7, 7, request) {
+			for !ctx.Session.FeedHTTPReader(7, 7, request, nil) {
 				runtime.Gosched()
 			}
 			handled <- true
@@ -630,7 +630,7 @@ func TestReadHTTPCaseInsensitiveTypeAndPermBeforeInvarg(t *testing.T) {
 	if result := builtinReadHTTP(authCtx, []types.Value{types.NewStr("REQUEST"), types.NewObj(7)}); result.Flow != types.FlowSuspend {
 		t.Fatalf("read_http(REQUEST, #7) = %#v, want suspend", result)
 	}
-	if !authCtx.Session.FeedHTTPReader(7, 7, "GET /upper HTTP/1.1~0D~0A~0D~0A") {
+	if !authCtx.Session.FeedHTTPReader(7, 7, "GET /upper HTTP/1.1~0D~0A~0D~0A", nil) {
 		t.Fatal("expected input to be handled by uppercase REQUEST waiter")
 	}
 	if got := mustStringAt(t, mustMapValue(t, authCtx.Task.WakeValue), "uri"); got != "/upper" {
@@ -645,22 +645,25 @@ type closedStubConn struct {
 
 func (c closedStubConn) Done() <-chan struct{} { return c.done }
 
-func TestReadHTTPRejectsClosedConnectionViaLiveCheck(t *testing.T) {
-	ctx := newReadHTTPTestExecution(t, 2, 2, true, 52, 52)
-	closed := make(chan struct{})
-	close(closed)
-	configureTestHost(ctx.Session, func(host *Host) {
-		host.ConnManager = &stubConnManager{conn: closedStubConn{
-			stubConn: &stubConn{id: 7, lastInputTaskID: 52},
-			done:     closed,
-		}}
-	})
-
-	if result := builtinReadHTTP(ctx, []types.Value{types.NewStr("request"), types.NewObj(7)}); !result.IsError() || result.Error != types.E_INVARG {
-		t.Fatalf("explicit read_http on closed connection = %#v, want E_INVARG", result)
-	}
-	if result := builtinReadHTTP(ctx, []types.Value{types.NewStr("request")}); !result.IsError() || result.Error != types.E_INVARG {
-		t.Fatalf("implicit read_http on closed connection = %#v, want E_INVARG", result)
+// A closed connection keeps its input queue until the disconnect is processed
+// (ToastStunt tasks.cc make_http_task looks only at the queue).
+func TestReadHTTPWaitsOnClosedConnectionUntilItsDisconnect(t *testing.T) {
+	for _, args := range [][]types.Value{
+		{types.NewStr("request"), types.NewObj(7)},
+		{types.NewStr("request")},
+	} {
+		ctx := newReadHTTPTestExecution(t, 2, 2, true, 52, 52)
+		closed := make(chan struct{})
+		close(closed)
+		configureTestHost(ctx.Session, func(host *Host) {
+			host.ConnManager = &stubConnManager{conn: closedStubConn{
+				stubConn: &stubConn{id: 7, lastInputTaskID: 52},
+				done:     closed,
+			}}
+		})
+		if result := builtinReadHTTP(ctx, args); result.Flow != types.FlowSuspend {
+			t.Errorf("read_http with %d arguments = %#v, want it to wait", len(args), result)
+		}
 	}
 }
 
