@@ -150,7 +150,7 @@ type State struct {
 	executionActive  bool // runtime-owned physical execution lease
 	readHandoff      chan struct{}
 	inputHandoff     chan struct{} // connection waiting through immediately requeued slices
-	afterSlice       []func()      // see AfterSlice
+	afterSlice       func()        // see AfterSlice; one word keeps a task in its size class
 	admissionPending bool          // selected by one dispatcher, not yet executing
 	pendingInput     int           // injected events that have not finished their first slice
 	waitingForInput  bool          // only a zero-delay continuation observes this fence
@@ -722,7 +722,11 @@ func (t *State) SetExecutionActive(active bool) {
 func (t *State) AfterSlice(f func()) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	t.afterSlice = append(t.afterSlice, f)
+	if first := t.afterSlice; first != nil {
+		last := f
+		f = func() { first(); last() }
+	}
+	t.afterSlice = f
 }
 
 // EndSlice calls the AfterSlice functions. Releasing the execution lease does
@@ -732,8 +736,8 @@ func (t *State) EndSlice() {
 	ended := t.afterSlice
 	t.afterSlice = nil
 	t.Mu.Unlock()
-	for _, f := range ended {
-		f()
+	if ended != nil {
+		ended()
 	}
 }
 
