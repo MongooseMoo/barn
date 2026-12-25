@@ -44,7 +44,7 @@ func TestDispatchImmediateContinuation(t *testing.T) {
 					s.Enqueue(next)
 				}
 				if mode == "idle yin" {
-					current.MarkCommitYield()
+					current.YieldToCommit()
 				}
 				s.RequeueYield(current, time.Now())
 				if mode == "killed" {

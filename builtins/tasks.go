@@ -2,8 +2,10 @@ package builtins
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -43,6 +45,20 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	if !countMode && ctx.IsWizard() {
 		snapshots = make([]*task.QueuedTaskEntry, 0, len(tasks))
 	}
+	// Toast's resume() moves the task to the ready queue before it returns
+	// (tasks.cc do_resume), so a task this task has resumed is listed as ready
+	// even though the resume commits later.
+	var resumes map[int64]int64 // the place of each among them
+	var readyAt time.Time
+	if !countMode && ctx.Task != nil {
+		ctx.StoreTxn.VisitStagedResumes(func(id int64) {
+			if resumes == nil {
+				resumes = make(map[int64]int64)
+				_, readyAt = ctx.Task.ReadiesAt()
+			}
+			resumes[id] = int64(len(resumes))
+		})
+	}
 	var count int64
 	for _, queuedTask := range tasks {
 		// Toast's caller is the current task, in no queue (tasks.cc bf_queued_tasks).
@@ -70,6 +86,10 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if countMode {
 			count++
 		} else {
+			if place, resumed := resumes[queuedTask.ID]; resumed {
+				// Behind every task already ready at that time.
+				snapshot = snapshot.Resumed(readyAt, math.MaxInt64-int64(len(resumes))+place)
+			}
 			snapshots = append(snapshots, snapshot)
 		}
 	}
@@ -165,17 +185,21 @@ func builtinSuspend(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// Suspend the task
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
+	return enqueueSuspended(ctx, seconds)
+}
+
+// enqueueSuspended suspends the calling task, or returns E_QUOTA when the
+// current programmer may queue no more tasks (Toast enqueue_suspended_task).
+func enqueueSuspended(ctx *Execution, seconds float64) types.Result {
+	host := hostOf(ctx)
+	if host.TaskManager == nil {
 		return types.Err(types.E_INVARG)
 	}
-	if trySuspend := hostOf(ctx).TrySuspend; trySuspend != nil {
-		if !trySuspend(ctx, seconds) {
-			return types.Err(types.E_QUOTA)
-		}
-	} else {
-		t.SuspendSeconds(seconds)
+	suspend := func() { ctx.Task.SuspendSeconds(seconds) }
+	if host.WithQueueSlot == nil {
+		suspend()
+	} else if !host.WithQueueSlot(ctx, ctx.Programmer, suspend) {
+		return types.Err(types.E_QUOTA)
 	}
 
 	// Return FlowSuspend so the engine knows to pause execution.
@@ -624,19 +648,13 @@ func builtinYin(ctx *Execution, args []types.Value) types.Result {
 		// A commit would publish queued children and make this task wait
 		// for them even though yin did not request a suspension.
 		if ctx.CanSuspend && t.Kind != task.TaskForked && !ctx.Admission.IsInput() && t.TicksLimit-ctx.TicksRemaining >= yinCommitTicks && !t.MayHoldReadier() {
-			t.MarkCommitYield()
-			t.SuspendSeconds(0)
+			t.YieldToCommit()
 			return types.Suspend(0)
 		}
 		return types.Ok(types.NewInt(0))
 	}
 
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
-		return types.Err(types.E_INVARG)
-	}
-	t.SuspendSeconds(seconds)
-	return types.Suspend(seconds)
+	return enqueueSuspended(ctx, seconds)
 }
 
 func builtinTaskPerms(ctx *Execution, args []types.Value) types.Result {
@@ -763,7 +781,7 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 
 func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID, visit func(types.ObjID)) {
 	for _, t := range tasks.GetQueuedTasks(player) {
-		if isCallingTask(ctx, t) || t.IsSuspendedInputReader() {
+		if isCallingTask(ctx, t) || t.WaitsOffQueue() {
 			continue
 		}
 		entry, matches := t.QueuedTaskSnapshot(player, false, true)
