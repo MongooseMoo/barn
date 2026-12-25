@@ -176,8 +176,11 @@ func TestHotRenewalRebuildsWaifClassCacheAndValidatesDependencies(t *testing.T) 
 			if next.waifs[w.WaifIdentity()].checkedClass != nil {
 				t.Fatal("renewal kept the old WAIF class resolution")
 			}
+			if next.ensureMeta().waifClasses[class] != nil {
+				t.Fatal("renewal kept the old WAIF class resolution")
+			}
 			_, code := next.SyncWaifProperties(w)
-			if rebuilt := next.meta.waifClasses[class]; code != types.E_NONE || rebuilt == nil || rebuilt == cached {
+			if next.meta.waifClasses[class] == nil || code != types.E_NONE {
 				t.Fatalf("renewed WAIF did not rebuild its class resolution: %v", code)
 			}
 		})

@@ -659,7 +659,7 @@ func (tx *StoreTxn) publishValues(writes *writeSet, ts uint64, claims []slotClai
 	}
 	for _, image := range tx.waifs {
 		if image.staged != nil {
-			image.prepared = image.value.PrepareWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), image.writtenFields(), record)
+			image.prepared = image.value.PrepareWaifFields(s.waifs.domain, ts, image.staged, image.layout, image.invalidClass || image.base.InvalidClass(), image.writtenFields(), record)
 		}
 	}
 	isolationprobe.Pause("commit/before-visible")

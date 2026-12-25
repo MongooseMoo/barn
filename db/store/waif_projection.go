@@ -142,7 +142,7 @@ func (image *waifTxnImage) projectedValue(live *types.WaifImage, st *mapKeyState
 		return types.None, false
 	}
 	value, held := live.Property(st.name)
-	if !held || unsafe.StringData(image.base.PropertyName(st.name)) != unsafe.StringData(live.PropertyName(st.name)) {
+	if !held || unsafe.StringData(image.base.Layout().Definition(st.name)) != unsafe.StringData(live.Layout().Definition(st.name)) {
 		return types.None, false
 	}
 	if value.Type() != st.baseline.Type() || value.MayHoldFinalizable() {

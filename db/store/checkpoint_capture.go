@@ -119,14 +119,12 @@ func (p *anonSerializationPlan) image(v types.Value) *types.WaifImage {
 	if class == nil {
 		image = types.InvalidClassWaifImage
 	} else {
-		definitions := p.classes[class.id]
-		if definitions == nil {
-			definitions = newWaifClassDefinitions(class.id, p.object)
-			lazySet(&p.classes, class.id, definitions)
+		layout := p.classes[class.id]
+		if layout == nil {
+			layout = types.NewWaifLayout(appendWaifDefinitions(nil, class.id, p.object))
+			lazySet(&p.classes, class.id, layout)
 		}
-		image = image.Reconciled(func(name, definition string) bool {
-			return waifOverrideStands(class, name, definition, definitions.names[name])
-		})
+		image = image.Reconciled(layout, class.hasWaifSlot)
 	}
 	lazySet(&p.images, id, image)
 	return image
