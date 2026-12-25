@@ -135,10 +135,11 @@ records the measurements used after the harness switched to terminal acknowledge
 
 A hosted job waits up to 30 minutes for the master merge queue and its
 unfinished workflows to clear. It resolves the latest landed master for
-production runs. The workstation checks merge activity and local load
-before setup and each sample, and checks again before accepting the point.
-When the queue becomes busy or the load reaches the limit, the worker
-releases its slot and the next existing trigger can try again. A point
+production runs. The cluster runner, which has a server to itself, checks
+merge activity and local load before setup and each sample, and checks again
+before accepting the point. It waits for the load of the build or the sample
+before to fall. When the queue becomes busy or the load stays at the limit,
+the worker releases its slot and the next existing trigger can try again. A point
 requires all five samples to complete.
 
 The series has no fixed commands-per-second pass floor. Its post-merge alarm

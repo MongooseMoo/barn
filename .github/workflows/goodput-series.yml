@@ -8,7 +8,7 @@ name: Goodput series
 #
 # The database is a dump of the live world and holds real players' data, and
 # this repository's logs are public. Failed harness output stays in the
-# workstation runner's private state directory. Public logs and artifacts
+# runner's private state directory on the cluster. Public logs and artifacts
 # carry measurements and test verdicts only.
 #
 # The push to master is what produces the points. GitHub delays and drops
@@ -33,22 +33,26 @@ on:
 permissions:
   contents: read
 
+# A pull request has its own group: in a shared one, pushes to master replaced
+# every waiting run of #2515, and its slower world was pinned unmeasured. The
+# one barn-goodput runner still measures one job at a time.
 concurrency:
-  group: goodput-series
+  group: goodput-series${{ github.event_name == 'pull_request' && format('-{0}', github.event.pull_request.number) || '' }}
   cancel-in-progress: false
 
 env:
-  # On the workstation that hosts the runners; a runner without them fails.
+  # Workstation paths; the cluster's copies are mounted there
+  # (scripts/distribute_fixture.py). A runner without them fails.
   FIXTURE: /mnt/c/Users/Q/projects/mongoose/db/mongoose.db.new.2026-12-24T0412
   FIXTURE_SHA256: f170aedabd253c4cf310607e5837cf79db778f62276e2129702844fd3883b564
   SOUND_DB: /mnt/c/Users/Q/projects/mongoose/db/sound.sqlite.2026-11-09T2239
   SOUND_DB_SHA256: 0fcdc8d7f909d3e57a801ec1089b69c86fb390b4dc1d85331e25e68e00639318
   RUNS: 5
   LEVELS: 1,16
-  # Other jobs share these CPUs. A point is taken only when the 1-minute load
-  # average is below this; otherwise the run records nothing.
+  # The runner has a server to itself. Each run waits until the 1-minute load
+  # average is below this, as the build or the run before it raises the load.
   IDLE_LOAD: 8
-  # How long the re-pin comparison waits for that load before each run.
+  # How long to wait for that load before each run.
   IDLE_WAIT_MINUTES: 30
   # The harness's settings for every run (scripts/goodput_harness.sh sets
   # BARN_MONGOOSE_PLAYERS from LEVELS).
@@ -91,8 +95,7 @@ jobs:
     name: Measure goodput and latency at 1 and 16 players
     needs: admission
     if: needs.admission.outputs.ref
-    # FIXTURE and SOUND_DB live on the workstation's C: drive.
-    runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: [self-hosted, Linux, X64, barn-goodput]
     timeout-minutes: 90
     permissions:
       contents: read
@@ -153,6 +156,7 @@ jobs:
         run: |
           set -uo pipefail
           admission() {
+            bash ../scripts/goodput_harness.sh idle > /dev/null || return 0
             python3 ../scripts/goodput_admission.py --repo "$GITHUB_REPOSITORY" \
               --expected "$EXPECTED_MASTER" --load-limit "$IDLE_LOAD"
           }
@@ -215,13 +219,13 @@ jobs:
   # level is more than the alarm's SHIFT below the old one's.
   repin:
     name: Compare goodput on the old and new pinned fixtures
-    # After measure so the two never share the workstation; measure is skipped
+    # After measure so the two never share the runner; measure is skipped
     # when the merge queue never cleared, and the comparison must still run.
     needs: [admission, measure]
     if: >-
       !cancelled() && github.event_name == 'pull_request'
       && needs.admission.result == 'success' && needs.measure.result != 'failure'
-    runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: [self-hosted, Linux, X64, barn-goodput]
     timeout-minutes: 150
     permissions:
       actions: read
