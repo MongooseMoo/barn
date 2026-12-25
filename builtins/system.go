@@ -911,16 +911,13 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 	caller := ctx.Task
-	if taskManagerOf(ctx) == nil || !caller.SuspendExec("background_test", nil) {
-		return types.Err(types.E_INVARG)
-	}
 	runtimeContext := hostOf(ctx).RuntimeContext
 	if runtimeContext == nil {
 		runtimeContext = context.Background()
 	}
 	duration := time.Duration(delay) * time.Second
 	result := args[0]
-	return deferThreadedOperation(ctx, func() types.Result {
+	return runInBackground(ctx, func() types.Result {
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
 		select {
@@ -931,7 +928,7 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		case <-runtimeContext.Done():
 			return types.Err(types.E_INTRPT)
 		}
-	}, caller.CompleteExecGeneration)
+	}, result)
 }
 
 func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
