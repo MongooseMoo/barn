@@ -92,8 +92,9 @@ func (vm *VM) resumeRecycleLifecycle(state *recycleContinuation) types.Result {
 			continue
 		}
 		if err := vm.startVerbCall(target, "exitfunc", []types.Value{content}); err != nil {
-			vm.Builtins.EndRecycle(state.request.Object)
-			return moveLifecycleErrorResult(err)
+			// Toast's move_to_nothing goes on without an :exitfunc that
+			// call_verb refuses, at the frame limit too.
+			continue
 		}
 		state.exitCallback = true
 		frame := vm.CurrentFrame()

@@ -162,3 +162,15 @@ func TestMoveAcceptEndsWithoutAnswer(t *testing.T) {
 		}
 	}
 }
+
+// At the frame limit Toast's move_to_nothing ignores call_verb's refusal of
+// :exitfunc, as bf_recycle does that of :recycle, and the object goes.
+func TestRecycleAtFrameLimitStillDestroys(t *testing.T) {
+	rt := NewRuntime(protectedRedirectStore(t))
+	defer rt.Stop()
+	evalCallbackEnding(t, rt, callbackEndingWorld, "{1, 1}")
+	evalCallbackEnding(t, rt, `add_verb(#0, {player, "rxd", "dive"}, {"this", "none", "this"}); `+
+		`return set_verb_code(#0, "dive", {"try", "return #0:dive();", "except (E_MAXREC)", "return recycle(#0.o);", "endtry"});`, "{1, {}}")
+	evalCallbackEnding(t, rt, "return #0:dive();", "{1, 0}")
+	evalCallbackEnding(t, rt, "return {#0.log, valid(#0.o), #0.c1.location, #0.room.contents};", "{1, {{}, 0, #-1, {}}}")
+}
