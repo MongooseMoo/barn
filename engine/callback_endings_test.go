@@ -126,3 +126,39 @@ func TestDroppedErrorUnwindsThroughRecycle(t *testing.T) {
 	evalCallbackEnding(t, rt, `try recycle(#0.o); finally #0.log = {@#0.log, "finally"}; endtry`, "*Aborted*")
 	evalCallbackEnding(t, rt, "return {#0.log, valid(#0.o)};", `{1, {{"finally"}, 0}}`)
 }
+
+// Toast re-enters bf_move with zero as :accept's answer and the callback's
+// programmer as its own: a wizard's :accept lets the move happen, another's
+// refuses it, whoever called move(). No :exitfunc or :enterfunc runs.
+func TestMoveAcceptEndsWithoutAnswer(t *testing.T) {
+	endings := map[string]string{"raise": `raise(E_DIV);`, "suspend, then raise": `suspend(0); raise(E_DIV);`}
+	for name, ending := range abortingCallbacks {
+		endings[name] = ending
+	}
+	for name, ending := range endings {
+		for owner, there := range map[string]string{"player": "1", "#0.builder": "0"} {
+			for _, caller := range []string{"player", "#0.builder"} {
+				t.Run(name+"/accept of "+owner+"/called by "+caller, func(t *testing.T) {
+					rt := NewRuntime(protectedRedirectStore(t))
+					defer rt.Stop()
+					evalCallbackEnding(t, rt, callbackEndingWorld, "{1, 1}")
+					evalCallbackEnding(t, rt, fmt.Sprintf(
+						`p = create(#-1); p.programmer = 1; add_property(#0, "builder", p, {player, "r"}); `+
+							`#0.nested.owner = #0.nested_ticks.owner = #0.o.owner = p; `+
+							`dest = create(#-1); add_property(#0, "dest", dest, {player, "r"}); `+
+							`add_verb(dest, {%s, "rxd", "accept"}, {"this", "none", "this"}); set_verb_code(dest, "accept", {%s}); `+
+							`add_verb(dest, {player, "rxd", "enterfunc"}, {"this", "none", "this"}); set_verb_code(dest, "enterfunc", {"#0.log = {@#0.log, verb};"}); `+
+							`add_verb(#0, {%s, "rxd", "mover"}, {"this", "none", "this"}); `+
+							`set_verb_code(#0, "mover", {"try move(#0.o, #0.dest); except e (ANY) #0.log = {@#0.log, e[1]}; endtry"}); return 1;`,
+						owner, types.NewStr(ending).String(), caller), "{1, 1}")
+					rt.EvalCommandOutput(2, `#0:mover();`)
+					log := "{}"
+					if name == "raise" || name == "suspend, then raise" {
+						log = "{E_DIV}"
+					}
+					evalCallbackEnding(t, rt, "return {#0.log, #0.o.location == #0.dest};", "{1, {"+log+", "+there+"}}")
+				})
+			}
+		}
+	}
+}

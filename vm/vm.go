@@ -2224,8 +2224,11 @@ func (vm *VM) handleErrorWithReason(err error) (bool, types.Value, types.Excepti
 		// Pop the current frame (unwind): reset SP to BasePointer, remove frame.
 		// Do NOT push a return value — we're unwinding due to an error.
 		// If this was a verb-call frame, restore context and pop activation frame.
+		moveContinuation := frame.MoveContinuation
 		recycleContinuation := frame.RecycleContinuation
+		callbackProgrammer := types.ObjNothing
 		if frame.IsVerbCall && vm.Context != nil {
+			callbackProgrammer = vm.Context.Programmer
 			trace.Exception(frame.This, frame.Verb, errCode)
 			vm.Context.ThisObj = frame.SavedThisObj
 			vm.Context.ThisValue = frame.SavedThisValue
@@ -2240,6 +2243,9 @@ func (vm *VM) handleErrorWithReason(err error) (bool, types.Value, types.Excepti
 		base := frame.BasePointer
 		vm.popFrame() // frame is recycled here; nothing below may read it
 		vm.SP = base
+		if moveContinuation != nil {
+			vm.finishMoveAfterUnwind(moveContinuation, callbackProgrammer)
+		}
 		if recycleContinuation != nil {
 			if result := vm.finishRecycleAfterUnwind(recycleContinuation); result.Flow == types.FlowAbortAttempt {
 				// Stop unwinding: no handler may run on an abandoned attempt.
