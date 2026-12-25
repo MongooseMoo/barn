@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
+	"github.com/MongooseMoo/barn/config"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -205,4 +206,97 @@ func TestForkQueueLimitCountsRestoredQueuedContinuation(t *testing.T) {
 	if !parent.Result.Val.Equal(types.NewErr(types.E_QUOTA)) {
 		t.Fatalf("fork result = %+v, want E_QUOTA beside restored continuation", parent.Result)
 	}
+}
+
+// yin() that suspends and every builtin Toast runs through background_thread()
+// check the limit as suspend() does. A yin() with budget to spare and inline
+// calls do not suspend, so they do not.
+func TestSuspendingBuiltinsObeyQueueLimit(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{"yin(0, ticks_left() + 1)", "E_QUOTA"},
+		{"yin()", "0"},
+		{"sort({2, 1})", "E_QUOTA"},
+		{"all_members(1, {1, 2, 1})", "E_QUOTA"},
+		{`background_test("done", 1)`, "E_QUOTA"},
+		{`curl("http://127.0.0.1:1/")`, "E_QUOTA"},
+		{"set_thread_mode(0) || sort({2, 1})", "{1, 2}"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			rt := newTestRuntimeWithWorkersAndBuiltins(t, taskQueueLimitStore(t), config.Options{OutboundNetwork: true}, 1)
+			t.Cleanup(rt.Stop)
+			queued := newRowTask(t, rt, 9100, 0, "fork (60) endfork return `"+tc.code+" ! E_QUOTA';")
+			if err := rt.runTask(queued); err != nil {
+				t.Fatal(err)
+			}
+			if queued.GetState() != task.TaskCompleted || queued.Result.Val.String() != tc.want {
+				t.Fatalf("state %v, result %+v; want %s", queued.GetState(), queued.Result, tc.want)
+			}
+		})
+	}
+}
+
+// Toast charges suspend() to the programmer of the calling verb and a threaded
+// builtin to the programmer of the task's first activation.
+func TestThreadedBuiltinChargesFirstActivation(t *testing.T) {
+	store := taskQueueLimitStore(t)
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1)
+	t.Cleanup(rt.Stop)
+	for _, tc := range []struct {
+		root, caller types.ObjID
+		want         string
+	}{
+		{0, 1, "E_QUOTA"},
+		{1, 0, ""},
+	} {
+		queued := newRowTask(t, rt, 9200+int64(tc.root), tc.root, "return 0;")
+		queued.PushFrame(types.ActivationFrame{Programmer: tc.root})
+		queued.PushFrame(types.ActivationFrame{Programmer: tc.caller})
+		queued.SetState(task.TaskRunning)
+		ctx := queued.Context
+		ctx.Programmer, ctx.StoreTxn = tc.caller, store.DirectTxn()
+		// One queued task of #0 fills its limit of one; #1 has no limit.
+		if tc.root == 0 {
+			child := NewTask(9300, 0, 1000, 1)
+			child.Kind = task.TaskForked
+			child.SetState(task.TaskQueued)
+			rt.taskManager.RegisterTask(child)
+		}
+		sort, _ := rt.registry.Get("sort")
+		execution := rt.session.NewExecution(ctx, &queued.State)
+		execution.CanSuspend = true
+		result := sort(execution, []types.Value{types.NewList([]types.Value{types.NewInt(1)})})
+		if tc.want == "" && result.Flow != types.FlowSuspend || tc.want != "" && result.Error != types.E_QUOTA {
+			t.Errorf("sort() in a task of #%d called by a verb of #%d = %+v, want %q", tc.root, tc.caller, result, tc.want)
+		}
+	}
+}
+
+// Toast counts neither a task waiting for a background thread nor one whose
+// yin() returned at once, which Barn requeues to commit.
+func TestQueueLimitIgnoresThreadWaitsAndCommitYields(t *testing.T) {
+	m := NewTaskManager()
+	tx := taskQueueLimitStore(t).DirectTxn()
+	waiter := NewTask(1, 0, 1000, 1)
+	waiter.PushFrame(types.ActivationFrame{Programmer: 0})
+	waiter.SetState(task.TaskRunning)
+	m.RegisterTask(waiter)
+	open := func(when string, want bool) {
+		t.Helper()
+		if got := m.withBackgroundQueueSlot(tx, 0, func() {}); got != want {
+			t.Errorf("%s: slot free = %v, want %v", when, got, want)
+		}
+	}
+	waiter.YieldToCommit()
+	open("yielded to commit", true)
+	waiter.SetState(task.TaskRunning)
+	waiter.SuspendForThread()
+	open("waiting for a thread", true)
+	waiter.Resume(types.NewInt(0))
+	open("thread finished", false)
+	waiter.SetState(task.TaskRunning)
+	waiter.SuspendSeconds(0)
+	open("suspend(0)", false)
+	waiter.SetState(task.TaskRunning)
+	waiter.SuspendIndefinite()
+	open("suspend()", false)
 }

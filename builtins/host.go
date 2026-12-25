@@ -62,15 +62,17 @@ type Host struct {
 	InputForcer          InputForcer
 	TaskManager          TaskManager
 	BackgroundQueueUsage func(types.ObjID) (int64, bool)
-	TrySuspend           func(*Execution, float64) bool
-	RuntimeContext       context.Context
-	ProcessStdin         *ProcessStdin
-	RunGC                GCHook
-	AnonymousGCStats     AnonymousGCStatsHook
-	Checkpoint           CheckpointHook
-	DatabaseDiskSize     DatabaseDiskSizeHook
-	Shutdown             ShutdownHook
-	VerbCaller           VerbCallerFunc
+	// WithQueueSlot runs enqueue unless the programmer already has as many
+	// background tasks as queued_task_limit allows, and reports whether it ran.
+	WithQueueSlot    func(ctx *Execution, programmer types.ObjID, enqueue func()) bool
+	RuntimeContext   context.Context
+	ProcessStdin     *ProcessStdin
+	RunGC            GCHook
+	AnonymousGCStats AnonymousGCStatsHook
+	Checkpoint       CheckpointHook
+	DatabaseDiskSize DatabaseDiskSizeHook
+	Shutdown         ShutdownHook
+	VerbCaller       VerbCallerFunc
 }
 
 // NoHost explicitly selects a session with no server-provided capabilities.
