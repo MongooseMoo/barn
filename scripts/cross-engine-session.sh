@@ -46,7 +46,7 @@ case "$direction" in
     # before Toast starts on it (scripts/toast-loadable-restart.sh).
     barn-first-toast-loadable)
         engines=(--server-command "$barn_command"
-            --restart-server-command "$toast_restart bash $repo/scripts/toast-loadable-restart.sh $barn $toast {db} {port}") ;;
+            --restart-server-command "$toast_restart $repo/scripts/toast-loadable-restart.sh $barn $toast {db} {port}") ;;
     # The harness reads the target profile from the first engine's {manifest}
     # file. Toast writes none, so its verified profile is named instead.
     toast-first)
