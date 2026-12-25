@@ -82,6 +82,10 @@ type VM struct {
 	// handleErrorWithReason aborts the task when it is not ticksOK.
 	handlerTick tickOutcome
 
+	// uncaughtError is the error to report if this run ends in an abort
+	// (Toast's handler_verb_args); see holdUncaughtError.
+	uncaughtError *types.Result
+
 	listSliceMemo            types.ListSliceMemo
 	lastWaifClassPropertyKey string
 }
@@ -370,7 +374,7 @@ func (vm *VM) Run(prog *bytecode.Program) types.Result {
 	vm.profileEnter()
 	result := vm.executeLoop()
 	vm.profileExit()
-	return result
+	return vm.settleUncaughtError(result)
 }
 
 // beginProgram pushes the initial (non-verb) frame for prog and primes the
@@ -417,7 +421,7 @@ func (vm *VM) RunWithVerbContext(prog *bytecode.Program, thisObj types.ObjID, pl
 	vm.profileEnter()
 	result := vm.executeLoop()
 	vm.profileExit()
-	return result
+	return vm.settleUncaughtError(result)
 }
 
 func (vm *VM) syncContextTicks() {
@@ -836,7 +840,7 @@ func (vm *VM) ExecuteLoop() types.Result {
 	vm.profileEnter()
 	result := vm.executeLoop()
 	vm.profileExit()
-	return result
+	return vm.settleUncaughtError(result)
 }
 
 // IsYielded returns whether the VM has yielded (suspended or forked) and needs Resume().
@@ -854,7 +858,7 @@ func (vm *VM) Resume() types.Result {
 	vm.profileEnter()
 	result := vm.resume()
 	vm.profileExit()
-	return result
+	return vm.settleUncaughtError(result)
 }
 
 func (vm *VM) resume() types.Result {
@@ -885,6 +889,9 @@ func (vm *VM) resume() types.Result {
 				CallStack: stackSnapshot,
 			}
 		}
+		if stackSnapshot != nil && vm.uncaughtError != nil {
+			vm.uncaughtError.CallStack = stackSnapshot
+		}
 		switch vm.handlerTick {
 		case ticksExhausted:
 			return vm.tickLimitResult()
@@ -901,10 +908,11 @@ func (vm *VM) resume() types.Result {
 // uncaughtStackSnapshot captures the activation stack for err before
 // handleErrorWithReason unwinds it, or returns nil when a handler will catch
 // err. An uncaught error's Result carries it as CallStack, which becomes the
-// traceback, #0:handle_uncaught_error's stack argument and the log record.
+// traceback, #0:handle_uncaught_error's stack argument and the log record; the
+// error keeps it while finally bodies run (uncaughtError).
 // Call it while the raising frame is still current.
 func (vm *VM) uncaughtStackSnapshot(err error) []types.ActivationFrame {
-	if caught, _, _ := vm.errorObservation(raisedCodeOf(err)); caught {
+	if !vm.uncaught(raisedCodeOf(err)) {
 		return nil
 	}
 	var pending VMException
@@ -1448,14 +1456,17 @@ dispatch:
 		}
 	executed:
 		if err != nil {
+			reraised := false
 			switch abort := err.(type) {
+			case reraisedError:
+				err, reraised = abort.err, true
 			case secondsAbort:
 				// A size limit without max_concat_catchable: the task ran out of
 				// seconds, whatever its d flag.
 				goto secondsLimit
 			case unreportedAbort:
 				// Not an error of this verb, whatever its d flag: the task is
-				// already ending. Only a previous uncaught error runs finally.
+				// already ending. Only an uncaught error runs finally.
 				handled, _, _ := vm.handleErrorWithReason(abort)
 				if vm.yielded {
 					return vm.yieldResult
@@ -1470,7 +1481,7 @@ dispatch:
 			// so the instruction after a failed one may be unverified, or verified
 			// at another stack height; its error must unwind instead.
 			frame := vm.CurrentFrame()
-			if frame != nil && !frame.VerbDebug && op != bytecode.OP_UNWIND_JUMP {
+			if frame != nil && !frame.VerbDebug && op != bytecode.OP_UNWIND_JUMP && !reraised {
 				vm.recoverNonDebugInstruction(frame, code, ip, err)
 				continue
 			}
@@ -1498,6 +1509,10 @@ dispatch:
 					Val:       exceptionValue,
 					CallStack: stackSnapshot,
 				}
+			}
+			if stackSnapshot != nil && vm.uncaughtError != nil {
+				// No handler catches it, so a finally body has control.
+				vm.uncaughtError.CallStack = stackSnapshot
 			}
 			switch vm.handlerTick {
 			case ticksExhausted:
@@ -2080,6 +2095,9 @@ func (vm *VM) handleErrorWithReason(err error) (bool, types.Value, types.Excepti
 	}
 	// An abort has no exception value to build and no handler catches it.
 	abort, aborting := err.(unreportedAbort)
+	if aborting && vm.uncaughtError != nil {
+		errCode = vm.uncaughtError.Error // named by the trace below
+	}
 
 	code := raisedCode(errCode, exceptionValue)
 	if caught, observe, maxDepth := vm.errorObservation(code); observe && !aborting && (exceptionValue.Type() != types.TYPE_LIST || exceptionValue.Len() != 4) {
@@ -2143,13 +2161,14 @@ func (vm *VM) handleErrorWithReason(err error) (bool, types.Value, types.Excepti
 				frame.ExceptStack = frame.ExceptStack[:i]
 				// This cleanup owns the new error; an enclosing cleanup's reason
 				// remains below it until control actually leaves that cleanup.
-				pendingError := err
-				if exceptionValue.Type() == types.TYPE_LIST && exceptionValue.Len() == 4 {
-					pendingError = VMException{Code: errCode, Value: exceptionValue, Reason: reason, TraceDetails: traceDetails}
-				}
-				pending := pendingReason{Kind: task.PendingError, FinallyIP: handler.HandlerIP, Error: pendingError, Uncaught: vm.uncaught(code)}
-				if aborting {
-					pending = pendingReason{Kind: task.PendingAbort, FinallyIP: handler.HandlerIP}
+				pending := pendingReason{Kind: task.PendingAbort, FinallyIP: handler.HandlerIP}
+				if !aborting {
+					if vm.uncaught(code) {
+						vm.holdUncaughtError(errCode, exceptionValue, reason)
+					} else {
+						pending.Kind = task.PendingError
+						pending.Error = VMException{Code: errCode, Value: exceptionValue, Reason: reason, TraceDetails: traceDetails}
+					}
 				}
 				frame.PendingReasons = append(frame.PendingReasons, pending)
 				vm.rewindSP(handler.StackDepth)
