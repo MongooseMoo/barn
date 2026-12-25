@@ -41,7 +41,7 @@ type replayBundle struct {
 	Revision, GoVersion              string
 	Start                            replayStart
 	PromoteNumbers, ValidIncarnation bool
-	ProtectWaifSlots                 bool
+	ProtectWaifSlots, ByteStrings    bool
 	Capabilities                     config.Capabilities
 	Options                          task.PendingServerOptions
 	Images                           []dbstore.ReplayImage
@@ -149,8 +149,8 @@ func (s *Runtime) captureReplay(t *Task, ctx *task.Context, capture *replayAttem
 		bundle := replayBundle{
 			Version: replayVersion, Revision: info.Revision, GoVersion: info.GoVersion, Start: *t.replayStart,
 			PromoteNumbers: s.options.PromoteNumbers, ValidIncarnation: s.options.ValidIncarnation,
-			ProtectWaifSlots: s.options.ProtectWaifSlots,
-			Capabilities:     s.options.Capabilities(), Options: capture.options.Snapshot(),
+			ProtectWaifSlots: s.options.ProtectWaifSlots, ByteStrings: s.options.ByteStrings,
+			Capabilities: s.options.Capabilities(), Options: capture.options.Snapshot(),
 			Images: images, Ambient: capture.tape.Calls, Error: result.Error,
 			Traceback: replayTraceback(result), Ticks: ticks,
 			Frames: replayFrames(result.CallStack),
@@ -260,6 +260,9 @@ func Replay(input io.Reader) error {
 	if start.ID <= 0 || start.Ticks <= 0 || start.Verb == "" || len(start.Source) == 0 || bundle.Ticks < 0 {
 		return fmt.Errorf("invalid replay task start or tick count")
 	}
+	if types.ByteStrings() != bundle.ByteStrings {
+		types.SetByteStrings(bundle.ByteStrings)
+	}
 	world, allowed, err := dbstore.StoreFromReplayImages(bundle.Images)
 	if err != nil {
 		return err
@@ -278,6 +281,7 @@ func Replay(input io.Reader) error {
 	options := config.Options{
 		PromoteNumbers: bundle.PromoteNumbers, ValidIncarnation: bundle.ValidIncarnation,
 		ProtectWaifSlots:    bundle.ProtectWaifSlots,
+		ByteStrings:         bundle.ByteStrings,
 		BuiltinCapabilities: &bundle.Capabilities,
 	}
 	runtime := NewRuntimeWithOptions(world, options)

@@ -2,7 +2,6 @@ package vm
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/task"
@@ -113,7 +112,7 @@ func iterationValue(frame *StackFrame, values types.Value, cursorSlot int) (valu
 		}
 		text := values.Str()
 		start := int(cursor) - 1
-		_, width := utf8.DecodeRuneInString(text[start:])
+		_, width := types.DecodeChar(text[start:])
 		if width == 1 {
 			return singleByteStrings[text[start]], index, nil
 		}

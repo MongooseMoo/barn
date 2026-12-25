@@ -188,7 +188,7 @@ func charSize(s string, p int) int {
 	if s[p] < utf8.RuneSelf {
 		return 1
 	}
-	_, size := utf8.DecodeRuneInString(s[p:])
+	_, size := types.DecodeChar(s[p:])
 	return size
 }
 
@@ -328,7 +328,7 @@ func charStartBefore(s string, end int) int {
 	if s[end-1] < utf8.RuneSelf {
 		return end - 1
 	}
-	_, size := utf8.DecodeLastRuneInString(s[:end])
+	_, size := types.DecodeLastChar(s[:end])
 	return end - size
 }
 
@@ -357,7 +357,7 @@ func lastSearchChars(haystack, needle string, fold bool, hayLen, last int) int {
 		if b < utf8.RuneSelf {
 			candidate = b == lo || b == up || anyASCIIMayMatch
 		} else {
-			_, size := utf8.DecodeLastRuneInString(haystack[:p+1])
+			_, size := types.DecodeLastChar(haystack[:p+1])
 			p -= size - 1
 			candidate = fold || haystack[p] == n0
 		}
@@ -460,12 +460,27 @@ func builtinStrcmp(ctx *Execution, args []types.Value) types.Result {
 // builtinUpcase converts string to uppercase
 // upcase(str) -> str
 func builtinUpcase(ctx *Execution, args []types.Value) types.Result {
+	if types.ByteStrings() {
+		return types.Ok(types.NewStr(asciiUpperString(args[0].Str())))
+	}
 	return types.Ok(types.NewStr(strings.ToUpper(args[0].Str())))
+}
+
+// asciiUpperString uppercases ASCII letters and leaves every other byte alone.
+func asciiUpperString(s string) string {
+	out := []byte(s)
+	for i, b := range out {
+		out[i] = asciiUpper(b)
+	}
+	return string(out)
 }
 
 // builtinDowncase converts string to lowercase
 // downcase(str) -> str
 func builtinDowncase(ctx *Execution, args []types.Value) types.Result {
+	if types.ByteStrings() {
+		return types.Ok(types.NewStr(types.FoldASCII(args[0].Str())))
+	}
 	return types.Ok(types.NewStr(strings.ToLower(args[0].Str())))
 }
 
@@ -781,7 +796,7 @@ func strtrCharKey(s string, p int, fold bool) (key, r rune, size int) {
 		r = rune(b)
 		size = 1
 	} else {
-		r, size = utf8.DecodeRuneInString(s[p:])
+		r, size = types.DecodeChar(s[p:])
 		if r == utf8.RuneError && size <= 1 {
 			return -1 - rune(b), -1, 1
 		}
@@ -795,7 +810,7 @@ func strtrCharKey(s string, p int, fold bool) (key, r rune, size int) {
 // strtrCharWithCase adjusts a valid replacement to the original case. A
 // negative result means the caller must keep the original replacement bytes.
 func strtrCharWithCase(original rune, replacement string) rune {
-	rr, rsize := utf8.DecodeRuneInString(replacement)
+	rr, rsize := types.DecodeChar(replacement)
 	switch {
 	case rr == utf8.RuneError && rsize <= 1:
 		return -1
@@ -942,18 +957,32 @@ func indexFoldChar(s, old string) (start, size int) {
 // Go regexps reject malformed UTF-8 in patterns and treat every bad subject
 // byte as RuneError. Give each raw byte its own private-use rune when the
 // pattern contains such bytes. Each still occupies one MOO character, so
-// index the converted text but return the original subject in the match.
+// index the converted text but return the original subject in the match. Byte
+// strings convert every byte above ASCII, in the subject alone too.
 func mooMatchInputs(subject types.Value, pattern string) (types.Value, string) {
-	if utf8.ValidString(pattern) {
+	convert := !utf8.ValidString(pattern)
+	if types.ByteStrings() {
+		convert = !pcreIsASCII(pattern) || !pcreIsASCII(subject.Str())
+	}
+	if !convert {
 		return subject, pattern
 	}
 	return types.NewStr(mooRegexpText(subject.Str())), mooRegexpText(pattern)
 }
 
+// matchView indexes text as mooMatchInputs returns it. Converted text holds one
+// rune for each byte of a byte string, and those are its characters.
+func matchView(text types.Value) types.CharView {
+	if types.ByteStrings() {
+		return types.RuneViewOf(text.Str())
+	}
+	return types.NewCharView(text)
+}
+
 func mooRegexpText(s string) string {
 	var out strings.Builder
 	for len(s) > 0 {
-		r, size := utf8.DecodeRuneInString(s)
+		r, size := types.DecodeChar(s)
 		if r == utf8.RuneError && size == 1 {
 			r = 0xf0000 + rune(s[0])
 		}
@@ -990,7 +1019,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		if pos < 0 {
 			return types.Ok(types.NewEmptyList())
 		}
-		return types.Ok(buildMatchResult(args[0], types.NewCharView(text), []int{pos, pos + len(pattern)}))
+		return types.Ok(buildMatchResult(args[0], matchView(text), []int{pos, pos + len(pattern)}))
 	}
 
 	re, err := cachedMOOPattern(pattern, caseSensitive, false)
@@ -1007,7 +1036,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewEmptyList())
 	}
 
-	return types.Ok(buildMatchResult(args[0], types.NewCharView(text), loc))
+	return types.Ok(buildMatchResult(args[0], matchView(text), loc))
 }
 
 // builtinRmatch implements rmatch(subject, pattern [, case_matters]) -> list
@@ -1029,7 +1058,7 @@ func builtinRmatch(ctx *Execution, args []types.Value) types.Result {
 	if err != nil {
 		return types.Err(types.E_INVARG)
 	}
-	view := types.NewCharView(text)
+	view := matchView(text)
 	if scan := re.anchored; scan != nil {
 		// Try cheap anchored starts before the greedy-prefix search. Only
 		// patterns independent of the preceding character have this scan.

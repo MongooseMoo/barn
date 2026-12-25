@@ -258,7 +258,7 @@ func pcreInvalid(message string) types.Result {
 // Keep Barn's character semantics for UTF-8 text. Byte strings (including
 // legacy invalid UTF-8) need the 8-bit engine without UTF validation.
 func pcreTextOptions(text string) uint32 {
-	if !pcreIsASCII(text) && utf8.ValidString(text) {
+	if !types.ByteStrings() && !pcreIsASCII(text) && utf8.ValidString(text) {
 		return pcre2.PCRE2_UTF
 	}
 	return 0
@@ -571,10 +571,10 @@ func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.
 		return types.Err(types.E_INVARG)
 	}
 	for i := 0; i < len(result); i++ {
-		if result[i] < 0x20 || result[i] >= 0x7f {
+		if !pcreReplaceKeeps(result[i]) {
 			clean := []byte(result)
 			for j := i; j < len(clean); j++ {
-				if clean[j] < 0x20 || clean[j] >= 0x7f {
+				if !pcreReplaceKeeps(clean[j]) {
 					clean[j] = ' '
 				}
 			}
@@ -586,6 +586,12 @@ func pcreReplaceResult(ctx *Execution, result string, deadline time.Time) types.
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewStr(result))
+}
+
+// pcreReplaceKeeps reports whether pcre_replace leaves b in its result. Toast
+// blanks what isprint() rejects.
+func pcreReplaceKeeps(b byte) bool {
+	return b >= 0x20 && b < 0x7f || extendedByte(b)
 }
 
 // pcrsPart is one literal run of a replacement template followed by the

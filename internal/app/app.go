@@ -31,6 +31,7 @@ import (
 	"github.com/MongooseMoo/barn/profile"
 	"github.com/MongooseMoo/barn/server"
 	"github.com/MongooseMoo/barn/trace"
+	"github.com/MongooseMoo/barn/types"
 )
 
 // logLevelHandler reads and sets the log level of the running server, so that a
@@ -304,6 +305,7 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	if err := options.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+	types.SetByteStrings(options.ByteStrings)
 	if cfg.ProfileManifest != "" && cfg.ProfileID == "" {
 		return errors.New("--profile-id is required with --profile-manifest")
 	}

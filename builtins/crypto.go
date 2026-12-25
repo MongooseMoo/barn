@@ -332,13 +332,12 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(result)
 	}
 
-	// Group printable ASCII and horizontal tabs as strings. Toast keeps tab in
-	// the surrounding string run even though the other control bytes are ints.
+	// Group the bytes that decode as text into strings; the others are ints.
 	// Count the elements first so the list is one exact allocation, and
 	// slice every run from one copy of the decoded bytes.
 	count, inRun := 0, false
 	for _, b := range bytes {
-		if b == '\t' || (b >= 32 && b <= 126) {
+		if decodesAsText(b) {
 			if !inRun {
 				count++
 				inRun = true
@@ -352,7 +351,7 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 	elements := make([]types.Value, 0, count)
 	runStart := 0
 	for i, b := range bytes {
-		if b == '\t' || (b >= 32 && b <= 126) {
+		if decodesAsText(b) {
 			continue
 		}
 		if runStart < i {
@@ -372,6 +371,19 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	return types.Ok(result)
+}
+
+// decodesAsText reports whether decode_binary keeps byte b in a string: Toast
+// does for printable ASCII and tab.
+func decodesAsText(b byte) bool {
+	return b == '\t' || (b >= 32 && b <= 126) || extendedByte(b)
+}
+
+// extendedByte reports whether b is text only because strings are bytes.
+// Mongoose's ToastStunt lets decode_binary and pcre_replace keep 128 to 254;
+// stock ToastStunt does not.
+func extendedByte(b byte) bool {
+	return types.ByteStrings() && b >= 128 && b <= 254
 }
 
 // decodeBinaryString decodes a ~XX encoded string
