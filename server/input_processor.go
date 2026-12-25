@@ -678,6 +678,27 @@ func (p *InputProcessor) FreezeInput(player types.ObjID, connectionID int64, t *
 	return func() {}
 }
 
+// AwaitInput gives t a receipt for every line in player's queue. Toast looks at
+// the input queues again before a task goes on after suspend(0), so the lines
+// that t's new option lets go run before that. Lines that stay held do not
+// keep t waiting (see hold).
+func (p *InputProcessor) AwaitInput(player types.ObjID, connectionID int64, t *task.State) {
+	p.workersMu.Lock()
+	defer p.workersMu.Unlock()
+	p.routePendingInputsLocked()
+	lane, connectionID := p.laneLocked(player, connectionID)
+	if lane == nil {
+		return
+	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	for i := range lane.pending() {
+		if input := &lane.pending()[i]; input.OnProcessed == nil && isPendingLine(*input, player, connectionID) {
+			input.OnProcessed = t.NewInputReceipt()
+		}
+	}
+}
+
 // HasPendingInput reports whether any line, out-of-band or not, is in the queue.
 func (p *InputProcessor) HasPendingInput(player types.ObjID, connectionID int64) bool {
 	p.workersMu.Lock()

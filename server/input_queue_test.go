@@ -45,6 +45,13 @@ func TestInputQueueFollowsOptionsWhenALineLeavesIt(t *testing.T) {
 			want: `{{"oob", "#$#one"}, {"oob", "#$#three"}}`,
 		},
 		{
+			name: "released lines run before a task goes on after suspend(0)",
+			runs: []string{
+				`set_connection_option(p, "hold-input", 1); force_input(p, "one"); force_input(p, "two"); suspend(0); set_connection_option(p, "hold-input", 0); suspend(0); #0:note("on"); set_connection_option(p, "hold-input", 1); set_connection_option(p, "disable-oob", 1); force_input(p, "#$#three"); suspend(0); set_connection_option(p, "disable-oob", 0); suspend(0); #0:note("on");`,
+			},
+			want: `{{"command", "one"}, {"command", "two"}, {"on"}, {"oob", "#$#three"}, {"on"}}`,
+		},
+		{
 			name: "out-of-band lines are ordinary once disable-oob is on",
 			runs: []string{`force_input(p, "#$#one"); force_input(p, "#$\"two"); set_connection_option(p, "disable-oob", 1);`},
 			want: `{{"command", "#$#one"}, {"command", "#$\"two"}}`,

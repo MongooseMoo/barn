@@ -151,6 +151,7 @@ type InputForcer interface {
 }
 
 type pendingInputQueue interface {
+	AwaitInput(player types.ObjID, connectionID int64, t *taskpkg.State)
 	FreezeInput(player types.ObjID, connectionID int64, t *taskpkg.State) (done func())
 	HasPendingInput(player types.ObjID, connectionID int64) bool
 	ReadPendingInput(player types.ObjID, connectionID int64) (string, bool)
@@ -1966,6 +1967,9 @@ func applyConnectionOption(ctx *Execution, conn Connection, player types.ObjID, 
 	}
 	if !ctx.Session.setConnectionOption(conn.ConnectionID(), conn.Done(), name, value) {
 		return
+	}
+	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok && ctx.Task != nil && (name == "hold-input" || name == "disable-oob") {
+		queue.AwaitInput(player, conn.ConnectionID(), ctx.Task)
 	}
 	if name == "binary" {
 		if wakeConn, ok := conn.(inputWakeConnection); ok {
