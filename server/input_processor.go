@@ -988,8 +988,7 @@ func (p *InputProcessor) inputOptions(player types.ObjID, connID int64) (hold, d
 		}
 		return false, false
 	}
-	session := p.runtime.Session()
-	return session.ConnectionOptionTruthy(connID, "hold-input"), session.ConnectionOptionTruthy(connID, "disable-oob")
+	return p.runtime.Session().InputOptions(connID)
 }
 
 // dequeuedLine is what a line is once it leaves its queue (tasks.cc
@@ -1296,7 +1295,7 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 		p.runtime.Session().CloseHeldHTTPInput(player)
 	}
 	// Lines that are left go to the reader first; see wakeDrainedReaders.
-	if !replacementActive && cm.GetConnection(player) == nil && !(wasLoggedIn && p.HasPendingInput(player, 0)) {
+	if !replacementActive && cm.GetConnection(player) == nil && (!wasLoggedIn || !p.HasPendingInput(player, 0)) {
 		p.runtime.WakeReadersFor(player)
 	}
 	conn.markDisconnected()

@@ -510,6 +510,18 @@ func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	return ok && value.Truthy()
 }
 
+// InputOptions returns hold-input and disable-oob of a connection.
+func (r *Session) InputOptions(connectionID int64) (hold, disableOOB bool) {
+	state := &r.runtime.connectionOptions
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	options := state.byConnection[connectionID]
+	if len(options) == 0 {
+		return false, false
+	}
+	return options["hold-input"].Truthy(), options["disable-oob"].Truthy()
+}
+
 // InitializeConnectionFlushCommand captures the server's default at acceptance.
 func (r *Session) InitializeConnectionFlushCommand(connectionID int64, command string) {
 	if command == defaultFlushCommand {

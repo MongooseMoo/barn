@@ -691,13 +691,17 @@ func (t *State) readyDeadlineLocked(now time.Time) time.Time {
 // SetExecutionActive brackets physical VM execution, which can outlast its
 // logical running state. Publishing the handoff must wake a sleeping selector.
 func (t *State) SetExecutionActive(active bool) {
-	if !active {
-		defer t.EndSlice()
-	}
+	var ended func()
 	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	defer func() {
+		t.Mu.Unlock()
+		if ended != nil {
+			ended()
+		}
+	}()
 	t.setExecutionActiveLocked(active)
 	if !active {
+		ended, t.afterSlice = t.afterSlice, nil
 		if t.Status != TaskSuspended {
 			t.IsExecSuspended = false
 			t.IsHTTPReadSuspended = false
