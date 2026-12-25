@@ -45,8 +45,8 @@ func TestRecreateAfterStagedRecycleMarksLiveMutationBeforeMove(t *testing.T) {
 	if !ctx.LiveStoreMutated {
 		t.Error("recreate did not mark the task live-mutated")
 	}
-	if result := builtinMove(ctx, []types.Value{obj, destination}); result.IsError() {
-		t.Fatalf("move: %+v", result)
+	if _, errCode := ApplyMoveLifecycle(ctx, obj, destination, 0); errCode != types.E_NONE {
+		t.Fatalf("move: %s", errCode)
 	}
 	if location, errCode := store.DirectTxn().Location(obj.ID()); errCode != types.E_NONE || location != destination.ID() {
 		t.Errorf("live location before the next coarse builtin = #%d, %v; want %v, E_NONE", location, errCode, destination)
