@@ -64,36 +64,14 @@ func (vm *VM) pushMoveLifecycleVerb(state *task.MoveContinuationSnapshot, target
 func (vm *VM) resumeMoveLifecycle(state *task.MoveContinuationSnapshot, hookResult types.Result) types.Result {
 	switch state.Stage {
 	case moveAwaitAccept:
-		if hookResult.Flow == types.FlowException {
-			if hookResult.Error != types.E_VERBNF {
-				return hookResult
-			}
-			if vm.Context != nil && state.Where.ID() != types.ObjNothing &&
-				!vm.Context.StoreTxn.IsWizard(vm.Context.Programmer) {
-				return types.Err(types.E_NACC)
-			}
-		} else if !hookResult.Val.Truthy() && vm.Context != nil &&
-			!vm.Context.StoreTxn.IsWizard(vm.Context.Programmer) {
-			return types.Err(types.E_NACC)
-		}
-		// accept may have recycled either object; Toast then returns 0 without moving.
-		if vm.Context == nil || !vm.Context.StoreTxn.Valid(state.What.ID()) ||
-			(state.Where.ID() != types.ObjNothing && !vm.Context.StoreTxn.Valid(state.Where.ID())) {
-			return types.Ok(types.NewInt(0))
-		}
-
-		execution := vm.Builtins.NewExecution(vm.Context, vm.Task)
-		oldLocation, errCode := builtins.ApplyMoveLifecycle(
-			execution,
-			state.What,
-			state.Where,
-			state.Position,
-		)
-		if errCode != types.E_NONE {
+		// No :accept verb counts as a refusal, except for a move to #-1.
+		accepted := state.Where.ID() == types.ObjNothing ||
+			hookResult.Flow != types.FlowException && hookResult.Val.Truthy()
+		if errCode := vm.moveAfterAccept(state, accepted, vm.Context.Programmer); errCode != types.E_NONE {
 			return types.Err(errCode)
 		}
-		state.OldLocation = oldLocation
-		if oldLocation.ID() == state.Where.ID() {
+		oldLocation := state.OldLocation
+		if oldLocation.IsNone() || oldLocation.ID() == state.Where.ID() {
 			return types.Ok(types.NewInt(0))
 		}
 		if oldLocation.ID() != types.ObjNothing && vm.Context.StoreTxn.Valid(oldLocation.ID()) {
@@ -116,6 +94,43 @@ func (vm *VM) resumeMoveLifecycle(state *task.MoveContinuationSnapshot, hookResu
 
 	default:
 		return types.Err(types.E_INVARG)
+	}
+}
+
+// moveAfterAccept makes the move once :accept has answered. Only a wizard's
+// move goes on after a refusal. state.OldLocation stays None when :accept left
+// nothing to move.
+func (vm *VM) moveAfterAccept(state *task.MoveContinuationSnapshot, accepted bool, programmer types.ObjID) types.ErrorCode {
+	if !accepted && !vm.Context.StoreTxn.IsWizard(programmer) {
+		return types.E_NACC
+	}
+	// accept may have recycled either object; Toast then returns 0 without moving.
+	if !vm.Context.StoreTxn.Valid(state.What.ID()) ||
+		(state.Where.ID() != types.ObjNothing && !vm.Context.StoreTxn.Valid(state.Where.ID())) {
+		return types.E_NONE
+	}
+	oldLocation, errCode := builtins.ApplyMoveLifecycle(
+		vm.Builtins.NewExecution(vm.Context, vm.Task),
+		state.What,
+		state.Where,
+		state.Position,
+	)
+	if errCode == types.E_NONE {
+		state.OldLocation = oldLocation
+	}
+	return errCode
+}
+
+// finishMoveAfterUnwind completes move() after its callback raised, or ended
+// the task by killing it or exhausting its budget. Toast's unwind_stack
+// (execute.cc, FIN_RAISE and FIN_ABORT) re-enters bf_move with zero as the
+// callback's answer and the callback's programmer as its own, discards the
+// builtin's errors, and frees any :exitfunc or :enterfunc activation it pushes
+// without running it. So a raising :accept refuses the move unless a wizard's
+// verb raised, and after :exitfunc or :enterfunc nothing is left to do.
+func (vm *VM) finishMoveAfterUnwind(state *task.MoveContinuationSnapshot, programmer types.ObjID) {
+	if state.Stage == moveAwaitAccept {
+		vm.moveAfterAccept(state, false, programmer)
 	}
 }
 

@@ -15,11 +15,6 @@ type MoveLifecycleRequest struct {
 
 // builtinMove implements move(what, where[, position]).
 func builtinMove(ctx *Execution, args []types.Value) types.Result {
-	session := ctx.Session
-	if session == nil {
-		return types.Err(types.E_INVARG)
-	}
-
 	if len(args) < 2 || len(args) > 3 {
 		return types.Err(types.E_ARGS)
 	}
@@ -78,55 +73,16 @@ func builtinMove(ctx *Execution, args []types.Value) types.Result {
 	if sameLocation && position == 0 {
 		return types.Ok(types.NewInt(0))
 	}
-	if !sameLocation && ctx.PushMoveLifecycle != nil {
+	if !sameLocation {
 		return ctx.PushMoveLifecycle(MoveLifecycleRequest{
 			What:     whatVal,
 			Where:    whereVal,
 			Position: position,
 		})
 	}
-
-	if !sameLocation && whereVal.ID() != types.ObjNothing {
-		result := session.CallVerb(whereVal.ID(), "accept", []types.Value{whatVal}, ctx)
-		if result.Flow == types.FlowException {
-			if result.Error != types.E_VERBNF {
-				return result
-			}
-			if !ctx.IsWizard() {
-				return types.Err(types.E_NACC)
-			}
-		} else if !result.Val.Truthy() && !ctx.IsWizard() {
-			return types.Err(types.E_NACC)
-		}
-	}
-	oldLocation, errCode := ApplyMoveLifecycle(ctx, whatVal, whereVal, position)
-	if errCode != types.E_NONE {
+	if _, errCode := ApplyMoveLifecycle(ctx, whatVal, whereVal, position); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-
-	if oldLocation.ID() == whereVal.ID() {
-		return types.Ok(types.NewInt(0))
-	}
-
-	// The object has already moved when these callbacks run. Missing hooks are
-	// ignored; any other exception aborts the move task, as required by MOO semantics.
-	if oldLocation.ID() != types.ObjNothing && validForRead(ctx, oldLocation.ID()) {
-		result := session.CallVerb(oldLocation.ID(), "exitfunc", []types.Value{whatVal}, ctx)
-		if result.Flow == types.FlowException && result.Error != types.E_VERBNF {
-			return result
-		}
-	}
-
-	// exitfunc is allowed to move or recycle the object. Only call the original
-	// destination's enterfunc if both objects remain valid and containment still
-	// points at that destination.
-	if MoveLifecycleAtDestination(ctx, whatVal, whereVal) {
-		result := session.CallVerb(whereVal.ID(), "enterfunc", []types.Value{whatVal}, ctx)
-		if result.Flow == types.FlowException && result.Error != types.E_VERBNF {
-			return result
-		}
-	}
-
 	return types.Ok(types.NewInt(0))
 }
 

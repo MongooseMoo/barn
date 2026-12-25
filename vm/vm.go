@@ -1467,10 +1467,12 @@ dispatch:
 			case unreportedAbort:
 				// Not an error of this verb, whatever its d flag: the task is
 				// already ending. Only an uncaught error runs finally.
-				if !abort.skipFinally {
-					if handled, _, _ := vm.handleErrorWithReason(err); handled {
-						continue
-					}
+				handled, _, _ := vm.handleErrorWithReason(abort)
+				if vm.yielded {
+					return vm.yieldResult
+				}
+				if handled {
+					continue
 				}
 				return types.Result{Flow: types.FlowException, Val: types.None, Unreported: true}
 			}
@@ -1555,24 +1557,30 @@ secondsLimit:
 
 // tickLimitResult aborts the task for an exhausted tick budget.
 func (vm *VM) tickLimitResult() types.Result {
-	return types.Result{
-		Flow:      types.FlowException,
-		Error:     types.E_MAXREC,
-		Reason:    types.ExceptionReasonTickBudget,
-		Val:       types.NewStr("E_MAXREC: tick limit exceeded"),
-		CallStack: vm.snapshotActivationFrames(vm.CurrentLine()),
-	}
+	return vm.budgetLimitResult(types.ExceptionReasonTickBudget, "E_MAXREC: tick limit exceeded")
 }
 
 // secondsLimitResult aborts the task for an exhausted seconds budget.
 func (vm *VM) secondsLimitResult() types.Result {
-	return types.Result{
+	return vm.budgetLimitResult(types.ExceptionReasonSecondsBudget, "E_MAXREC: seconds limit exceeded")
+}
+
+// budgetLimitResult records the stack the task ran out on, then unwinds it past
+// every handler, finishing the builtins whose callbacks it leaves (Toast
+// abort_task, execute.cc).
+func (vm *VM) budgetLimitResult(reason types.ExceptionReason, message string) types.Result {
+	result := types.Result{
 		Flow:      types.FlowException,
 		Error:     types.E_MAXREC,
-		Reason:    types.ExceptionReasonSecondsBudget,
-		Val:       types.NewStr("E_MAXREC: seconds limit exceeded"),
+		Reason:    reason,
+		Val:       types.NewStr(message),
 		CallStack: vm.snapshotActivationFrames(vm.CurrentLine()),
 	}
+	vm.handleErrorWithReason(unreportedAbort{skipFinally: true})
+	if vm.yielded {
+		return vm.yieldResult
+	}
+	return result
 }
 
 // syncTaskLineNumbers updates the task's CallStack line numbers from the VM's
@@ -2077,7 +2085,6 @@ func (vm *VM) HandleError(err error) (bool, types.Value) {
 // The reason travels with this particular error, never with reusable VM state.
 func (vm *VM) handleErrorWithReason(err error) (bool, types.Value, types.ExceptionReason) {
 	vm.handlerTick = ticksOK
-restartUnwind:
 	errCode := errorCode(err)
 	reason := exceptionReason(err)
 	exceptionValue := types.None
@@ -2087,7 +2094,7 @@ restartUnwind:
 		traceDetails = vmErr.TraceDetails
 	}
 	// An abort has no exception value to build and no handler catches it.
-	_, aborting := err.(unreportedAbort)
+	abort, aborting := err.(unreportedAbort)
 	if aborting && vm.uncaughtError != nil {
 		errCode = vm.uncaughtError.Error // named by the trace below
 	}
@@ -2142,8 +2149,9 @@ restartUnwind:
 		}
 		code := raisedCode(errCode, exceptionValue)
 
-		// Search this frame's ExceptStack (innermost handler first)
-		for i := len(frame.ExceptStack) - 1; i >= 0; i-- {
+		// Search this frame's ExceptStack (innermost handler first). A task that
+		// kills itself or exhausts its budget passes over every handler.
+		for i := len(frame.ExceptStack) - 1; i >= 0 && !abort.skipFinally; i-- {
 			handler := frame.ExceptStack[i]
 
 			if handler.Type == bytecode.HandlerFinally {
@@ -2235,8 +2243,11 @@ restartUnwind:
 		// Pop the current frame (unwind): reset SP to BasePointer, remove frame.
 		// Do NOT push a return value — we're unwinding due to an error.
 		// If this was a verb-call frame, restore context and pop activation frame.
+		moveContinuation := frame.MoveContinuation
 		recycleContinuation := frame.RecycleContinuation
+		callbackProgrammer := types.ObjNothing
 		if frame.IsVerbCall && vm.Context != nil {
+			callbackProgrammer = vm.Context.Programmer
 			trace.Exception(frame.This, frame.Verb, errCode)
 			vm.Context.ThisObj = frame.SavedThisObj
 			vm.Context.ThisValue = frame.SavedThisValue
@@ -2251,22 +2262,11 @@ restartUnwind:
 		base := frame.BasePointer
 		vm.popFrame() // frame is recycled here; nothing below may read it
 		vm.SP = base
+		if moveContinuation != nil {
+			vm.finishMoveAfterUnwind(moveContinuation, callbackProgrammer)
+		}
 		if recycleContinuation != nil {
-			result := vm.resumeRecycleLifecycle(recycleContinuation, types.Result{
-				Flow: types.FlowException, Error: errCode, Val: exceptionValue, Reason: reason,
-			})
-			switch result.Flow {
-			case types.FlowException:
-				if aborting {
-					// Cleanup errors are squelched; the abort goes on.
-					break
-				}
-				// Cleanup can replace the error with a bare builtin error. Run
-				// that throw through the same tuple construction before a named
-				// handler sees it; assigning Val directly can hand it None.
-				err = VMException{Code: result.Error, Value: result.Val, Reason: result.Reason}
-				goto restartUnwind
-			case types.FlowAbortAttempt:
+			if result := vm.finishRecycleAfterUnwind(recycleContinuation); result.Flow == types.FlowAbortAttempt {
 				// Stop unwinding: no handler may run on an abandoned attempt.
 				// Callers see the yield and return FlowAbortAttempt.
 				vm.abortAttempt()
