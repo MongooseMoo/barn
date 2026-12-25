@@ -144,6 +144,53 @@ printf '%s\n' '{"msg":"shutdown complete"}' > "$log_dir/latest.jsonl"
         self.assertEqual(row["msg"], "shutdown complete")
         self.assertTrue(row["process"].isdigit())
 
+    def test_a_restarted_toast_gets_its_profile_manifest_and_startup_args(self):
+        scripts = self.root / "scripts"
+        for name in ("cross-engine-session.sh", "managed-conformance-toast.sh"):
+            shutil.copy(SCRIPT.with_name(name), scripts / name).chmod(0o755)
+        profile = self.root / "profiles" / "toast" / "stock-wsl-testdb.json"
+        profile.parent.mkdir(parents=True)
+        profile.write_text('{"features": {"feature.fork": true}}')
+        # The conversion this direction runs before Toast, reduced to its exec.
+        (scripts / "toast-loadable-restart.sh").write_text(
+            '#!/usr/bin/env bash\nexec "$2" "$3" "$3.new" -p "$4"\n', newline="\n")
+        fake_uv = scripts / "uv"
+        fake_uv.write_text("""#!/usr/bin/env python3
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+command = sys.argv[sys.argv.index("--restart-server-command") + 1]
+argv = shlex.split(command.format(db="Test.db", port=12345, manifest="profile.json"))
+argv[1:1] = json.loads(os.environ["STARTUP"])
+os.chdir(os.environ["SERVER_DIR"])
+subprocess.run(argv, check=True)
+""", newline="\n")
+        fake_uv.chmod(0o755)
+        toast = self.root / "moo"
+        toast.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > toast-arguments\n", newline="\n")
+        toast.chmod(0o755)
+        startup = ["--start-line", "one; $literal {braces}"]
+        for direction, options in (("barn-first", startup), ("barn-first-toast-loadable", [])):
+            with self.subTest(direction=direction):
+                server_dir = self.root / direction
+                server_dir.mkdir()
+                result = subprocess.run(
+                    ["bash", (scripts / "cross-engine-session.sh").as_posix(), (self.root / "barn").as_posix(),
+                     toast.as_posix(), (self.root / "suite").as_posix(), direction],
+                    capture_output=True, text=True, env={
+                        **os.environ,
+                        "PATH": str(scripts) + os.pathsep + os.environ["PATH"],
+                        "SERVER_DIR": str(server_dir),
+                        "STARTUP": json.dumps(options),
+                    })
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((server_dir / "profile.json").read_text(), profile.read_text())
+                self.assertEqual((server_dir / "toast-arguments").read_text().splitlines(),
+                                 [*options, "Test.db", "Test.db.new", "-p", "12345"])
+
     def test_an_unknown_session_is_a_usage_error(self):
         result, sessions = self.run_script("--session", "sideways")
         self.assertEqual(result.returncode, 2)

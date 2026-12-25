@@ -30,6 +30,9 @@ oracle="$repo/profiles/toast/stock-wsl-testdb.json"
 barn_arguments="--fixture-launch $barn $repo/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-outbound-on --profile-manifest={manifest}"
 barn_command="$repo/scripts/managed-conformance-barn.sh $barn_arguments"
 toast_command="$toast {db} {db}.new -p {port}"
+# The harness reads the restarted engine's features from its {manifest} file.
+# Barn writes one; for Toast this launcher copies its verified profile there.
+toast_restart="$repo/scripts/managed-conformance-toast.sh --profile $oracle {manifest}"
 if [ -n "${BARN_CHECKPOINT_LOG_DIR:-}" ]; then
     # The harness inserts startup options immediately after the executable.
     # The logged launcher passes them on to the managed fixture launcher.
@@ -38,12 +41,12 @@ fi
 
 case "$direction" in
     barn-first)
-        engines=(--server-command "$barn_command" --restart-server-command "$toast_command") ;;
+        engines=(--server-command "$barn_command" --restart-server-command "$toast_restart $toast_command") ;;
     # Barn's checkpoint converted by `barn offline-checkpoint --toast-loadable`
     # before Toast starts on it (scripts/toast-loadable-restart.sh).
     barn-first-toast-loadable)
         engines=(--server-command "$barn_command"
-            --restart-server-command "bash $repo/scripts/toast-loadable-restart.sh $barn $toast {db} {port}") ;;
+            --restart-server-command "$toast_restart bash $repo/scripts/toast-loadable-restart.sh $barn $toast {db} {port}") ;;
     # The harness reads the target profile from the first engine's {manifest}
     # file. Toast writes none, so its verified profile is named instead.
     toast-first)
