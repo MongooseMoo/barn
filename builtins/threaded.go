@@ -34,14 +34,14 @@ type backgroundHandleTable struct {
 }
 
 // acquireBackgroundHandle registers one piece of background work and returns
-// the function that releases its handle when the work has finished.
-func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (release func()) {
+// it with the function that releases it when the work has finished.
+func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (handle int64, release func()) {
 	backgroundHandles.Lock()
-	handle := backgroundHandles.next
+	handle = backgroundHandles.next
 	backgroundHandles.next++
 	backgroundHandles.active[handle] = struct{}{}
 	backgroundHandles.Unlock()
-	return func() {
+	return handle, func() {
 		backgroundHandles.Lock()
 		delete(backgroundHandles.active, handle)
 		if len(backgroundHandles.active) == 0 {
@@ -151,18 +151,10 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	}
 	escapeFinalizers(ctx, held...)
 	t := ctx.Task
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
+	if taskManagerOf(ctx) == nil || !t.SuspendExec(task.ThreadWaitLabel, nil) {
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendForThread()
-	return deferThreadedOperation(ctx, operation, t.ResumeGenerationWithState)
-}
-
-// deferThreadedOperation starts work for an installed suspension only after
-// the publishing attempt commits. The completion callback owns its wait type.
-func deferThreadedOperation(ctx *Execution, operation func() types.Result, resume func(uint64, types.Value) (bool, task.TaskState)) types.Result {
-	gen := ctx.Task.SuspendGeneration()
+	gen := t.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
 	logger := ctx.Log
 	if logger == nil {
@@ -170,7 +162,8 @@ func deferThreadedOperation(ctx *Execution, operation func() types.Result, resum
 	}
 	background := &ctx.Session.runtime.background
 	start := func() {
-		release := background.acquireBackgroundHandle()
+		handle, release := background.acquireBackgroundHandle()
+		t.SetThreadHandle(gen, handle)
 		go func() {
 			defer release()
 			metrics.AsyncStarted.Add(1)
@@ -182,7 +175,7 @@ func deferThreadedOperation(ctx *Execution, operation func() types.Result, resum
 			if result.IsError() {
 				value = types.NewErr(result.Error)
 			}
-			accepted, state := resume(gen, value)
+			accepted, state := t.CompleteExecGeneration(gen, value)
 			metrics.AsyncCompleted.Add(1)
 			if !accepted {
 				metrics.AsyncRejected.Add(1)
