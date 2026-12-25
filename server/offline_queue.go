@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"time"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
@@ -18,8 +19,9 @@ import (
 // queue's command state; its ID is 0 and what it is sent goes nowhere.
 type offlineQueue struct {
 	conn             *Connection
-	lines            int  // in lane 0 or running
-	hold, disableOOB bool // the options that the lost connection had
+	lines            int           // in lane 0 or running
+	hold, disableOOB bool          // the options that the lost connection had
+	usage            time.Duration // of its lines since it was last idle
 }
 
 type discardTransport struct{}
@@ -59,6 +61,9 @@ func newOfflineQueue(player types.ObjID) *offlineQueue {
 }
 
 func (p *InputProcessor) countOfflineLineLocked(player types.ObjID, queue *offlineQueue) func() {
+	if queue.lines == 0 {
+		queue.usage = 0
+	}
 	queue.lines++
 	return func() {
 		p.offlineMu.Lock()
@@ -145,9 +150,34 @@ func (p *InputProcessor) discardOfflineInput(player types.ObjID) {
 	delete(p.offline, player)
 }
 
+// addOfflineUsage counts the time that a line of player's took, until the queue
+// has none left to run.
+func (p *InputProcessor) addOfflineUsage(lane *inputLane, player types.ObjID, elapsed time.Duration) {
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	active := p.hasLineToRun(lane, player, 0)
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	if queue := p.offline[player]; queue != nil {
+		queue.usage += elapsed
+		if !active {
+			queue.usage = 0
+		}
+	}
+}
+
+func (p *InputProcessor) offlineUsage(player types.ObjID) time.Duration {
+	p.offlineMu.Lock()
+	defer p.offlineMu.Unlock()
+	if queue := p.offline[player]; queue != nil {
+		return queue.usage
+	}
+	return 0
+}
+
 // wakeDrainedReaders ends read() on every queue without a connection that has
 // no line left (tasks.cc is_out_of_input, run_ready_tasks). Only lane 0's
-// worker calls it, when it has nothing to run.
+// worker calls it, after each line and when it has nothing to run.
 func (p *InputProcessor) wakeDrainedReaders() {
 	p.offlineMu.Lock()
 	players := slices.Collect(maps.Keys(p.offline))
@@ -189,7 +219,7 @@ func (p *InputProcessor) OfflineInputInfo(player types.ObjID) (info builtins.Off
 	queue := p.offlineQueueLocked(player)
 	p.offlineMu.Unlock()
 	if queue == nil {
-		return info, false
+		return builtins.OfflineInput{Usage: -1}, false
 	}
 	info.Bytes, info.Usage = p.QueueInputInfo(player, 0)
 	info.Handler, info.LastInputTaskID = queue.conn.ListenerObject(), queue.conn.LastInputTaskID()

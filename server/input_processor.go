@@ -62,9 +62,10 @@ type inputLane struct {
 	head       int
 	ready      chan struct{}
 	processing bool
-	usage      time.Duration
-	closing    bool // the connection is closed: its lines wait for the disconnect
-	offline    bool // set under workersMu too: its lines are in lane 0 now
+	running    types.ObjID   // whose line it is while processing
+	usage      time.Duration // of a connection; see offlineQueue.usage for lane 0
+	closing    bool          // the connection is closed: its lines wait for the disconnect
+	offline    bool          // set under workersMu too: its lines are in lane 0 now
 
 	// frozen has the tasks whose current slice has touched this queue. Nothing
 	// leaves the lane by itself until they end: Toast runs no line while a task
@@ -604,8 +605,8 @@ func (p *InputProcessor) routePendingInputsLocked() {
 	p.routingIngress.Store(false)
 }
 
-// QueueInputInfo reports bytes waiting in the input lane and whole seconds of
-// input work since the lane was last idle. An idle lane has usage -1.
+// QueueInputInfo reports bytes waiting in player's queue and whole seconds of
+// input work since that queue was last idle. An idle queue has usage -1.
 func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) (int64, int64) {
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
@@ -622,12 +623,35 @@ func (p *InputProcessor) QueueInputInfo(player types.ObjID, connectionID int64) 
 			size += int64(len(input.Line))
 		}
 	}
-	if !lane.processing {
-		if next := p.nextInput(lane, connectionID); next.index < 0 && !lane.isFrozen() {
-			return size, -1
+	running := lane.processing && (connectionID != 0 || lane.running == player)
+	if !running && !p.hasLineToRun(lane, player, connectionID) {
+		return size, -1
+	}
+	usage := lane.usage
+	if connectionID == 0 {
+		usage = p.offlineUsage(player)
+	}
+	return size, int64(usage / time.Second)
+}
+
+// hasLineToRun reports whether the options of player's queue let one of its
+// lines leave it. It requires lane.mu.
+func (p *InputProcessor) hasLineToRun(lane *inputLane, player types.ObjID, connectionID int64) bool {
+	var rules inputRules
+	known := false
+	for i := range lane.pending() {
+		input := &lane.pending()[i]
+		if !isPendingLine(*input, player, connectionID) {
+			continue
+		}
+		if !known {
+			rules, known = p.inputRules(player, connectionID), true
+		}
+		if !rules.keeps(input) {
+			return true
 		}
 	}
-	return size, int64(lane.usage / time.Second)
+	return false
 }
 
 // laneLocked returns the lane that has the lines of player's queue and the
@@ -855,6 +879,10 @@ func (p *InputProcessor) connectionWorker(connID int64, ch *inputLane) {
 				p.putBack(ch, input)
 			}
 			elapsed = time.Since(start)
+			if connID == 0 {
+				p.addOfflineUsage(ch, input.Player, elapsed)
+				p.wakeDrainedReaders()
+			}
 			if input.IsDisconnect {
 				ch.mu.Lock()
 				ch.processing = false
@@ -952,15 +980,22 @@ func (p *InputProcessor) nextInput(lane *inputLane, connID int64) nextEvent {
 		if !known || connID == 0 && input.Player != pending[i-1].Player {
 			rules, known = p.inputRules(input.Player, connID), true
 		}
-		if rules.hold && !rules.reading {
-			if _, outOfBand := dequeuedLine(input, rules.disableOOB); !outOfBand {
-				held++
-				continue
-			}
+		if rules.keeps(input) {
+			held++
+			continue
 		}
 		return nextEvent{i, held, rules}
 	}
 	return nextEvent{index: -1, held: held}
+}
+
+// keeps reports whether hold-input keeps the line in its queue.
+func (rules inputRules) keeps(input *command.InputEvent) bool {
+	if !rules.hold || rules.reading {
+		return false
+	}
+	_, outOfBand := dequeuedLine(input, rules.disableOOB)
+	return !outOfBand
 }
 
 func (p *InputProcessor) inputRules(player types.ObjID, connID int64) inputRules {
@@ -1017,7 +1052,9 @@ func (lane *inputLane) dequeue(next nextEvent, elapsed time.Duration) (takenInpu
 		}
 		return takenInput{}, false
 	}
-	return takenInput{lane.remove(next.index), next.rules}, true
+	input := lane.remove(next.index)
+	lane.running = input.Player
+	return takenInput{input, next.rules}, true
 }
 
 // hold is called for a line that its worker passes over. The line stays queued,
