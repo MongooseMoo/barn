@@ -12,10 +12,12 @@ import (
 // Endings after which Toast's unwind_stack (execute.cc, FIN_ABORT) still
 // re-enters the builtin whose callback the task leaves.
 var abortingCallbacks = map[string]string{
-	"kill":                   `kill_task(task_id());`,
-	"kill in a try":          `try try kill_task(task_id()); except (ANY) #0.log = {}; endtry finally #0.log = {}; endtry`,
-	"kill in a called verb":  `#0:ends();`,
-	"ticks":                  `while (1) endwhile`,
+	"kill":                  `kill_task(task_id());`,
+	"kill in a try":         `try try kill_task(task_id()); except (ANY) #0.log = {}; endtry finally #0.log = {}; endtry`,
+	"kill in a called verb": `#0:ends();`,
+	"ticks":                 `while (1) endwhile`,
+	// A value past max_string_concat ends the task as out of seconds.
+	"seconds":                `x = "long"; while (1) x = x + x; endwhile`,
 	"suspend, then kill":     `suspend(0); kill_task(task_id());`,
 	"suspend, then ticks":    `suspend(0); while (1) endwhile`,
 	"kill in a nested call":  `recycle(#0.nested);`,
@@ -35,7 +37,8 @@ const callbackEndingWorld = `add_property(#0, "log", {}, {player, "rw"}); ` +
 	`set_verb_code(#0, "ends", {"kill_task(task_id());"}); ` +
 	`for x in ({{#0.nested, "kill_task(task_id());"}, {#0.nested_ticks, "while (1) endwhile"}}) ` +
 	`add_verb(x[1], {player, "rxd", "recycle"}, {"this", "none", "this"}); set_verb_code(x[1], "recycle", {x[2]}); endfor ` +
-	`move(#0.o, #0.room); move(#0.c1, #0.o); move(#0.c2, #0.o); #0.log = {}; return 1;`
+	`move(#0.o, #0.room); move(#0.c1, #0.o); move(#0.c2, #0.o); #0.log = {}; ` +
+	`add_property(#1, "max_string_concat", 2000, {player, "r"}); load_server_options(); return 1;`
 
 func evalCallbackEnding(t *testing.T, rt *Runtime, code, want string) {
 	t.Helper()
