@@ -944,6 +944,9 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 		tx.markPropertyScan(objID, obj)
 	}
+	if strings.HasPrefix(actualName, ":") {
+		tx.reconcileClassWaifs(objID)
+	}
 	renameSlots(obj, []propertyRename{{from: actualName, to: to}}, false, 0)
 	if strings.HasPrefix(actualName, ":") || strings.HasPrefix(to, ":") {
 		tx.invalidateWaifClasses()

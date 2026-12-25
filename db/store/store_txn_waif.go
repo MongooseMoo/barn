@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unsafe"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
@@ -25,14 +24,12 @@ type waifTxnImage struct {
 	base            *types.WaifImage
 	prepared        *types.WaifImage
 	staged          map[string]types.Value
-	names           map[string]string
-	checkedClass    *waifClassDefinitions
-	invalidClass    bool
-}
-
-type waifClassDefinitions struct {
-	names         map[string]string
-	overflowSlots []string
+	// layout lists the class definitions the overrides here were last
+	// reconciled with. checkedClass is the same layout once this view of the
+	// class has been checked.
+	layout       *types.WaifLayout
+	checkedClass *types.WaifLayout
+	invalidClass bool
 }
 
 type waifReadMemo struct {
@@ -56,7 +53,6 @@ func (memo *waifReadMemo) property(readOverride bool) PropertyView {
 func (image *waifTxnImage) stage() {
 	if image.staged == nil {
 		image.staged = image.base.Properties()
-		image.names = image.base.PropertyNames()
 	}
 }
 
@@ -169,43 +165,11 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 		image.whole = true
 		image.invalidClass = true
 		image.staged = make(map[string]types.Value)
-		image.names = nil
+		image.layout = nil
 		tx.invalidateWaifSizes()
 		classID = types.ObjNothing
-	} else if definitions := tx.resolveWaifClass(class); definitions != image.checkedClass {
-		image.checkedClass = definitions
-		names := image.names
-		wasStaged := image.staged != nil
-		reconcile := func(name string) {
-			old, current := names[name], definitions.names[name]
-			if !wasStaged {
-				old = image.base.PropertyName(name)
-			}
-			if !waifOverrideStands(class, name, old, current) {
-				if tx.diag != nil {
-					tx.diag.access(waifResource(value, ""), true)
-				}
-				image.whole = true
-				image.stage()
-				delete(image.staged, name)
-				delete(image.names, name)
-				tx.invalidateWaifSizes()
-			} else if old == "" && current != "" {
-				if tx.diag != nil {
-					tx.diag.access(waifResource(value, ""), true)
-				}
-				image.whole = true
-				image.stage()
-				lazySet(&image.names, name, current)
-			}
-		}
-		if image.staged == nil {
-			image.base.VisitPropertyNames(reconcile)
-		} else {
-			for name := range image.staged {
-				reconcile(name)
-			}
-		}
+	} else {
+		tx.reconcileWaif(image, class, tx.resolveWaifClass(class))
 	}
 	if tx.direct && image.staged != nil {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
@@ -213,24 +177,53 @@ func (tx *StoreTxn) syncWaifProperties(value types.Value) (*waifTxnImage, types.
 	return image, classID, class, types.E_NONE
 }
 
-// waifOverrideStands reports whether a WAIF of class keeps its override of
-// name. old is the definition the override was made under and current the one
-// the class has now; either is empty when there is none. A definition is the
-// same only while its name is the same string, not an equal one.
-func waifOverrideStands(class *Object, name, old, current string) bool {
-	if current != "" {
-		return old == "" || unsafe.StringData(old) == unsafe.StringData(current)
+// reconcileWaif discards the overrides that do not outlast the change from the
+// layout image was last reconciled with to current, the one class has now.
+func (tx *StoreTxn) reconcileWaif(image *waifTxnImage, class *Object, current *types.WaifLayout) {
+	if image.checkedClass == current {
+		return
 	}
-	if old != "" {
-		return false
+	old := image.layout
+	image.checkedClass, image.layout = current, current
+	if old == current {
+		return
 	}
-	// Directly supplied slots need not have a name in property order.
+	drop := func(name string) {
+		if _, held := image.currentProperty(name); !held {
+			return
+		}
+		if tx.diag != nil {
+			tx.diag.access(waifResource(image.value, ""), true)
+		}
+		image.whole = true
+		image.stage()
+		delete(image.staged, name)
+		tx.invalidateWaifSizes()
+	}
+	old.VisitDropped(current, drop)
+	dropUnlisted := func(name string) {
+		if old.Definition(name) == "" && current.Definition(name) == "" && !class.hasWaifSlot(name) {
+			drop(name)
+		}
+	}
+	if image.staged != nil {
+		for name := range image.staged {
+			dropUnlisted(name)
+		}
+	} else {
+		image.base.VisitPropertyNames(dropUnlisted)
+	}
+}
+
+// hasWaifSlot reports whether class has a slot for the WAIF property key name.
+// A directly supplied slot need not have a name in property order.
+func (class *Object) hasWaifSlot(name string) bool {
 	_, exists := class.properties.lookup(":" + name)
 	return exists
 }
 
-func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
-	var classes *map[types.ObjID]*waifClassDefinitions
+func (tx *StoreTxn) resolveWaifClass(class *Object) *types.WaifLayout {
+	var classes *map[types.ObjID]*types.WaifLayout
 	if tx.direct {
 		state := &tx.store.waifs
 		version := tx.store.props.shapeChangeTS.Load()
@@ -245,7 +238,8 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 	if cached := (*classes)[class.id]; cached != nil {
 		return cached
 	}
-	resolved := newWaifClassDefinitions(class.id, func(id types.ObjID) *Object {
+	var inline [32]string
+	names := appendWaifDefinitions(inline[:0], class.id, func(id types.ObjID) *Object {
 		obj := class
 		if id != class.id {
 			if tx.direct {
@@ -261,6 +255,7 @@ func (tx *StoreTxn) resolveWaifClass(class *Object) *waifClassDefinitions {
 		tx.markPropertyShapeScan(id, obj)
 		return obj
 	})
+	resolved := tx.store.sharedWaifLayout(class.id, names)
 	lazySet(classes, class.id, resolved)
 	return resolved
 }
@@ -275,12 +270,12 @@ func (tx *StoreTxn) invalidateWaifClasses() {
 	}
 }
 
-// newWaifClassDefinitions retains the original definition-name strings. Toast
-// reconciles slots by name identity, so a literal reused by the program can
-// retain an override while a freshly constructed equal name replaces it.
+// appendWaifDefinitions appends the names of class's WAIF property definitions
+// in Toast's slot order. It keeps the original strings, because Toast tells
+// definitions apart by them: a literal reused by the program can retain an
+// override while a freshly constructed equal name replaces it.
 // object returns the valid object an id names, or nil.
-func newWaifClassDefinitions(class types.ObjID, object func(types.ObjID) *Object) *waifClassDefinitions {
-	definitions := &waifClassDefinitions{}
+func appendWaifDefinitions(names []string, class types.ObjID, object func(types.ObjID) *Object) []string {
 	visited := make(map[types.ObjID]bool)
 	stack := []types.ObjID{class}
 	for len(stack) != 0 {
@@ -297,16 +292,7 @@ func newWaifClassDefinitions(class types.ObjID, object func(types.ObjID) *Object
 		}
 		for _, name := range obj.propOrder {
 			if strings.HasPrefix(name, ":") {
-				key := propertyNameKey(name[1:])
-				if definitions.names[key] == "" {
-					// Stock 64-bit Toast has three 32-bit slot bitmap words.
-					// Definitions beyond the bitmap always occupy a Var.
-					const bitmapSlots = 96
-					if len(definitions.names) >= bitmapSlots {
-						definitions.overflowSlots = append(definitions.overflowSlots, key)
-					}
-					lazySet(&definitions.names, key, name)
-				}
+				names = append(names, name)
 			}
 		}
 		// Toast lays out WAIF slots in depth-first ancestor order.
@@ -314,7 +300,7 @@ func newWaifClassDefinitions(class types.ObjID, object func(types.ObjID) *Object
 			stack = append(stack, parent)
 		}
 	}
-	return definitions
+	return names
 }
 
 // cachedWaifImage is the image a non-direct tx already holds for value, or
@@ -362,7 +348,7 @@ func (tx *StoreTxn) waifImageLocked(value types.Value) (*waifTxnImage, types.Err
 	if !ok {
 		return nil, types.E_INVARG
 	}
-	image := &waifTxnImage{value: value, base: base}
+	image := &waifTxnImage{value: value, base: base, layout: base.Layout()}
 	if tx.diag != nil {
 		tx.diag.access(waifResource(value, ""), false)
 	}
@@ -447,10 +433,7 @@ func (tx *StoreTxn) invalidateWaifSizes() {
 }
 
 func (image *waifTxnImage) waifShallowBytes() (int, []string, bool) {
-	var overflow []string
-	if image.checkedClass != nil {
-		overflow = image.checkedClass.overflowSlots
-	}
+	overflow := image.checkedClass.OverflowSlots()
 	if image.staged != nil {
 		size, ok := types.WaifShallowBytes(image.staged, overflow)
 		return size, overflow, ok
@@ -498,7 +481,7 @@ func waifSizeProperties(image *waifTxnImage) map[string]types.Value {
 	} else {
 		properties = image.base.Properties()
 	}
-	for _, name := range image.checkedClass.overflowSlots {
+	for _, name := range image.checkedClass.OverflowSlots() {
 		if _, assigned := properties[name]; !assigned {
 			lazySet(&properties, name, types.None)
 		}
@@ -842,6 +825,18 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	if ec != types.E_NONE {
 		return types.Value{}, false, ec
 	}
+	if tx.live() {
+		// A live caller need not have checked the class first.
+		var class *Object
+		if tx.direct {
+			class = tx.store.liveObjectLocked(image.class())
+		} else {
+			class = tx.object(image.class())
+		}
+		if validLiveObject(class) {
+			tx.reconcileWaif(image, class, tx.resolveWaifClass(class))
+		}
+	}
 	current, held := image.currentProperty(name)
 	if tx.diag != nil {
 		tx.diag.access(waifResource(value, name), false)
@@ -849,6 +844,9 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 	if (!held && onlyHeld) || (held && current.Identical(next)) {
 		// An elided write still depends on the value or absence it saw.
 		image.observe(name)
+		if tx.direct && image.staged != nil {
+			tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
+		}
 		return current, held, types.E_NONE
 	}
 	if tx.diag != nil {
@@ -862,25 +860,6 @@ func (tx *StoreTxn) setWaifProperty(value types.Value, name string, next types.V
 		lazySet(&image.fields, name, true)
 	}
 	tx.invalidateWaifSizes()
-	if image.names[name] == "" {
-		var token string
-		if tx.live() {
-			var class *Object
-			if tx.direct {
-				class = tx.store.liveObjectLocked(image.class())
-			} else {
-				class = tx.object(image.class())
-			}
-			if validLiveObject(class) {
-				token = tx.resolveWaifClass(class).names[name]
-			}
-		} else if image.checkedClass != nil {
-			token = image.checkedClass.names[name]
-		}
-		if token != "" {
-			lazySet(&image.names, name, token)
-		}
-	}
 	if tx.direct {
 		tx.store.publishWaifLocked(image, tx.store.bumpClockLocked())
 	}
@@ -906,23 +885,66 @@ func newWaifMove(from, to string) (waifMove, bool) {
 	return move, move.to != "" || move.from != move.to
 }
 
-// moveWaifProperties applies moves to properties, which the caller owns, as
-// one substitution, so the moves of a swap of two names swap the values.
-func moveWaifProperties(image *waifTxnImage, moves []waifMove) {
+// moveWaifProperties applies moves to image, whose staged properties the caller
+// owns, as one substitution, so the moves of a swap of two names swap the
+// values. The definitions keep their slots, so a value the WAIF has under
+// another name stands too. renamed shares each layout's result between WAIFs.
+func moveWaifProperties(image *waifTxnImage, moves []waifMove, renamed map[*types.WaifLayout]*types.WaifLayout) {
 	image.whole = true
 	values := make([]types.Value, len(moves))
 	held := make([]bool, len(moves))
 	for i, move := range moves {
 		values[i], held[i] = image.staged[move.from]
 		delete(image.staged, move.from)
-		delete(image.names, move.from)
 	}
 	for i, move := range moves {
 		if held[i] && move.to != "" {
 			image.staged[move.to] = values[i]
-			lazySet(&image.names, move.to, move.name)
 		}
 	}
+	layout, ok := renamed[image.layout]
+	if !ok {
+		names := make(map[string]string, len(moves))
+		for _, move := range moves {
+			names[move.from] = move.name
+		}
+		layout = image.layout.Renamed(names)
+		renamed[image.layout] = layout
+	}
+	image.layout, image.checkedClass = layout, nil
+}
+
+// reconcileClassWaifs reconciles every live WAIF of objID and its descendant
+// classes with its class, before a rename changes the definitions.
+func (tx *StoreTxn) reconcileClassWaifs(objID types.ObjID) {
+	classes, ec := tx.Descendants(objID, true)
+	if ec != types.E_NONE {
+		return
+	}
+	for _, id := range classes {
+		class := tx.object(id)
+		if !validLiveObject(class) {
+			continue
+		}
+		layout := tx.resolveWaifClass(class)
+		tx.visitClassWaifImages(id, func(image *waifTxnImage) {
+			if !image.invalidClass && !image.base.InvalidClass() {
+				tx.reconcileWaif(image, class, layout)
+			}
+		})
+	}
+}
+
+func (tx *StoreTxn) visitClassWaifImages(class types.ObjID, visit func(*waifTxnImage)) {
+	if !tx.locked {
+		tx.store.mu.RLock()
+		defer tx.store.mu.RUnlock()
+	}
+	tx.store.visitClassWaifs(class, func(_ types.WaifIdentity, value types.Value) {
+		if image, ec := tx.waifImageLocked(value); ec == types.E_NONE {
+			visit(image)
+		}
+	})
 }
 
 // moveWaifValues stages a rename of objID's
@@ -938,24 +960,17 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 	if ec != types.E_NONE {
 		return
 	}
-	if !tx.locked {
-		tx.store.mu.RLock()
-		defer tx.store.mu.RUnlock()
-	}
+	renamed := make(map[*types.WaifLayout]*types.WaifLayout)
 	for _, class := range classes {
-		tx.store.visitClassWaifs(class, func(_ types.WaifIdentity, value types.Value) {
-			image, ec := tx.waifImageLocked(value)
-			if ec != types.E_NONE {
-				return
-			}
+		tx.visitClassWaifImages(class, func(image *waifTxnImage) {
 			image.whole = true
 			if image.staged == nil {
-				if _, held := image.base.Property(move.from); !held {
+				if !image.base.HasProperties() {
 					return
 				}
 				image.stage()
 			}
-			moveWaifProperties(image, []waifMove{move})
+			moveWaifProperties(image, []waifMove{move}, renamed)
 		})
 	}
 }
@@ -997,7 +1012,9 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 	if len(moves) == 0 {
 		return
 	}
+	renamed := make(map[*types.WaifLayout]*types.WaifLayout)
 	for class, classMoves := range moves {
+		clear(renamed)
 		s.visitClassWaifs(class, func(identity types.WaifIdentity, value types.Value) {
 			if _, read := tx.waifs[identity]; read {
 				return
@@ -1006,14 +1023,11 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 			if !ok {
 				return
 			}
-			for _, move := range classMoves {
-				if _, held := live.Property(move.from); held {
-					image := &waifTxnImage{value: value, base: live}
-					image.stage()
-					moveWaifProperties(image, classMoves)
-					s.recordWaifPublication(image, ts)
-					break
-				}
+			if live.HasProperties() {
+				image := &waifTxnImage{value: value, base: live, layout: live.Layout()}
+				image.stage()
+				moveWaifProperties(image, classMoves, renamed)
+				s.recordWaifPublication(image, ts)
 			}
 		})
 	}
@@ -1151,7 +1165,7 @@ func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 		image.value.FinishWaifPublication()
 		image.prepared = nil
 	} else {
-		image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.names, image.invalidClass || image.base.InvalidClass(), image.writtenFields())
+		image.value.PublishWaifFields(s.waifs.domain, ts, image.staged, image.layout, image.invalidClass || image.base.InvalidClass(), image.writtenFields())
 	}
 	// A boundary can carry reads of other projected fields past this commit.
 	for name := range image.projection {
@@ -1163,7 +1177,6 @@ func (s *Store) recordWaifPublication(image *waifTxnImage, ts uint64) {
 	image.base, _ = image.value.WaifImageAt(s.waifs.domain, ts)
 	image.projection = nil
 	image.staged = nil
-	image.names = nil
 	// Advertise history before sampling the reader floor. A last reader that
 	// deregisters after its shard was sampled must see pending work and prune
 	// after this publication releases the history mutex, rather than miss cleanup.

@@ -175,7 +175,7 @@ type anonSerializationPlan struct {
 	// object returns the valid object an id named at the cut, or nil. WAIFs
 	// are reconciled with their classes through it; classes memoizes those.
 	object  func(types.ObjID) *Object
-	classes map[types.ObjID]*waifClassDefinitions
+	classes map[types.ObjID]*types.WaifLayout
 	domain  *types.WaifDomain
 	readTS  uint64
 	sealed  bool

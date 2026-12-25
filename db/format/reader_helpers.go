@@ -326,7 +326,11 @@ func propertyNamesSelfFirstRecursive(obj *store.ObjectBuilder, parent func(types
 
 // resolveWaifProperties maps raw property indices to names for all loaded WAIFs.
 func (database *Database) resolveWaifProperties() {
-	namesByClass := make(map[types.ObjID][]string)
+	type classLayout struct {
+		names  []string
+		layout *types.WaifLayout
+	}
+	layouts := make(map[types.ObjID]classLayout)
 	for i, wd := range database.savedWaifs {
 		// Retain the definition for Store registration; only the indexed
 		// property scratch map is loading-only. wd keeps it for this pass.
@@ -338,20 +342,23 @@ func (database *Database) resolveWaifProperties() {
 
 		// Collect ":" prefixed property names from the class ancestry.
 		// These form the WAIF propdef list; index N in the DB maps to entry N.
-		waifPropNames, ok := namesByClass[classObj.ID()]
+		class, ok := layouts[classObj.ID()]
 		if !ok {
-			waifPropNames = database.collectWaifPropNames(classObj)
-			namesByClass[classObj.ID()] = waifPropNames
+			class.names = database.collectWaifPropNames(classObj)
+			class.layout = types.NewWaifLayout(class.names)
+			layouts[classObj.ID()] = class
 		}
+		// The WAIF is up to date with its class as saved. A definition deleted
+		// and added again before the WAIF is used must still drop its value,
+		// and first readers must not publish a change to bind loaded slots.
+		wd.waif.SetLoadedWaifLayout(class.layout)
 
 		for idx, val := range wd.propsByIndex {
-			if idx < len(waifPropNames) {
+			if idx < len(class.names) {
 				// Strip the ":" prefix for storage in WaifValue; values are keyed
 				// by the canonical (case-folded) property key.
-				name := store.PropertyNameKey(strings.TrimPrefix(waifPropNames[idx], ":"))
-				// Preserve definition identity so two first readers do not
-				// both publish a structural change just to bind a loaded slot.
-				wd.waif.SetLoadedWaifProperty(name, val, waifPropNames[idx])
+				name := store.PropertyNameKey(strings.TrimPrefix(class.names[idx], ":"))
+				wd.waif.SetProperty(name, val)
 			}
 		}
 	}
