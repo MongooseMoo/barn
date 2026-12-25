@@ -249,6 +249,7 @@ func realCommandFrames(stack []types.ActivationFrame) string {
 }
 
 // The TCP and in-process benchmarks repair the same disposable homes.
+// One task asks every player's home, so it pauses between players when ticks run low.
 //
 //go:embed testdata/mongoose_home_repair.moo
 var mongooseHomeRepair string
