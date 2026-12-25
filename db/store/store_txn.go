@@ -52,6 +52,9 @@ type txnStagedWrites struct {
 	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	createdWaifs              []types.WeakWaif
 	recycleWrites             map[types.ObjID]bool
+	// slotSources is set when the txn changed an owner or permissions that a
+	// new inherited slot copies: a property's, or the owner of an object.
+	slotSources bool
 	// lastMoves holds the last_move maps this txn's moves built, by second
 	// and source. A map value is immutable, so a move in the same second
 	// from the same source shares the earlier one's equal map.
@@ -91,7 +94,7 @@ func (s *txnStagedWrites) hasObjectWrites() bool {
 func (s *txnStagedWrites) hasTopology() bool {
 	return len(s.createdObjects) > 0 || len(s.relationshipWrites) > 0 || len(s.recycleWrites) > 0 ||
 		len(s.verbDeletes) > 0 || len(s.propertyDefines) > 0 || len(s.propertyDefinitionDeletes) > 0 ||
-		len(s.propertyRenames) > 0
+		len(s.propertyRenames) > 0 || s.slotSources
 }
 
 func (s *txnStagedWrites) stagedEntries() int {
@@ -101,6 +104,7 @@ func (s *txnStagedWrites) stagedEntries() int {
 }
 
 func (s *txnStagedWrites) clear() {
+	s.slotSources = false
 	clear(s.scalarWrites)
 	clear(s.relationshipWrites)
 	clear(s.propertyDefines)
@@ -489,10 +493,10 @@ func (tx *StoreTxn) IsDirect() bool {
 // builtin would read stale from the live store mid-task: created objects (absent from
 // live), relationship writes (location/contents/children), verb-list deletions, or
 // property definitions and their deletions (the slot names a coarse create, chparent
-// or recycle copies from live parents). Property-value, scalar and verb-CODE writes
-// are not included. A verb-list deletion crosses this boundary through
-// CommitAndRenew; the legacy unvalidated flush remains only for the other
-// coarse-immediate topology.
+// or recycle copies from live parents), and the owners and permissions such a copy
+// takes. Property-value, other scalar and verb-CODE writes are not included. A
+// verb-list deletion crosses this boundary through CommitAndRenew; the legacy
+// unvalidated flush remains only for the other coarse-immediate topology.
 func (tx *StoreTxn) HasStagedTopology() bool {
 	return tx != nil && tx.staged != nil && tx.staged.hasTopology()
 }
