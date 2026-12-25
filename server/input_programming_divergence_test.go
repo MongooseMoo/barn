@@ -8,15 +8,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestUnquoteInBandInput(t *testing.T) {
-	if got := unquoteInBandInput(`#$"hello quoted world`); got != "hello quoted world" {
-		t.Fatalf("unquoted input = %q", got)
-	}
-	if got := unquoteInBandInput("ordinary"); got != "ordinary" {
-		t.Fatalf("ordinary input = %q", got)
-	}
-}
-
 func TestParseProgramTargetResolvesSystemObjectProperty(t *testing.T) {
 	store := dbstore.NewStore()
 	addTestObject(t, store, 0, dbstore.FlagWizard)

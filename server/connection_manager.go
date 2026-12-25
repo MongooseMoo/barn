@@ -70,6 +70,7 @@ type ConnectionManager struct {
 	connectionEventHandler      func(command.InputEvent)
 	optionStore                 *dbstore.Store
 	initializeConnectionOptions func(int64)
+	playerConnected             func(types.ObjID) // a connection has become the player's
 	listeners                   map[listenerKey]*listenerRecord
 	setupConns                  map[net.Conn]struct{}
 	settingUp                   int // accepted sockets whose handshake is under way
@@ -1184,8 +1185,11 @@ func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.
 	conn.SetPlayer(newPlayer)
 	cm.playerConns[newPlayer] = conn
 	enqueue := cm.connectionEventHandler
-	optionStore := cm.optionStore
+	optionStore, connected := cm.optionStore, cm.playerConnected
 	cm.mu.Unlock()
+	if connected != nil {
+		connected(newPlayer)
+	}
 	// Toast's switch_player() only marks the connection switched; the main
 	// loop calls the hooks right after the slice, before it reads the
 	// connection's next line (server.cc shandle pass). Queue the hooks before

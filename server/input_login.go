@@ -183,6 +183,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 
 	cm.mu.Unlock()
+	s.discardOfflineInput(player)
 
 	// Trace login event
 	if reconnection {

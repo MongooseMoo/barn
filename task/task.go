@@ -151,6 +151,7 @@ type State struct {
 	executionActive  bool // runtime-owned physical execution lease
 	readHandoff      chan struct{}
 	inputHandoff     chan struct{} // connection waiting through immediately requeued slices
+	afterSlice       func()        // see AfterSlice; one word keeps a task in its size class
 	admissionPending bool          // selected by one dispatcher, not yet executing
 	pendingInput     int           // injected events that have not finished their first slice
 	waitingForInput  bool          // only a zero-delay continuation observes this fence
@@ -702,10 +703,17 @@ func (t *State) readyDeadlineLocked(now time.Time) time.Time {
 // SetExecutionActive brackets physical VM execution, which can outlast its
 // logical running state. Publishing the handoff must wake a sleeping selector.
 func (t *State) SetExecutionActive(active bool) {
+	var ended func()
 	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	defer func() {
+		t.Mu.Unlock()
+		if ended != nil {
+			ended()
+		}
+	}()
 	t.setExecutionActiveLocked(active)
 	if !active {
+		ended, t.afterSlice = t.afterSlice, nil
 		if t.Status != TaskSuspended {
 			t.IsExecSuspended = false
 			t.IsHTTPReadSuspended = false
@@ -722,6 +730,30 @@ func (t *State) SetExecutionActive(active bool) {
 		t.setReadierLocked(nil)
 		t.PublishParkedWakeLocked()
 		t.notifyScheduleLocked()
+	}
+}
+
+// AfterSlice has f called once, when the current slice has published its effects
+// and ended. The scheduler can hold its locks then.
+func (t *State) AfterSlice(f func()) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if first := t.afterSlice; first != nil {
+		last := f
+		f = func() { first(); last() }
+	}
+	t.afterSlice = f
+}
+
+// EndSlice calls the AfterSlice functions. Releasing the execution lease does
+// so; only a hook that runs without a lease calls it by itself.
+func (t *State) EndSlice() {
+	t.Mu.Lock()
+	ended := t.afterSlice
+	t.afterSlice = nil
+	t.Mu.Unlock()
+	if ended != nil {
+		ended()
 	}
 }
 
