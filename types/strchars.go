@@ -16,6 +16,39 @@ import (
 // When a string's character count equals its byte length, every character is
 // one byte and positions are byte offsets; callers use that as a fast path.
 
+//
+// ToastStunt strings are bytes. With byte strings on, every byte at or above
+// 0x80 is treated as a byte that is not part of a valid encoding, which is how
+// Toast treats all of them: one character, equal only to itself, without case.
+
+// byteStrings is set once, before a world is loaded.
+var byteStrings bool
+
+// SetByteStrings makes every string position and length count bytes. Values
+// and map keys built before a change keep the old counting, so it must be
+// called before any task runs or world is loaded.
+func SetByteStrings(on bool) { byteStrings = on }
+
+// ByteStrings reports whether string positions and lengths count bytes.
+func ByteStrings() bool { return byteStrings }
+
+// DecodeChar decodes the first character of s: a code point and its size, or
+// utf8.RuneError and 1 for a byte that is a character by itself.
+func DecodeChar(s string) (rune, int) {
+	if byteStrings && s != "" && s[0] >= utf8.RuneSelf {
+		return utf8.RuneError, 1
+	}
+	return utf8.DecodeRuneInString(s)
+}
+
+// DecodeLastChar decodes the last character of s as DecodeChar does.
+func DecodeLastChar(s string) (rune, int) {
+	if byteStrings && s != "" && s[len(s)-1] >= utf8.RuneSelf {
+		return utf8.RuneError, 1
+	}
+	return utf8.DecodeLastRuneInString(s)
+}
+
 // CharCount returns the number of characters in s.
 func CharCount(s string) int {
 	n := 0
@@ -23,7 +56,7 @@ func CharCount(s string) int {
 		if s[i] < utf8.RuneSelf {
 			i++
 		} else {
-			_, size := utf8.DecodeRuneInString(s[i:])
+			_, size := DecodeChar(s[i:])
 			i += size
 		}
 		n++
@@ -40,7 +73,7 @@ func CharOffsets(s string) []int {
 		if s[i] < utf8.RuneSelf {
 			i++
 		} else {
-			_, size := utf8.DecodeRuneInString(s[i:])
+			_, size := DecodeChar(s[i:])
 			i += size
 		}
 	}
@@ -55,7 +88,7 @@ func CharByteOffset(s string, i int) int {
 		if s[pos] < utf8.RuneSelf {
 			pos++
 		} else {
-			_, size := utf8.DecodeRuneInString(s[pos:])
+			_, size := DecodeChar(s[pos:])
 			pos += size
 		}
 	}
@@ -75,7 +108,7 @@ func SplitChars(s string) []string {
 	for i := 0; i < len(s); {
 		size := 1
 		if s[i] >= utf8.RuneSelf {
-			_, size = utf8.DecodeRuneInString(s[i:])
+			_, size = DecodeChar(s[i:])
 		}
 		chars = append(chars, s[i:i+size])
 		i += size
@@ -99,6 +132,9 @@ func (v Value) StrSlice(from, to int) Value {
 // StrCharLen returns the character count of a TYPE_STR value.
 func (v Value) StrCharLen() int {
 	_ = payloadTag[v.tag^int32(TYPE_STR)]
+	if byteStrings {
+		return v.strByteLen()
+	}
 	if v.singleByte {
 		return int(v.n)
 	}
@@ -110,7 +146,7 @@ func (v Value) StrCharLen() int {
 	}
 	data, size := (*byte)(v.ref), int(v.n)
 	if size < minCachedStringBytes {
-		return utf8.RuneCountInString(unsafe.String(data, size))
+		return CharCount(unsafe.String(data, size))
 	}
 	return longStringCharCount(data, size)
 }
@@ -135,7 +171,7 @@ func longStringCharCount(data *byte, bytes int) int {
 	if entry := slot.Load(); entry != nil && entry.bytes == bytes && entry.data.Value() == data {
 		return entry.chars
 	}
-	chars := utf8.RuneCountInString(unsafe.String(data, bytes))
+	chars := CharCount(unsafe.String(data, bytes))
 	slot.Store(&stringCharCount{data: weak.Make(data), bytes: bytes, chars: chars})
 	return chars
 }
@@ -166,7 +202,7 @@ func charCountBytes(b []byte) int {
 		if b[i] < utf8.RuneSelf {
 			i++
 		} else {
-			_, size := utf8.DecodeRune(b[i:])
+			_, size := DecodeChar(unsafe.String(&b[i], len(b)-i))
 			i += size
 		}
 		n++
@@ -196,6 +232,19 @@ func CharViewOf(s string) CharView {
 		return CharView{s: s}
 	}
 	return CharView{s: s, off: CharOffsets(s)}
+}
+
+// RuneViewOf returns a view of a Go string's UTF-8 decoding steps, whatever a
+// MOO character is. Regexp engines work on this.
+func RuneViewOf(s string) CharView {
+	if utf8.RuneCountInString(s) == len(s) {
+		return CharView{s: s}
+	}
+	offsets := make([]int, 0, len(s)+1)
+	for i := range s {
+		offsets = append(offsets, i)
+	}
+	return CharView{s: s, off: append(offsets, len(s))}
 }
 
 // Len returns the number of characters in the view.
@@ -272,8 +321,8 @@ func CharEqual(a, b string, fold bool) bool {
 		}
 		return ca == cb
 	}
-	ra, sa := utf8.DecodeRuneInString(a)
-	rb, sb := utf8.DecodeRuneInString(b)
+	ra, sa := DecodeChar(a)
+	rb, sb := DecodeChar(b)
 	if (ra == utf8.RuneError && sa <= 1) || (rb == utf8.RuneError && sb <= 1) {
 		return false
 	}

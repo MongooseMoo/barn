@@ -241,7 +241,7 @@ func (re *mooRegexp) find(subject string) ([]int, error) {
 		return nil, err
 	}
 
-	cv := types.CharViewOf(subject)
+	cv := types.RuneViewOf(subject)
 	groups := match.Groups()
 	if re.rightmost {
 		// The named wrapper follows the original unnamed captures.

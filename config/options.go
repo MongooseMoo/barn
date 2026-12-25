@@ -8,6 +8,7 @@ const (
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
+	FeatureByteStrings           = "option.BYTE_STRINGS"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -21,6 +22,12 @@ type Options struct {
 	ValidIncarnation bool
 	// Mongoose reserves numbers still referenced by a WAIF owner or class.
 	ProtectWaifSlots bool
+	// ByteStrings counts string positions and lengths in bytes, as ToastStunt
+	// does, where Barn otherwise counts characters. decode_binary and
+	// pcre_replace then keep bytes above ASCII, as Mongoose's ToastStunt does.
+	// The process has one setting, made before the world loads
+	// (types.SetByteStrings).
+	ByteStrings bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -108,6 +115,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
+		FeatureByteStrings:      o.ByteStrings,
 	}
 }
 

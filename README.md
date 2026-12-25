@@ -62,7 +62,8 @@ bin/moo                      # reads one line at a time
   `go tool pprof`, and Prometheus metrics.
 
 Barn strings are Unicode text, where ToastStunt strings are bytes. This is
-deliberate: `length("é")` is 1 in Barn. If your MOO's code behaves differently in
+deliberate: `length("é")` is 1 in Barn. For a world written for bytes, the
+`BYTE_STRINGS` option makes it 2. If your MOO's code behaves differently in
 some other way, please [open an issue](https://github.com/MongooseMoo/barn/issues).
 
 ## Running your MOO on it
@@ -219,6 +220,7 @@ are comments. An unknown or repeated key stops startup. There are examples in
 | `PROMOTE_NUMBERS` | `0` | Allow arithmetic that mixes integers and floats |
 | `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)`, from Mongoose's ToastStunt fork |
 | `PROTECT_WAIF_SLOTS` | `0` | Don't reuse an object number while a WAIF's owner or class refers to it |
+| `BYTE_STRINGS` | `0` | Count string positions and lengths in bytes, as ToastStunt does, and keep bytes 128 to 254 in the results of `decode_binary` and `pcre_replace`, as Mongoose's ToastStunt does |
 | `WASM_DIRECTORY` | empty | Directory of WebAssembly builtins, same as `--wasm-dir` |
 | `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
 | `WEBSOCKET_COMPRESSION` | `0` | Compress WebSocket messages; costs about 1.2 MB per connection |

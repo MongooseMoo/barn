@@ -177,7 +177,7 @@ func StringEqualityKey(value string) string {
 
 func normalizedEqualityKey(value string) string {
 	value = normalizeBinaryString(value)
-	if !utf8.ValidString(value) {
+	if byteStrings || !utf8.ValidString(value) {
 		return FoldASCII(value)
 	}
 	for _, r := range value {
@@ -217,7 +217,7 @@ func equalNormalizedStrings(a, b string) bool {
 }
 
 func equalFoldedUTF8(a, b string) bool {
-	return strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
+	return !byteStrings && strings.EqualFold(a, b) && utf8.ValidString(a) && utf8.ValidString(b)
 }
 
 func compareFoldedASCII(a, b string) int {

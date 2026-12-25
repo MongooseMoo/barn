@@ -279,7 +279,7 @@ func compareStringOrder(a, b string) int {
 	n := min(len(a), len(b))
 	for i := range n {
 		left, right := a[i], b[i]
-		if left|right >= 0x80 {
+		if left|right >= 0x80 && !types.ByteStrings() {
 			// Retain Unicode lowercasing and its treatment of invalid UTF-8.
 			return strings.Compare(strings.ToLower(a[i:]), strings.ToLower(b[i:]))
 		}
