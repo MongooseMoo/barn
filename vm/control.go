@@ -361,25 +361,46 @@ type pendingReason struct {
 	TargetIP     int
 	HandlerDepth int
 	Stack        []types.Value
-	// Uncaught marks a PendingError no handler in any frame catches (Toast's
-	// FIN_UNCAUGHT); forgetUncaughtErrors turns it into a PendingAbort when
-	// the task suspends.
-	Uncaught bool
 }
 
-// forgetUncaughtErrors runs when the task suspends. Toast holds an uncaught
-// error outside the task while its finally bodies run, and resuming a
-// suspended task starts with none held (execute.cc run_interpreter), so a
-// finally body that suspends leaves the task ending with nothing to report.
-func (vm *VM) forgetUncaughtErrors() {
-	for _, frame := range vm.Frames {
-		for index := range frame.PendingReasons {
-			if pending := &frame.PendingReasons[index]; pending.Uncaught {
-				visitErrorValue(pending.Error, vm.collectPendingFinalizationsFromValue)
-				*pending = pendingReason{Kind: task.PendingAbort, FinallyIP: pending.FinallyIP}
-			}
-		}
+// holdUncaughtError keeps an error no handler catches while finally bodies
+// run, in place of any error already held. Toast keeps it outside the task the
+// same way (execute.cc save_handler_info): whatever a finally body does with
+// the way out it interrupted, the error stays held until the task suspends,
+// ends, or raises another one.
+func (vm *VM) holdUncaughtError(code types.ErrorCode, value types.Value, reason types.ExceptionReason) {
+	vm.forgetUncaughtError()
+	vm.uncaughtError = &types.Result{
+		Flow: types.FlowException, Error: code, Reason: outwardExceptionReason(code, reason), Val: value,
 	}
+}
+
+// forgetUncaughtError drops the held error. It runs when the task suspends,
+// because resuming a task starts with none held (execute.cc run_interpreter),
+// so a finally body that suspends leaves the task ending with nothing to
+// report.
+func (vm *VM) forgetUncaughtError() {
+	if vm.uncaughtError != nil {
+		vm.collectPendingFinalizationsFromValue(vm.uncaughtError.Val)
+		vm.uncaughtError = nil
+	}
+}
+
+// settleUncaughtError is the end of Toast's run_interpreter: a run that ends
+// in an abort, whether the unwind finished or a finally body killed the task,
+// reports the error held then. A return drops it, and an error or an exhausted
+// budget that ended the run itself is reported in its place.
+func (vm *VM) settleUncaughtError(result types.Result) types.Result {
+	held := vm.uncaughtError
+	if held == nil || vm.yielded {
+		return result
+	}
+	if !result.Unreported {
+		vm.forgetUncaughtError()
+		return result
+	}
+	vm.uncaughtError = nil
+	return *held
 }
 
 // endFinallyNormal handles both normal END_FINALLY instructions. After the
@@ -411,7 +432,7 @@ func (vm *VM) executeEndFinally(wide bool) error {
 	frame.PendingReasons = frame.PendingReasons[:count-1]
 	switch pending.Kind {
 	case task.PendingError:
-		return pending.Error
+		return reraisedError{pending.Error}
 	case task.PendingReturn:
 		return vm.Return(pending.Value)
 	case task.PendingJump:
