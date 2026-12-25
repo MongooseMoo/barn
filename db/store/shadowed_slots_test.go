@@ -108,16 +108,16 @@ func addChild(t *testing.T, s *Store, id types.ObjID, parents []types.ObjID) {
 // Toast's slots, in the task that runs them, after it commits, and through the
 // store's own writer.
 func TestSlotsOfOneNameFollowTheirDefinitions(t *testing.T) {
-	const p, p2, k, c, g = types.ObjID(1), types.ObjID(2), types.ObjID(3), types.ObjID(4), types.ObjID(5)
+	const p, p2, k, c, g, h = types.ObjID(1), types.ObjID(2), types.ObjID(3), types.ObjID(4), types.ObjID(5), types.ObjID(6)
 	names := []string{"q", "z"}
 	for seed := range uint64(400) {
 		random := rand.New(rand.NewPCG(seed, 1))
 		s := NewStore()
 		m := &slotModel{
-			parents: map[types.ObjID][]types.ObjID{p: nil, p2: nil, k: nil, c: {p, p2, k}, g: {c}},
+			parents: map[types.ObjID][]types.ObjID{p: nil, p2: nil, k: nil, c: {p, p2, k}, g: {c}, h: {p2, g}},
 			defs:    make(map[types.ObjID]map[int]string), slots: make(map[types.ObjID]map[int]types.Value),
 		}
-		for id := p; id <= g; id++ {
+		for id := p; id <= h; id++ {
 			addChild(t, s, id, m.parents[id])
 			m.defs[id] = make(map[int]string)
 		}
@@ -125,7 +125,7 @@ func TestSlotsOfOneNameFollowTheirDefinitions(t *testing.T) {
 		var log []string
 		check := func(view *StoreTxn, when string) {
 			t.Helper()
-			for id := p; id <= g; id++ {
+			for id := p; id <= h; id++ {
 				for _, name := range names {
 					got := "none"
 					if prop, ec := view.FindProperty(id, name); ec == types.E_NONE {
@@ -147,7 +147,7 @@ func TestSlotsOfOneNameFollowTheirDefinitions(t *testing.T) {
 			if direct {
 				view = s.DirectTxn()
 			}
-			id := []types.ObjID{p, p2, k, c, g}[random.IntN(5)]
+			id := []types.ObjID{p, p2, k, c, g, h}[random.IntN(6)]
 			name := names[random.IntN(2)]
 			value := types.NewInt(int64(step + 10))
 			var ec types.ErrorCode

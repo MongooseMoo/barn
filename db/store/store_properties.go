@@ -543,19 +543,19 @@ func (s *Store) DefinedProperty(objID types.ObjID, name string) (PropertyView, b
 func (s *Store) propagatePropertyToDescendantsLocked(changes definitionChanges, objID types.ObjID, name string, prop Property, ts uint64) {
 	images := changes.images
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
@@ -586,6 +586,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(changes definitionChanges, 
 		// Anonymous children get the slot too (Toast insert_prop_recursively,
 		// db_properties.cc:162-166, :176-179).
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -625,19 +629,19 @@ func (s *Store) removeInheritedPropertyLocked(changes definitionChanges, objID t
 		}
 	}
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
@@ -650,6 +654,10 @@ func (s *Store) removeInheritedPropertyLocked(changes definitionChanges, objID t
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
 		// db_properties.cc:325-328, :340-341).
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -679,19 +687,19 @@ func (s *Store) renameInheritedPropertiesLocked(changes definitionChanges, objID
 		}
 	}
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			if child := images.view(childID); validLiveObject(child) {
 				if !images.creates(childID) {
 					move(child)
@@ -700,6 +708,10 @@ func (s *Store) renameInheritedPropertiesLocked(changes definitionChanges, objID
 			}
 		}
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			if anon := images.view(anonID); validLiveObject(anon) {
 				move(anon)
 			}
