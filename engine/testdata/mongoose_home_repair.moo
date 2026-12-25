@@ -1,5 +1,8 @@
 repaired = {};
 for p in (players())
+  if (ticks_left() < 100000)
+    suspend(0);
+  endif
   try
     h = `p.home ! E_PROPNF => $nothing';
   except error (E_INVIND)
