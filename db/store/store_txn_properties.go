@@ -829,7 +829,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 	obj.properties.put(actualName, prop)
 	tx.stagePropertySlot(propertyWriteKey{objID: objID, name: actualName}, actualName, prop, before, true)
-	tx.ensureStage().slotSources = true
+	tx.slotSources = true
 	return types.E_NONE
 }
 

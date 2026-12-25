@@ -232,7 +232,7 @@ func (tx *StoreTxn) SetObjectOwner(objID types.ObjID, owner types.ObjID) types.E
 	st := tx.ensureStage()
 	write := st.scalarWrites[objID]
 	write.ownerSet = true
-	tx.staged.slotSources = true
+	tx.slotSources = true
 	write.owner = owner
 	tx.resourceAccess(ConflictScalar, objID, "", true)
 	lazySet(&st.scalarWrites, objID, write)
