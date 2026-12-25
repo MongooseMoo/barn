@@ -1861,6 +1861,27 @@ type QueuedTaskEntry struct {
 	Info       types.Value
 }
 
+// Resumed returns the entry as it is once a resume() at readyAt is applied to
+// the task, with sequence its place among the tasks ready at the same time. A
+// task that was ready before then keeps its place (tasks.cc do_resume).
+func (e *QueuedTaskEntry) Resumed(readyAt time.Time, sequence int64) *QueuedTaskEntry {
+	if !e.StartTime.After(readyAt) {
+		return e
+	}
+	resumed := *e
+	resumed.StartTime, resumed.QueueSeq = readyAt, sequence
+	resumed.Info = e.Info.Set(2, types.NewInt(listedStartSeconds(readyAt)))
+	return &resumed
+}
+
+// listedStartSeconds is start as queued_tasks() shows it, in whole seconds.
+func listedStartSeconds(start time.Time) int64 {
+	if start.Equal(IndefiniteSuspendStartTime) {
+		return math.MaxInt64
+	}
+	return start.Add(500 * time.Millisecond).Unix()
+}
+
 // QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
 // Count mode only captures the receiver needed for visibility. The entry is
 // shared with other callers.
@@ -1945,11 +1966,7 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, start ti
 		thisVal = types.NewObj(topFrame.This)
 	}
 
-	startSeconds := start.Add(500 * time.Millisecond).Unix()
-	if start.Equal(IndefiniteSuspendStartTime) {
-		startSeconds = math.MaxInt64
-	}
-	startValue := types.NewInt(startSeconds)
+	startValue := types.NewInt(listedStartSeconds(start))
 	// An exec waiter is in Toast's external queue, listed by listing_closure
 	// with a status string and never with variables (tasks.cc).
 	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""

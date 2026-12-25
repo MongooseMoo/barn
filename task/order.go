@@ -64,5 +64,17 @@ func (t *State) Readied() (Order, time.Time) {
 	return t.sliceOrder, t.sliceStart
 }
 
+// ReadiesAt returns the order of the tasks t's current slice resumes, and when
+// they are ready. Toast's do_resume puts such a task straight on the ready
+// queue: behind those already there, ahead of the tasks the slice forked, which
+// still wait to be moved to it.
+func (t *State) ReadiesAt() (Order, time.Time) {
+	order, began := t.Readied()
+	if began.IsZero() {
+		return order, time.Now()
+	}
+	return order, began.Add(-1) // a clock tick can be long
+}
+
 // NewOrder returns an order no other task has.
 func NewOrder() Order { return orderOf(newOrders.Add(1) << 1) }
