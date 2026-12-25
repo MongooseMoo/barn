@@ -532,6 +532,9 @@ jobs:
       # The retained world corpus outgrew this step's limit (run 45396507340
       # stopped at its 3,977th world with no results), so the script starts no
       # world after 25 minutes and each cycle's run id orders the corpus anew.
+      # The exporter every world is compared with is read out of the pinned
+      # Mongoose dump, which scripts/distribute_fixture.py keeps on every host
+      # with a fuzz runner.
       - name: Compare Barn-written worlds in Toast
         id: worlds
         timeout-minutes: 35
@@ -540,10 +543,12 @@ jobs:
           logs="$RUNNER_TEMP/world-logs"
           rm -rf "$logs"
           mkdir -p "$logs" toast-reads-barn-db
+          fixture=$(awk '$1 == "FIXTURE:" { print $2 }' .github/workflows/goodput-series.yml)
           status=0
           {
             go version
             python3 scripts/toast_reads_barn_db.py worlds --toast "$TOAST_BIN" --barn-linux bin/barn \
+              --exporter "$fixture" \
               --out toast-reads-barn-db --minutes 25 --seed "$GITHUB_RUN_ID" \
               .fuzz/retained/vm/FuzzWorldCheckpointEffects/inputs
           } 2>&1 | tee "$logs/run-001.log" || status=$?

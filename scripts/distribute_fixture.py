@@ -7,7 +7,11 @@ that need their own copy at the same path:
 
   * the mongoose.world guests barn-ci and barn-ci-02 to -05 (merge queue):
     root:runner 0440 in /var/lib/barn-fixtures, symlinked at the pin path;
-  * hylozoist (pull requests): the same path on its C: drive, read by its WSL.
+  * barn-compute (fuzzing), the same way: it reads the world exporter from it;
+  * hylozoist (pull requests): the same path on its C: drive, read by its WSL;
+  * the server cluster (fuzzing): root:barnrunner 0440 in
+    /opt/cluster/barn-fixtures, which every server shares and the fuzz runners
+    see at the pin path.
 
 `sync` reads the pin on master and on the head of every open pull request from
 this repository and copies each pinned dump a host lacks, from the workstation
@@ -19,13 +23,14 @@ re-pin needs no manual copy; the comparison job waits for its copy to arrive.
 The clone is updated by hand (git pull), as the task runs it with Q's keys.
 
 `check` reports each host without copying. A new guest or host is added to
-GUESTS (or beside HYLOZOIST) here, and nowhere else.
+GUESTS (or beside HYLOZOIST and CLUSTER) here, and nowhere else.
 
 The dump holds real players' data: it only ever moves between these machines.
 """
 
 import argparse
 import datetime
+import functools
 import hashlib
 import json
 import pathlib
@@ -42,6 +47,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 
 MONGOOSE_HOST = "root@mongoose.world"
 GUESTS = {
+    "barn-compute": 22822,
     "barn-ci": 22823,
     "barn-ci-02": 22824,
     "barn-ci-03": 22825,
@@ -50,6 +56,8 @@ GUESTS = {
 }
 GUEST_STORE = "/var/lib/barn-fixtures"
 HYLOZOIST = "hylozoist.home.q-continuum.net"
+CLUSTER = "root@192.168.0.110"
+CLUSTER_STORE = "/opt/cluster/barn-fixtures"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
 
@@ -143,6 +151,11 @@ GUEST_PRESENT = r"""
 runuser -u runner -- test -r FIXTURE_DIR/"$1" && echo present || echo missing
 """
 
+# Runs on a guest before the upload: a new guest has no store yet.
+GUEST_STORE_READY = r"""
+install -d -o root -g runner -m 0750 GUEST_STORE
+"""
+
 # Runs on a guest after the upload: $1 name, $2 sha256. The copy is checked
 # before it takes the pin's name, and the runner account must be able to read it.
 GUEST_FILL = r"""
@@ -171,9 +184,28 @@ rm -f "$1.partial"
 test -r "$1"
 """
 
+CLUSTER_STORE_READY = r"""
+install -d -o root -g barnrunner -m 0750 CLUSTER_STORE
+"""
+
+CLUSTER_PRESENT = r"""
+runuser -u barnrunner -- test -r CLUSTER_STORE/"$1" && echo present || echo missing
+"""
+
+CLUSTER_FILL = r"""
+set -euo pipefail
+cd CLUSTER_STORE
+echo "$2  .$1.partial" | sha256sum --check --quiet
+chown root:barnrunner ".$1.partial"
+chmod 0440 ".$1.partial"
+mv -n ".$1.partial" "$1"
+rm -f ".$1.partial"
+runuser -u barnrunner -- test -r CLUSTER_STORE/"$1"
+"""
+
 
 def remote(script):
-    for key, value in (("GUEST_STORE", GUEST_STORE), ("FIXTURE_DIR", FIXTURE_DIR)):
+    for key, value in (("GUEST_STORE", GUEST_STORE), ("CLUSTER_STORE", CLUSTER_STORE), ("FIXTURE_DIR", FIXTURE_DIR)):
         script = script.replace(key, value)
     return script
 
@@ -183,12 +215,13 @@ def guest_ssh(port, args, script):
                remote(script))
 
 
-def guests_missing(name):
-    return [g for g, port in GUESTS.items() if guest_ssh(port, [name], GUEST_PRESENT).strip() != "present"]
+def guest_missing(guest, name):
+    return guest_ssh(GUESTS[guest], [name], GUEST_PRESENT).strip() != "present"
 
 
 def fill_guest(guest, name, sha, local):
     port = GUESTS[guest]
+    guest_ssh(port, [], GUEST_STORE_READY)
     run(SCP + ["-J", MONGOOSE_HOST, "-P", str(port), str(local),
                f"root@127.0.0.1:{GUEST_STORE}/.{name}.partial"])
     guest_ssh(port, [name, sha], GUEST_FILL)
@@ -209,6 +242,21 @@ def fill_hylozoist(name, sha, local):
     log(f"hylozoist: {name} installed")
 
 
+def cluster_ssh(args, script):
+    return run(SSH + [CLUSTER, "bash", "-s", "--", *args], remote(script))
+
+
+def cluster_missing(name):
+    return cluster_ssh([name], CLUSTER_PRESENT).strip() != "present"
+
+
+def fill_cluster(name, sha, local):
+    cluster_ssh([], CLUSTER_STORE_READY)
+    run(SCP + [str(local), f"{CLUSTER}:{CLUSTER_STORE}/.{name}.partial"])
+    cluster_ssh([name, sha], CLUSTER_FILL)
+    log(f"cluster: {name} installed")
+
+
 def sync(copy):
     status = 0
     for (path, sha), ref in pins().items():
@@ -217,17 +265,21 @@ def sync(copy):
         steps = []
         # Hylozoist first: it runs a pull request's comparison, which comes
         # before the merge queue's on the guests.
-        try:
-            if hylozoist_missing(name):
-                steps.append(("hylozoist", lambda: fill_hylozoist(name, sha, local)))
-            for guest in guests_missing(name):
-                steps.append((guest, lambda g=guest: fill_guest(g, name, sha, local)))
-        except FAILED as error:
-            log(f"{name}: could not check the hosts: {reason(error)}")
-            status = 1
-            continue
+        hosts = [("hylozoist", hylozoist_missing, fill_hylozoist), ("cluster", cluster_missing, fill_cluster)]
+        hosts += [(guest, functools.partial(guest_missing, guest), functools.partial(fill_guest, guest))
+                  for guest in GUESTS]
+        unreachable = False
+        for label, missing, fill in hosts:
+            # A host that is off keeps none of the others from their copy.
+            try:
+                if missing(name):
+                    steps.append((label, functools.partial(fill, name, sha, local)))
+            except FAILED as error:
+                log(f"{name}: could not check {label}: {reason(error)}")
+                unreachable = True
+                status = 1
         if not steps:
-            log(f"{name} (pinned by {ref}): on every host")
+            log(f"{name} (pinned by {ref}): on every host" + (" that answered" if unreachable else ""))
             continue
         log(f"{name} (pinned by {ref}): missing on " + "; ".join(label for label, _ in steps))
         if not copy:

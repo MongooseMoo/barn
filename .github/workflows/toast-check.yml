@@ -19,6 +19,7 @@ on:
     paths:
       - .github/workflows/toast-check.yml
       - .github/workflows/goodput-series.yml
+      - scripts/copy-pinned-fixture.sh
       - scripts/build-toast-oracle.sh
       - scripts/toast-check.sh
       - internal/dbtool/toast_check.go
@@ -38,9 +39,11 @@ jobs:
   check:
     name: Every verb in the Mongoose dump runs on Mongoose Toast
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The pinned Mongoose dump lives on the workstation's C: drive.
-    runs-on: ${{ fromJSON(vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
-    timeout-minutes: 30
+    # Runners that hold the pinned Mongoose dump: the workstation's and those of
+    # another host, so this check does not wait for one machine.
+    runs-on: ${{ fromJSON(vars.PR_CHECKPOINT_RUNNER_LABELS || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    # Up to an hour of it is waiting for a new pin to arrive.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -59,12 +62,7 @@ jobs:
 
       # The pin is goodput-series.yml's, read from it so the two cannot drift.
       - name: Copy the database and check it is the pinned one
-        run: |
-          set -euo pipefail
-          pin() { awk -v key="$1:" '$1 == key { print $2 }' .github/workflows/goodput-series.yml; }
-          mkdir -p "$RUNNER_TEMP/toast-check"
-          cp "$(pin FIXTURE)" "$RUNNER_TEMP/toast-check/mongoose.db"
-          echo "$(pin FIXTURE_SHA256)  $RUNNER_TEMP/toast-check/mongoose.db" | sha256sum --check --quiet
+        run: bash scripts/copy-pinned-fixture.sh "$RUNNER_TEMP/toast-check/mongoose.db"
 
       - name: Run the check
         run: >-
