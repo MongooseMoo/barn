@@ -116,6 +116,12 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 		return result
 	}
 	ctx := vm.Context
+	// The calling activation's player, which a wizard's verb can have changed
+	// from the task's (Toast's setup_activ_for_eval).
+	player := ctx.Player
+	if caller := vm.CurrentFrame(); caller != nil {
+		player = caller.Player
+	}
 	frame := vm.frameFrom(StackFrame{
 		Program:       prog,
 		IP:            0,
@@ -124,7 +130,7 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 		localsOnStack: true,
 		This:          types.ObjNothing,
 		ThisValue:     types.None,
-		Player:        ctx.Player,
+		Player:        player,
 		Verb:          "",
 		Caller:        ctx.ThisObj,
 		VerbLoc:       types.ObjNothing,
@@ -144,7 +150,7 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 	})
 
 	SetLocalBySlot(frame, prog.BuiltinSlots.This, types.NewObj(types.ObjNothing))
-	SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(ctx.Player))
+	SetLocalBySlot(frame, prog.BuiltinSlots.Player, types.NewObj(player))
 	// caller is the calling activation's this, the value itself for a waif,
 	// anonymous object or primitive (Toast's setup_activ_for_eval).
 	caller := types.NewObj(ctx.ThisObj)
@@ -170,7 +176,7 @@ func (vm *VM) pushEval(prog *bytecode.Program) types.Result {
 		vm.Task.PushFrame(types.ActivationFrame{
 			This:          types.ObjNothing,
 			ThisValue:     types.None,
-			Player:        ctx.Player,
+			Player:        player,
 			Programmer:    ctx.Programmer,
 			Verb:          "",
 			VerbLoc:       types.ObjNothing,
