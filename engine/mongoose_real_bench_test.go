@@ -27,7 +27,7 @@ package engine
 //   BARN_MONGOOSE_FLIGHT_RECORDER=1 records the Go trace window without writing snapshots
 //   BARN_MONGOOSE_COMPLETION_TIMEOUT terminal-drain deadline per command (default 10s)
 //   BARN_MONGOOSE_PRINCIPAL_LIMIT task slices one programmer may run at once
-//                             (default no limit; profiles/barn/mongoose-outbound-off.conf sets 2)
+//                             (default as profiles/barn/mongoose-outbound-off.conf, the options of every run)
 //   BARN_MONGOOSE_PROMOTE     "0" disables PROMOTE_NUMBERS (default ON, as deployed)
 //   BARN_MONGOOSE_STALE_READS non-empty samples the clock at property reads, so the
 //                             census can say which losses read an already-stale slot
@@ -992,12 +992,16 @@ func TestMongooseRealWorkload(t *testing.T) {
 		defer pprof.StopCPUProfile()
 	}
 
-	// The Mongoose deployment runs `barn --promote-numbers` (the mongoose
-	// toaststunt fork's PROMOTE_NUMBERS mode; see plans/barn-toast-mongoose-
-	// convergence-workstreams.md line 42 and notes-mongoose-promote-and-login.md).
-	// Strict arithmetic manufactures per-look E_TYPE storms this database's code
-	// never sees in production. Default ON; BARN_MONGOOSE_PROMOTE=0 for strict.
-	opts := config.Options{PromoteNumbers: os.Getenv("BARN_MONGOOSE_PROMOTE") != "0"}
+	// Run with the options Mongoose runs with. Without them its code meets
+	// errors it never sees in production: strict arithmetic raises E_TYPE, and
+	// a one-argument valid() raises E_ARGS in every incarnation check.
+	opts, err := config.LoadFile("../profiles/barn/mongoose-outbound-off.conf")
+	if err != nil {
+		t.Fatalf("mongoose profile: %v", err)
+	}
+	if os.Getenv("BARN_MONGOOSE_PROMOTE") == "0" {
+		opts.PromoteNumbers = false
+	}
 	if v := os.Getenv("BARN_MONGOOSE_PRINCIPAL_LIMIT"); v != "" {
 		limit, err := strconv.Atoi(v)
 		if err != nil || limit < 1 {
@@ -1016,6 +1020,12 @@ func TestMongooseRealWorkload(t *testing.T) {
 		t.Fatalf("chdir to repo root: %v", err)
 	}
 	configureTestHost(s.Session(), func(host *builtins.Host) { host.ConnManager = newBenchConnManager(nil) })
+	// #3843:_home lists files/users, and without the folder every database kept
+	// under a user's folder raises E_FILE. The traceback output of those errors
+	// then dominates the conflicts on player properties.
+	if err := os.MkdirAll("files/users", 0o755); err != nil {
+		t.Fatalf("create files/users: %v", err)
+	}
 	if catalog := os.Getenv("BARN_MONGOOSE_SOUND_DB"); catalog != "" {
 		copied, err := copyBenchFile(catalog, "files/sqlite/sound.sqlite")
 		if err != nil {
@@ -1376,6 +1386,20 @@ return p.home == p.location;`, pid, room))
 		players := candidates[:active]
 		cm := newBenchConnManager(players)
 		configureTestHost(s.Session(), func(host *builtins.Host) { host.ConnManager = cm })
+		// A login replays and drops the lines stored while the player was away
+		// ($notifications:user_connected calls $away:replay). With no login the
+		// checkpoint's backlogs stay, and every line sent to those players then
+		// rewrites their entry in $away.state.
+		for _, pid := range players {
+			out := setupEval(fmt.Sprintf(`p = #%d;
+away = `+"`$away ! E_PROPNF => 0'"+`;
+if (typeof(away) != OBJ) return 1; endif
+away:replay(p);
+return !maphaskey(away.state, p);`, pid))
+			if got := out.CommandOutput(); got != "{1, 1}" {
+				t.Fatalf("replaying the away backlog of #%d: %s stack=%s", pid, got, realCommandFrames(out.Result.CallStack))
+			}
+		}
 		if synthetic {
 			// A normal login transfers an existing telnet session to the
 			// player. With no login, create that state after connecting and
