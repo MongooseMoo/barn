@@ -14,9 +14,10 @@ const (
 type waifRegistryShard struct {
 	mu      sync.RWMutex
 	classes map[types.ObjID]map[types.WaifIdentity]types.WeakWaif
-	// A negative answer avoids walking every weak pointer for each free
-	// number. Positive answers are checked against live values.
-	owners map[types.ObjID]bool
+	// owners holds one WAIF of each owner, which answers for its number
+	// without walking every weak pointer. Once that WAIF is gone, a walk
+	// finds the owner another or forgets the owner.
+	owners map[types.ObjID]types.WeakWaif
 	// layouts holds each class's last resolved layout, so that its WAIFs
 	// share one.
 	layouts map[types.ObjID]*types.WaifLayout
@@ -84,7 +85,11 @@ func (s *Store) RegisterWaif(class types.ObjID, waif types.Value) {
 	if shard.entries >= max(minWaifRegistrySweep, shard.sweepAt) {
 		shard.sweepLocked(nil)
 	}
-	lazySet(&shard.owners, waif.Owner(), true)
+	// Keep the WAIF already remembered: the newest are the likeliest to be
+	// temporary.
+	if _, known := shard.owners[waif.Owner()]; !known {
+		lazySet(&shard.owners, waif.Owner(), weak)
+	}
 	values := shard.classes[class]
 	if existing, ok := values[identity]; ok {
 		if existing == weak {
@@ -136,7 +141,7 @@ func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)
 			if !alive {
 				delete(values, identity)
 			} else {
-				lazySet(&shard.owners, value.Owner(), true)
+				lazySet(&shard.owners, value.Owner(), weak)
 				if visit != nil {
 					visit(class, value)
 				}
@@ -175,8 +180,13 @@ func (s *Store) waifSlotReserved(id types.ObjID) bool {
 	for i := range s.waifRegistry {
 		shard := &s.waifRegistry[i]
 		shard.mu.RLock()
-		found := shard.reservedLocked(id)
+		found, stale := shard.reservedLocked(id)
 		shard.mu.RUnlock()
+		if stale {
+			shard.mu.Lock()
+			found = shard.renewOwnerLocked(id)
+			shard.mu.Unlock()
+		}
 		if found {
 			return true
 		}
@@ -184,21 +194,34 @@ func (s *Store) waifSlotReserved(id types.ObjID) bool {
 	return false
 }
 
-func (shard *waifRegistryShard) reservedLocked(id types.ObjID) bool {
+// reservedLocked reports whether a live WAIF has class or owner id. It is
+// stale when id's remembered WAIF is gone and renewOwnerLocked must decide.
+func (shard *waifRegistryShard) reservedLocked(id types.ObjID) (found, stale bool) {
 	for _, weak := range shard.classes[id] {
 		if _, alive := weak.Value(); alive {
-			return true
+			return true, false
 		}
 	}
-	if shard.owners[id] {
-		for _, values := range shard.classes {
-			for _, weak := range values {
-				if w, alive := weak.Value(); alive && w.Owner() == id {
-					return true
-				}
+	weak, known := shard.owners[id]
+	if !known {
+		return false, false
+	}
+	_, alive := weak.Value()
+	return alive, !alive
+}
+
+// renewOwnerLocked remembers a live WAIF of owner, or forgets an owner that
+// has none, and reports which. It needs the write lock.
+func (shard *waifRegistryShard) renewOwnerLocked(owner types.ObjID) bool {
+	for _, values := range shard.classes {
+		for _, weak := range values {
+			if w, alive := weak.Value(); alive && w.Owner() == owner {
+				lazySet(&shard.owners, owner, weak)
+				return true
 			}
 		}
 	}
+	delete(shard.owners, owner)
 	return false
 }
 
