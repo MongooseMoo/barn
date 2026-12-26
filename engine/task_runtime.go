@@ -906,9 +906,20 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 	if len(diagnostics) > 0 {
 		return fmt.Errorf("verb compile error: %s", diagnostics[0].Error())
 	}
-	taskID := s.newTaskID()
+	var hook declinedHook
+	if worker != nil {
+		hook, worker.declined = worker.declined, declinedHook{}
+		defer hook.drop()
+	}
+	taskID := hook.id
+	if taskID == 0 {
+		taskID = s.newTaskID()
+	}
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
+	if hook.id != 0 {
+		t.SetTaskLocal(hook.local)
+	}
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
 	t.Programmer = match.Verb.Owner
