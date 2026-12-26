@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -283,6 +284,42 @@ func TestBuiltinReuseAcrossCallsAndBatches(t *testing.T) {
 	}
 }
 
+func TestBuiltinMemoMixedSites(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..96] x=abs(i+100); y=abs(i%3); endfor return {x,y};")
+	var unique, repeating int
+	ds := Descriptors()
+	for i := range ds {
+		if ds[i].Name == "abs" {
+			fn := ds[i].Implementation
+			ds[i].Implementation = func(ctx *builtins.Execution, args []types.Value) types.Result {
+				if args[0].Int() > 100 {
+					unique++
+				} else {
+					repeating++
+				}
+				return fn(ctx, args)
+			}
+		}
+	}
+	r, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Builtins = newTestSession(r)
+	var loop registerLoop
+	pc := f.IP
+	if !loop.derive(m, f, pc) || loop.ticks == 0 {
+		t.Fatal("expected counted calls")
+	}
+	for range 4 {
+		m.TickLimit = m.Ticks + 24*loop.ticks + 1
+		loop.run(m, f, pc)
+	}
+	if unique != 96 || repeating > 12 || repeating < 3 {
+		t.Fatalf("unique calls %d, recurring calls %d", unique, repeating)
+	}
+}
+
 // A protected builtin goes to its #0:bf_ wrapper from a loop as from anywhere.
 func TestRegisterCallHonorsProtection(t *testing.T) {
 	m, f := startRegisterLoop(t, "for i in [1..6] x = abs(i); endfor return x;")
@@ -419,6 +456,22 @@ func benchmarkRegisterLoop(b *testing.B, name, source string) {
 			}
 		}
 	})
+}
+
+// Profile the same result-consuming workloads as bench_differ in the VM.
+func BenchmarkBuiltinMemoVM(b *testing.B) {
+	data, err := os.ReadFile("../experiments/builtin-memo/corpus.txt")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var workloads []struct{ name, code string }
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, source, ok := strings.Cut(strings.TrimSpace(line), ": ")
+		if ok && !strings.HasPrefix(name, "#") {
+			workloads = append(workloads, struct{ name, code string }{name, strings.TrimPrefix(source, "set_thread_mode(0); ")})
+		}
+	}
+	runVMBench(b, workloads)
 }
 
 func BenchmarkRegisterBitwise(b *testing.B) {

@@ -17,6 +17,14 @@ var unaryValues = []struct {
 }{
 	{builtinTypeof, argAny, func(value types.Value) (types.Value, bool) { return typeOfValue(value), true }},
 	{builtinLength, argAny, lengthValue},
+	{builtinReverse, argAny, reverseValue},
+	{builtinValueBytes, argAny, func(value types.Value) (types.Value, bool) {
+		// WAIF sizing needs the transaction's view of its properties.
+		if value.MayHoldFinalizable() {
+			return types.None, false
+		}
+		return types.NewInt(int64(types.ValueBytes(value))), true
+	}},
 	{builtinToint, argAny, tointValue},
 	{builtinTofloat, argAny, tofloatValue},
 	{builtinToobj, argAny, toobjValue},

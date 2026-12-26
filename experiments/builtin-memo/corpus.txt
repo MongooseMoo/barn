@@ -8,3 +8,7 @@ match_cycle: set_thread_mode(0); n=0; for i in [1..80000]; n=n+match(tostr(i%4,"
 match_unique: set_thread_mode(0); n=0; for i in [1..80000]; n=n+match(tostr(i," apples"),"[0-9]+")[2]; endfor; return n;
 reverse_cycle: set_thread_mode(0); a={}; b={}; for j in [1..100]; a={@a,j}; b={@b,j+1}; endfor; n=0; for i in [1..80000]; n=n+reverse(i%2 ? a | b)[1]; endfor; return n;
 dynamic_cycle: set_thread_mode(0); a={"red","blue"}; n=0; for i in [1..80000]; n=n+length(call_function("reverse",a[1+i%2])); endfor; return n;
+## Two sites for the same function, then a phase change at a single site.
+sin_mixed: set_thread_mode(0); n=0; for i in [1..200000]; n=n+(sin(tofloat(i))>0.0)+(sin(tofloat(i%3))>0.0); endfor; return n;
+list_mixed: set_thread_mode(0); l={}; for j in [1..100]; l={@l,j}; endfor; n=0; for i in [1..40000]; n=n+listappend(l,i)[101]+listappend(l,i%3)[101]; endfor; return n;
+reverse_phase: set_thread_mode(0); n=0; for i in [1..80000]; n=n+length(reverse(tostr(i<=40000 ? i | i%3))); endfor; return n;

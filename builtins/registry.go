@@ -51,6 +51,8 @@ type Execution struct {
 	// collectingOrphan marks one runtime-owned anonymous recycle call.
 	collectingOrphan bool
 	memo             *resultMemo
+	memoProgram      *bytecode.Program
+	memoPC           int
 }
 
 // NewExecution binds task state and an optional concrete task to this session.
@@ -66,6 +68,7 @@ func (s *Session) NewExecution(ctx *taskpkg.Context, task *taskpkg.State) *Execu
 func (ctx *Execution) Rebind(taskCtx *taskpkg.Context, task *taskpkg.State) {
 	if ctx.Context != taskCtx || ctx.Task != task || taskCtx == nil {
 		ctx.memo = nil
+		ctx.SetBuiltinSite(nil, 0)
 	}
 	ctx.Context = taskCtx
 	ctx.Task = task
@@ -109,6 +112,7 @@ type builtinEntry struct {
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
 	memoize     bool
+	nativeEqual bool
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
@@ -200,14 +204,14 @@ func (r *Registry) install(d Descriptor) {
 	if entry.repeatable && !d.skipMemo && ((d.Determinism == Pure && entry.unaryValue == nil) ||
 		(d.memoImplementation != nil && reflect.ValueOf(d.memoImplementation).Pointer() == reflect.ValueOf(fn).Pointer())) {
 		entry.memoize = true
-		entry.fn = entry.memoized(fn)
+		entry.nativeEqual = reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinEqual).Pointer()
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
 		if code, index, expectedType := validateFunctionArgs(sig, args); code != types.E_NONE {
 			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
-		return entry.fn(ctx, args)
+		return entry.implementation(ctx, len(args))(ctx, args)
 	}
 
 	id := len(r.entries)
@@ -308,7 +312,7 @@ func (s *Session) ReadyBuiltin(id int, ctx *Execution, args []types.Value) Built
 	} else if code, _, _ := validateFunctionArgs(e.signature(ctx), args); code != types.E_NONE {
 		return nil
 	}
-	return e.fn
+	return e.implementation(ctx, len(args))
 }
 
 // RepeatableByID reports whether a call of builtin id may be made and then
@@ -322,11 +326,11 @@ func (r *Registry) RepeatableByID(id int) bool {
 // every call are made once, by Session.AdmitRepeatable: nothing the calls do
 // can change their answers.
 type RepeatableCall struct {
-	fn        BuiltinFunc
-	unary     func(types.Value) (types.Value, bool)
-	memoUnary *builtinEntry
-	sig       *Signature
-	anyTypes  bool // the signature admits any type in every position
+	fn       BuiltinFunc
+	unary    func(types.Value) (types.Value, bool)
+	site     *memoSite
+	sig      *Signature
+	anyTypes bool // the signature admits any type in every position
 }
 
 // AdmitRepeatable admits calls of repeatable builtin id with argc arguments by
@@ -346,35 +350,48 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 	for _, t := range sig.ArgTypes {
 		call.anyTypes = call.anyTypes && t == argAny
 	}
-	if argc == 1 && e.unaryValue != nil {
-		if e.memoize {
-			call.memoUnary = e
-		} else {
-			call.unary = e.unaryValue
-		}
+	call.site = e.admitMemo(ctx, argc)
+	if argc == 1 && call.site == nil {
+		call.unary = e.unaryValue
 	}
 	return call, true
+}
+
+// DirectUnary returns the native scalar implementation, if selected. The VM
+// can pass a register value directly. A declined input still goes through Call
+// for validation and numeric promotion.
+func (c *RepeatableCall) DirectUnary() func(types.Value) (types.Value, bool) {
+	return c.unary
 }
 
 // Call makes one admitted call. It answers false for every outcome other than
 // an ordinary value; the caller then makes the call through regular dispatch,
 // which reports that outcome.
 func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, bool) {
-	if c.unary != nil {
-		if value, ok := c.unary(args[0]); ok {
-			return value, true
+	site := c.site
+	if site != nil && len(args) == 1 && site.entry.unaryValue != nil && (args[0].Type() == types.TYPE_FLOAT || c.anyTypes) {
+		value, ok := site.entry.callUnary(ctx.memo, site, args[0])
+		if site.skip != 0 {
+			c.unary, c.site = site.entry.unaryValue, nil
 		}
-	} else if c.memoUnary != nil {
-		if value, ok := c.memoUnary.callUnary(ctx, args[0]); ok {
-			return value, true
-		}
+		return value, ok
 	}
 	if !c.anyTypes {
 		if code, _, _ := validateFunctionArgs(c.sig, args); code != types.E_NONE {
 			return types.None, false
 		}
 	}
-	result := c.fn(ctx, args)
+	fn := c.fn
+	if site != nil {
+		fn = site.implementation()
+	}
+	result := fn(ctx, args)
+	if site != nil && site.skip != 0 {
+		if len(args) == 1 {
+			c.unary = site.entry.unaryValue
+		}
+		c.site = nil
+	}
 	if result.Flow != types.FlowNormal || result.Val.IsNone() || ctx.ConflictRetryRequested {
 		return types.None, false
 	}
@@ -429,7 +446,7 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 			return result
 		}
 	}
-	return e.fn(ctx, args)
+	return e.implementation(ctx, len(args))(ctx, args)
 }
 
 // signature is the signature e admits for a call by ctx: the option signature
@@ -502,8 +519,10 @@ func (s *Session) TryUnaryWithExecution(id int, ctx *taskpkg.Context, arg types.
 		(entry.determinism != Pure && ctx.ReplayTape != nil) {
 		return types.None, false
 	}
-	if entry.memoize && execution != nil && execution.Context == ctx && execution.Session == s {
-		return entry.callUnary(execution, arg)
+	if entry.memoize && execution != nil && execution.Context == ctx && execution.Session == s && (arg.Type() == types.TYPE_FLOAT || entry.sig.ArgTypes[0] == argAny) {
+		if site := entry.admitMemo(execution, 1); site != nil {
+			return entry.callUnary(execution.memo, site, arg)
+		}
 	}
 	return entry.unaryValue(arg)
 }

@@ -21,7 +21,7 @@ func (vm *VM) checkBuiltinLayout(frame *StackFrame) bool {
 	return accepted
 }
 
-func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id int) bool {
+func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id, pc int) bool {
 	ctx := vm.Context
 	if vm.SP == 0 || vm.Builtins == nil || ctx == nil ||
 		ctx.BuiltinTicksConsumed != 0 || ctx.ConflictRetryRequested ||
@@ -29,8 +29,12 @@ func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id int) bool {
 		return false
 	}
 	arg := vm.Stack[vm.SP-1]
-	if arg.Type() == types.TYPE_FLOAT && vm.builtinExec == nil {
-		vm.builtinExecution()
+	switch arg.Type() {
+	case types.TYPE_FLOAT, types.TYPE_LIST, types.TYPE_STR:
+		if vm.builtinExec == nil {
+			vm.builtinExecution()
+		}
+		vm.builtinExec.SetBuiltinSite(frame.Program, pc)
 	}
 	value, ok := vm.Builtins.TryUnaryWithExecution(id, ctx, arg, vm.builtinExec)
 	if !ok {
@@ -56,7 +60,7 @@ func (vm *VM) fastUnaryBuiltinOpcode(frame *StackFrame, code []byte, ip int) boo
 		return false
 	}
 	vm.Ticks = next
-	if vm.fastUnaryBuiltin(frame, int(id)) {
+	if vm.fastUnaryBuiltin(frame, int(id), ip+3) {
 		return true
 	}
 	vm.Ticks = before
@@ -121,7 +125,7 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	argc := vm.FetchByte()
 	frame := vm.CurrentFrame()
 	if argc == 1 && funcID >= 0 && funcID <= 255 &&
-		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(frame, funcID) {
+		vm.Builtins.HasUnaryValue(byte(funcID)) && vm.fastUnaryBuiltin(frame, funcID, frame.IP) {
 		return nil
 	}
 
@@ -163,6 +167,7 @@ func (vm *VM) executeCallBuiltin(funcID int) error {
 	}
 
 	execution := vm.builtinExecution()
+	execution.SetBuiltinSite(frame.Program, frame.IP)
 	var result types.Result
 	if fn := vm.Builtins.ReadyBuiltin(funcID, execution, args); fn != nil {
 		result = fn(execution, args)
