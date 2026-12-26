@@ -35,6 +35,8 @@ Plan: "let's trace down the goodput failure"
 - Version "simple": version 2, and a suspended command goes on as its player (`t.Owner`). All admission and scheduler tests pass.
 - Version "full" (not committed, kept in the session scratchpad): also ranks continuations by a ledger of awaited work and alternates the aged turns. It breaks the 3:1 sharing test and the bypass test, so it cannot be merged as it is. It runs only to show whether #249's own continuations need more.
 
+- node2, two samples each, none with a timed-out command: simple 283 and 351 commands/s, slowest player 94 and 157 commands; full 307 and 323, slowest 60 and 65. Master's four samples: 153 to 201 commands/s, slowest player 2 to 25, two of four with a timeout. "Full" adds nothing, so it is dropped.
+
 ## Next step
 
-Read `/opt/cluster/goodput-place/pair-*.txt` (`pair.sh`, Slurm 898 to 903): simple against full, two samples each on head1, node2 and node3.
+Read `pair-simple-head1.txt` and `pair-simple-node3.txt` (Slurm 898, 902). If they are clean too, open the pull request.
