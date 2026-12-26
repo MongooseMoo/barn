@@ -152,7 +152,10 @@ func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll boo
 					}
 				}
 			}
-		} else {
+		}
+		// Before predicting repeated empty matches, confirm this pass with
+		// PCRE2. It can hit its match limit before reaching the empty branch.
+		if !useRE2 || (findAll && loc[1] == start) {
 			var rc int
 			loc, rc = search.find(re, text, start)
 			if rc == pcre2.PCRE2_ERROR_NOMATCH {
