@@ -25,6 +25,11 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	if t.IsForked && t.ForkInfo != nil && t.ForkInfo.Player > 0 {
 		programmer = t.ForkInfo.Player
 	}
+	// So does the rest of a command that suspended. Charged to its programmer,
+	// it waited behind everything else that programmer's code was doing.
+	if t.FromCommand && t.Owner > 0 {
+		programmer = t.Owner
+	}
 	// A command cannot resume until the first slice it readied has run.
 	// Charge that work to its programmer and preserve the command's priority
 	// until the scheduler releases the readier relation.

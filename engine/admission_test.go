@@ -489,6 +489,20 @@ func TestAdmissionCapOneEscalatedSliceDoesNotYieldIntoDeadlock(t *testing.T) {
 	}
 }
 
+// A command that suspends goes on as its player, whoever wrote the verb it
+// stopped in. Charged to the programmer, #319's say waited behind the physics
+// of the programmer who also wrote part of say.
+func TestSuspendedCommandTakesTurnsAsItsPlayer(t *testing.T) {
+	for player, want := range map[types.ObjID]int64{5: 5, 6: 6, types.ObjNothing: 36} {
+		job := testTask(1, time.Now())
+		job.FromCommand, job.Owner, job.Programmer = true, player, 36
+		key := backgroundAdmissionKey(job)
+		if key.Principal != want || !key.Command {
+			t.Errorf("command of player %d goes on as %+v, want principal %d with command priority", player, key, want)
+		}
+	}
+}
+
 // One programmer's code serves every player. Charged to that programmer, the
 // forks of all players' commands shared a single turn and fell behind.
 func TestForkedWorkTakesTurnsAsThePlayerWhoCausedIt(t *testing.T) {

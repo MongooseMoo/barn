@@ -336,3 +336,118 @@ func TestBypassAgedOrderSkipsAlreadyQueuedPrincipal(t *testing.T) {
 		t.Fatalf("AgedOrder = %v, want [1] (skipping already-queued principal 100)", got)
 	}
 }
+
+// TestAgedTurnRunsAPlayersInputBeforeItsOldBackground verifies that a player
+// whose own background work has run up the principal's service still gets its
+// commands run on the principal's aged turns. Taking the oldest request there
+// left #249 of the Mongoose dump, who owns two busy services, waiting over ten
+// seconds for one command.
+func TestAgedTurnRunsAPlayersInputBeforeItsOldBackground(t *testing.T) {
+	const width = 4
+	c := New(Options{Limit: width})
+	cheap := func() *Reservation {
+		t.Helper()
+		r, err := c.Acquire(t.Context(), Key{Principal: 1, Class: Input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	active := []*Reservation{cheap()}
+	r, err := c.Acquire(t.Context(), Key{Principal: 249, Class: Background})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Finish(10*time.Second, 0)
+	for len(active) < width {
+		active = append(active, cheap())
+	}
+
+	const backlog = 10
+	for range backlog {
+		c.Enqueue(Key{Principal: 249, Class: Background})
+	}
+	command := c.Enqueue(Key{Principal: 249, Class: Input})
+
+	// Another player's cheap input keeps every slot contended.
+	for grants := 1; grants <= 3*width; grants++ {
+		next := c.Enqueue(Key{Principal: 1, Class: Input})
+		active[0].Finish(time.Microsecond, 0)
+		active = active[1:]
+		select {
+		case <-command.Ready():
+			return
+		case r := <-next.Ready():
+			active = append(active, r)
+		default:
+			t.Fatalf("grant %d went to the player's old background work, not to its waiting command", grants)
+		}
+	}
+	t.Fatalf("the command was not granted in %d grants", 3*width)
+}
+
+// TestPlayerWithBusyBackgroundGetsAsManyCommandTurns verifies that background
+// work charged to a player costs that player's commands nothing against the
+// other players, and costs the other players nothing extra either.
+func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
+	const width, players, owners, steps = 4, 8, 12, 4000
+	c := New(Options{Limit: width})
+	// Player 1 also has long background slices waiting at all times, and so
+	// have other owners, which share the turns given to bypassed principals.
+	keys := []Key{{Principal: 1, Class: Background}}
+	for i := range players {
+		keys = append(keys, Key{Principal: int64(1 + i), Class: Input})
+	}
+	for i := range owners {
+		keys = append(keys, Key{Principal: int64(100 + i), Class: Background})
+	}
+	service := func(k Key) time.Duration {
+		if k.Class == Background {
+			return 100 * time.Millisecond
+		}
+		return time.Millisecond
+	}
+	type owned struct {
+		r   *Reservation
+		key int
+	}
+	waiting := make([]*Request, len(keys))
+	var active []owned
+	turns := make([]int, len(keys))
+	for i, k := range keys {
+		waiting[i] = c.Enqueue(k)
+	}
+	collect := func() {
+		for i, q := range waiting {
+			if q == nil {
+				continue
+			}
+			select {
+			case r := <-q.Ready():
+				turns[i]++
+				active = append(active, owned{r, i})
+				waiting[i] = nil
+			default:
+			}
+		}
+	}
+	collect()
+	for range steps {
+		done := active[0]
+		active = active[1:]
+		waiting[done.key] = c.Enqueue(keys[done.key])
+		done.r.Finish(service(keys[done.key]), 0)
+		collect()
+	}
+	t.Logf("turns: background %d, commands %v", turns[0], turns[1:1+players])
+	if turns[0] == 0 {
+		t.Fatal("player 1's background work never ran")
+	}
+	others := 0
+	for _, n := range turns[2 : 1+players] {
+		others += n
+	}
+	if mean := others / (players - 1); turns[1] < mean*3/4 {
+		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
+	}
+}
