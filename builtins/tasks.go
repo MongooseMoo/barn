@@ -866,7 +866,7 @@ func builtinSetThreadMode(ctx *Execution, args []types.Value) types.Result {
 func tasksDescriptors() []Descriptor {
 	return []Descriptor{
 		function("set_thread_mode", Ambient, builtinSetThreadMode, 0, 1, argFlag),
-		function("task_perms", Ambient, builtinTaskPerms, 0, 0).repeatable(),
+		function("task_perms", Ambient, builtinTaskPerms, 0, 0).stable(),
 		function("queue_info", Ambient, builtinQueueInfo, 0, 1, 1),
 		function("finished_tasks", Ambient, escapingResult(builtinFinishedTasks), 0, 0).plainArityError().withCapability(config.BarnExtensions),
 		function("thread_pool", Ambient, builtinThreadPool, 2, 3, 2, 2, 0),
@@ -878,7 +878,7 @@ func tasksDescriptors() []Descriptor {
 		function("resume", Ambient, builtinResume, 1, 2, 0, -1),
 		function("callers", Ambient, builtinCallers, 0, 1, -1).withLineSync(),
 		function("set_task_perms", Ambient, builtinSetTaskPerms, 1, 1, 1),
-		function("caller_perms", Ambient, builtinCallerPerms, 0, 0).repeatable(),
+		function("caller_perms", Ambient, builtinCallerPerms, 0, 0).stable(),
 		function("raise", Pure, builtinRaise, 1, 3, -1, 2, -1),
 		function("yin", Ambient, builtinYin, 0, 3, -2, 0, 0),
 	}

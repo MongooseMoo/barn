@@ -104,6 +104,7 @@ type builtinEntry struct {
 	determinism Determinism
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
+	stable      bool
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
@@ -171,6 +172,8 @@ func (r *Registry) install(d Descriptor) {
 		determinism: d.Determinism,
 		effect:      d.Effect,
 		repeatable:  (d.Repeatable || d.Determinism == Pure) && d.Effect == Transactional && !d.LineSync,
+		stable: d.Determinism == Pure || (d.stableImplementation != nil &&
+			reflect.ValueOf(d.stableImplementation).Pointer() == reflect.ValueOf(fn).Pointer()),
 	}
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
@@ -313,7 +316,15 @@ type RepeatableCall struct {
 	fn       BuiltinFunc
 	unary    func(types.Value) (types.Value, bool)
 	sig      *Signature
+	options  *taskpkg.PendingServerOptions
 	anyTypes bool // the signature admits any type in every position
+}
+
+// CanReuse reports whether a successful call with unchanged arguments can
+// reuse its result in this batch. Publishing new options can change quotas,
+// including the limit on the argument list itself.
+func (c *RepeatableCall) CanReuse(s *Session) bool {
+	return c.options != nil && c.options == s.runtime.serverOptions.Load()
 }
 
 // AdmitRepeatable admits calls of repeatable builtin id with argc arguments by
@@ -335,6 +346,9 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 	}
 	if argc == 1 {
 		call.unary = e.unaryValue
+	}
+	if e.stable || call.unary != nil {
+		call.options = s.runtime.serverOptions.Load()
 	}
 	return call, true
 }
