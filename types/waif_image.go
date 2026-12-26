@@ -163,6 +163,29 @@ func WaifShallowBytes(properties map[string]Value, overflowSlots []string) (int,
 	return size, true
 }
 
+// FlatBytes reports the byte size of this image without the values that can
+// hold another WAIF. Those keep their size while SameReferences holds and the
+// WAIFs they reach keep theirs.
+func (i *WaifImage) FlatBytes(overflowSlots []string) int {
+	return WaifFlatBytes(i.properties, overflowSlots)
+}
+
+// WaifFlatBytes is FlatBytes of a WAIF property map.
+func WaifFlatBytes(properties map[string]Value, overflowSlots []string) int {
+	size := waifVarOverhead
+	for _, v := range properties {
+		if !v.MayHoldFinalizable() {
+			size += cachedValueBytes(v)
+		}
+	}
+	for _, name := range overflowSlots {
+		if _, assigned := properties[name]; !assigned {
+			size += cachedValueBytes(None)
+		}
+	}
+	return size
+}
+
 // visibleImages and currentProperties require the payload lock. While
 // preparing a parallel commit, its last image has no public timestamp.
 func (w *waifRep) visibleImages() []*WaifImage {

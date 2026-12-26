@@ -499,9 +499,10 @@ func waifSizeProperties(image *waifTxnImage) map[string]types.Value {
 }
 
 // ValueBytesWithin reports whether value's byte size in this transaction's
-// snapshot is at most limit. When the check passes, non-nested WAIFs record a
-// per-WAIF byte ceiling instead of a whole-image dependency so unrelated field
-// mutations that remain within the quota do not cause false conflicts.
+// snapshot is at most limit. When the check passes, each WAIF records a byte
+// ceiling, and one that holds other WAIFs also its references, instead of a
+// whole-image dependency, so unrelated field mutations that remain within the
+// quota do not cause false conflicts. WAIFs in a cycle keep the whole image.
 func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
 	if limit <= 0 {
 		return true
@@ -784,12 +785,19 @@ func applyQuotaCeiling(image *waifTxnImage, share int) {
 	if image.readAll || image.whole {
 		return
 	}
-	shallowBytes, overflow, ok := image.waifShallowBytes()
+	size, overflow, ok := image.waifShallowBytes()
 	if !ok {
-		image.readAll = true
-		return
+		// A WAIF that holds others is bounded in its own flat bytes. The WAIFs
+		// it holds carry their own bounds, so with the same references the
+		// measured total still fits.
+		image.readRefs = true
+		if image.staged != nil {
+			size = types.WaifFlatBytes(image.staged, overflow)
+		} else {
+			size = image.base.FlatBytes(overflow)
+		}
 	}
-	ceiling := shallowBytes + share
+	ceiling := size + share
 	if !image.hasQuotaCeiling || ceiling < image.quotaCeiling {
 		image.hasQuotaCeiling = true
 		image.quotaCeiling = ceiling
@@ -1123,7 +1131,10 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 	if image.hasQuotaCeiling {
 		liveBytes, ok := live.ShallowBytes(image.quotaOverflow)
 		if !ok {
-			return "", "quota-nested-waif"
+			if !image.readRefs {
+				return "", "quota-nested-waif"
+			}
+			liveBytes = live.FlatBytes(image.quotaOverflow)
 		}
 		if liveBytes > image.quotaCeiling {
 			return "", "quota-ceiling"
