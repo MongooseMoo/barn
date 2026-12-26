@@ -327,7 +327,9 @@ func (tx *StoreTxn) SetPropertyMapKey(objID types.ObjID, name string, key, next 
 	}
 	if tx.stagePropertyValueKey(objID, actualName, actualName, prop, next, before, true) == nil {
 		if st.hasDelta {
-			tx.degradeMapKey(propertyReadKey{objID: objID, name: actualName}, st, DegradeProjection)
+			if !st.cancelEntryEdits() {
+				tx.degradeMapKey(propertyReadKey{objID: objID, name: actualName}, st, DegradeProjection)
+			}
 			return types.E_NONE
 		}
 		// The keyed writes net to the slot's original value and stagePropertyValue
