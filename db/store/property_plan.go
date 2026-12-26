@@ -1,6 +1,8 @@
 package store
 
 import (
+	"math"
+
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/types"
@@ -59,7 +61,8 @@ func (op *projection) capture(v types.Value) bool {
 	case slotop.Delete, slotop.AliasSet:
 		return v.Type() == types.TYPE_MAP
 	case slotop.Add, slotop.Subtract:
-		return v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT
+		_, ok := op.sum(v)
+		return ok
 	case slotop.Append, slotop.SetAdd, slotop.SetRemove:
 		return v.Type() == types.TYPE_LIST
 	case slotop.Trim:
@@ -220,13 +223,35 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 	return true
 }
 
+// sum adds or subtracts two numbers of one type. Rounding depends on the
+// order of the additions, so a replay yields what the task would compute if it
+// ran again on v. A result that raises E_FLOAT is refused.
+func (op projection) sum(v types.Value) (types.Value, bool) {
+	subtract := op.plan.Kind == slotop.Subtract
+	switch {
+	case v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT:
+		if subtract {
+			return types.NewInt(v.Int() - op.arg.Int()), true
+		}
+		return types.NewInt(v.Int() + op.arg.Int()), true
+	case v.Type() == types.TYPE_FLOAT && op.arg.Type() == types.TYPE_FLOAT:
+		total := v.Float() + op.arg.Float()
+		if subtract {
+			total = v.Float() - op.arg.Float()
+		}
+		if math.IsNaN(total) || math.IsInf(total, 0) {
+			return types.None, false
+		}
+		return types.NewFloat(total), true
+	}
+	return types.None, false
+}
+
 func (op projection) apply(v types.Value) (types.Value, bool) {
 	var next types.Value
 	switch op.plan.Kind {
-	case slotop.Add:
-		return types.NewInt(v.Int() + op.arg.Int()), true
-	case slotop.Subtract:
-		return types.NewInt(v.Int() - op.arg.Int()), true
+	case slotop.Add, slotop.Subtract:
+		return op.sum(v)
 	case slotop.Append:
 		next = v
 		for _, e := range op.value.Elements() {

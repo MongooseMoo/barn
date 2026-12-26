@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"strings"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -56,7 +57,16 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"alias-guard", "m=#0.m; if (maphaskey(m,10)) return m[10]; endif m[10]=3; #0.m=m;", "#0.m[9]=1;", "#0.m[9]==1 && #0.m[10]==3", false},
 		{"alias-delete", "m=#0.m; m=mapdelete(m,3); #0.m=m;", "#0.m[9]=1;", "!maphaskey(#0.m,3) && #0.m[9]==1", false},
 		{"read-after-presence", "a=maphaskey(#0.m,3); #0.notmap=#0.m[3];", "#0.m[3]=9;", "", true},
-		{"float", "#0.notmap=#0.notmap+1.5;", "#0.notmap=1;", "", true},
+		{"float", "j=1.5; #0.notmap=#0.notmap+j;", "#0.notmap=1;", "", true},
+		{"float-add", "j=1.5; #0.notmap=#0.notmap+j;", "j=0.25; #0.notmap=#0.notmap+j;", "#0.notmap==3.75", false},
+		{"float-add-reverse", "j=1.5; #0.notmap=j+#0.notmap;", "#0.notmap=8.0;", "#0.notmap==9.5", false},
+		{"float-add-twice", "j=1.5; k=0.5; #0.notmap=#0.notmap+j; #0.notmap=#0.notmap-k;", "#0.notmap=#0.notmap+0.25;", "#0.notmap==3.25", false},
+		{"float-subtract", "j=0.5; #0.notmap=#0.notmap-j;", "#0.notmap=8.0;", "#0.notmap==7.5", false},
+		{"float-add-order", "j=0.1; #0.notmap=#0.notmap+j;", "#0.notmap=#0.notmap+0.7;", "#0.notmap==(2.0+0.7)+0.1", false},
+		{"float-add-overflow", "j=1.7e308; #0.notmap=#0.notmap+j;", "#0.notmap=1.7e308;", "", true},
+		{"float-subtract-overflow", "j=1.7e308; #0.notmap=#0.notmap-j;", "#0.notmap=-1.7e308;", "", true},
+		{"float-add-read-after", "j=1.5; #0.notmap=#0.notmap+j; if (#0.notmap>5.0) #0.lst={}; endif", "#0.notmap=4.0;", "", true},
+		{"waif-float", "j=1.5; w=#0.self; w.level=w.level+j;", "w=#0.self; w.level=w.level+0.25;", "#0.self.level==1.75", false},
 		{"wrapped", "#0.notmap=#0.notmap+1;", "#0.notmap=9223372036854775807;", "#0.notmap==(-9223372036854775807-1)", false},
 		{"set-remove-case", "#0.lst=setremove(#0.lst,\"XYZ\");", "#0.lst={\"xyz\",1,\"XYZ\"};", "equal(#0.lst,{1,\"XYZ\"})", false},
 		{"whole-first", "v=#0.lst; #0.lst=setadd(#0.lst,4);", "#0.lst={5};", "", true},
@@ -120,7 +130,7 @@ func TestSemanticPropertyPair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := maphaskeyEquivalenceStore(t)
-			if c.name == "float" {
+			if strings.HasPrefix(c.name, "float") {
 				runOn(t, s, s.DirectTxn(), "#0.notmap=2.0;")
 			}
 			if c.name == "trim-other-slot" {
@@ -137,7 +147,7 @@ func TestSemanticPropertyPair(t *testing.T) {
 			if len(c.name) >= 4 && c.name[:4] == "waif" {
 				w := types.NewWaif(0, 0)
 				tx := s.DirectTxn()
-				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}, {types.NewInt(3), types.NewInt(7)}}), "other": types.NewMap(nil), "count": types.NewInt(0), "items": types.NewList(nil)} {
+				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}, {types.NewInt(3), types.NewInt(7)}}), "other": types.NewMap(nil), "count": types.NewInt(0), "level": types.NewFloat(0), "items": types.NewList(nil)} {
 					if ec := tx.DefineProperty(0, ":"+field, dbstore.NewProperty(val, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
 						t.Fatal(ec)
 					}

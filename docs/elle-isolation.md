@@ -276,7 +276,7 @@ reject the resulting append history with an anomaly witness:
 | `map-nested-rebase` | nested update rebased on the live map | two inner keys |
 | `list-delta-rebase` | set addition rebased on the current list | addition and append |
 | `list-delta-escape` | whole list read after a blind update | held membership index reader |
-| `counter-delta-rebase` | applying the increment to the current integer | two increments of different sizes |
+| `counter-delta-rebase` | applying the increment to the current number | two increments of different sizes |
 | `predicate-revalidate` | check that an observed numeric bound still holds | held reader and a writer crossing the threshold |
 | `waif-map-key-reads` | WAIF override entry dependency | held WAIF reader and same-key writer |
 | `waif-map-key-rebase` | replaying the WAIF entry on the current override | two WAIF map keys |
