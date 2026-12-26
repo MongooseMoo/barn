@@ -104,11 +104,18 @@ storage, use native unary dispatch for reverse and let value_bytes compute
 the size directly only when StoreTxn.ValueBytes would use types.ValueBytes
 at db/store/store_txn_waif.go:448. Preserve transaction reads for WAIFs.
 
-# Next step
 TestBuiltinMemoNativeCollections and focused VM tests passed. All 18
 alternating runs matched all 28 probes each. Against the pre-2617 build,
 value_bytes took 50.06 vs 86.71 ms, reverse_cycle 24.03 vs 323.19 ms,
 reverse_phase 40.79 vs 42.79 ms and dynamic_cycle 51.41 vs 57.62 ms.
 The last two differences were inconclusive (p = 0.937 and 1.000).
+
+Using the general argument lookup for native floats moved round, sqrt,
+trunc and atan behind Toast in the 69-row run. Restore direct comparison
+of register values before deep comparison. Only scalar floats can skip
+both the recursive comparison and retention checks. TestBuiltinMemoDispatch
+checks signed zero and cross-dispatch reuse. The focused tests passed.
+
+# Next step
 Run broad comparisons and check all workflows on the new revision.
 Follow PR 2627 through CI and the merge queue.

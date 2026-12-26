@@ -249,16 +249,30 @@ func (site *memoSite) implementation() BuiltinFunc {
 }
 
 func (e *builtinEntry) callUnary(m *resultMemo, site *memoSite, arg types.Value) (types.Value, bool) {
-	// Native unary calls do not depend on quotas or numeric promotion.
+	// Compare the register directly. Native floats are fully keyed by their
+	// bits. Only collections and strings can need a second, deep comparison.
+	for i := range m.entries {
+		p := &m.entries[i]
+		if p.fn == e && p.argc == 1 && p.args[0] == arg {
+			site.hit()
+			return p.result, true
+		}
+	}
 	args := []types.Value{arg}
-	if v, ok := m.lookup(e, args); ok {
-		site.hit()
-		return v, true
+	if arg.Type() != types.TYPE_FLOAT {
+		if v, ok := m.lookupContents(e, args); ok {
+			site.hit()
+			return v, true
+		}
 	}
 	admit := site.miss()
 	v, ok := e.unaryValue(arg)
 	if ok && admit {
-		m.remember(e, args, v)
+		if arg.Type() == types.TYPE_FLOAT && v.Type() == types.TYPE_FLOAT {
+			m.put(e, args, v)
+		} else {
+			m.remember(e, args, v)
+		}
 	}
 	return v, ok
 }
