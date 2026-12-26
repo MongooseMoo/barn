@@ -1282,7 +1282,9 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// in the window of the room that took the player, or 0. Some players are
 	// refused everywhere (each refusal costs ~200 ms of accept filters), so a
 	// player a whole window refuses is skipped and the next candidate is
-	// measured in its place.
+	// measured in its place. It suspends before each room to start the move on
+	// bg_ticks: the move settles all that the player wears and carries, which
+	// for #249 and #2032 can take more than fg_ticks.
 	placeStart := time.Now()
 	next := 0
 	var placed, skipped []types.ObjID
@@ -1315,10 +1317,11 @@ return p.home == p.location;`, pid, room))
 			break
 		}
 		window := rooms[next:min(next+50, len(rooms))]
-		out := setupEval(strings.Join([]string{
+		outcome := setupEval(strings.Join([]string{
 			"ids = " + objRefs(window) + ";",
 			"p = #" + strconv.FormatInt(int64(pid), 10) + ";",
 			"for i in [1..length(ids)]",
+			"  suspend(0);",
 			"  `move(p, ids[i]) ! ANY';",
 			"  if (p.location == ids[i])",
 			"    p.home = ids[i];",
@@ -1326,10 +1329,11 @@ return p.home == p.location;`, pid, room))
 			"  endif",
 			"endfor",
 			"return 0;",
-		}, "\n")).CommandOutput()
+		}, "\n"))
+		out := outcome.CommandOutput()
 		var got int
 		if _, err := fmt.Sscanf(out, "{1, %d}", &got); err != nil {
-			t.Fatalf("separate rooms: placing #%d: %s", pid, out)
+			t.Fatalf("separate rooms: placing #%d: %s native=%q stack=%s", pid, out, outcome.Result.ErrorMessage(), realCommandFrames(outcome.Result.CallStack))
 		}
 		if got == 0 {
 			skipped = append(skipped, pid)
