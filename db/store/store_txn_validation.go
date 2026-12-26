@@ -236,7 +236,21 @@ func (tx *StoreTxn) holdsReadValue(key propertyReadKey, version uint64, live Pro
 	} else if obj := tx.objects.value(key.objID); obj != nil {
 		read, _ = obj.properties.lookup(key.name)
 	}
-	return read.version == version && samePropertySlot(read, live)
+	if read.version != version || !samePropertySlot(read, live) {
+		return false
+	}
+	lazySet(&tx.ensureMeta().heldVersions, key, live.version)
+	return true
+}
+
+// overwritesUnread reports whether the transaction replaces the value of a slot
+// it recorded no read of.
+func (tx *StoreTxn) overwritesUnread(key propertyReadKey) bool {
+	if tx.propertyWrites[propertyWriteKey(key)] == nil {
+		return false
+	}
+	_, read := tx.propertyReads.get(key)
+	return !read
 }
 
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
@@ -287,9 +301,8 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		} else if prop, ok := live.properties.lookup(key.name); !ok {
 			c.Missing = true
 			tx.noteConflict(first, types.E_INVARG, c)
-		} else if !read.holds(prop) || prop.value.MayHoldFinalizable() && tx.propertyWrites[propertyWriteKey(key)] != nil {
-			// An overwrite never saw the reference now in the slot, so nothing
-			// would release it.
+		} else if !read.holds(prop) || tx.overwritesUnread(key) && prop.value.MayHoldFinalizable() {
+			// Nothing would release the reference now in the slot.
 			c.Live = prop.version
 			tx.noteConflict(first, types.E_INVARG, c)
 		}

@@ -196,3 +196,28 @@ func TestReadHoldsWhenValueIsPutBack(t *testing.T) {
 		})
 	}
 }
+
+// A slot accepted at a mid-task publication because it was put back stays
+// accepted when the task ends.
+func TestPutBackValueHoldsAcrossPublication(t *testing.T) {
+	s := narrowReadStore(t)
+	tx := s.BeginSnapshot(0)
+	runOn(t, s, tx, "#0.notmap=#4.o;")
+	for _, code := range []string{"#4.o=9;", "#4.o=1;"} {
+		other := s.BeginSnapshot(0)
+		runOn(t, s, other, code)
+		if ec := other.Commit(); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		other.Release()
+	}
+	next, _, ec := tx.CommitAndRenewCarryingReads()
+	if ec != types.E_NONE {
+		t.Fatal(ec, tx.Conflicts())
+	}
+	defer next.Release()
+	runOn(t, s, next, "#0.lst={2};")
+	if ec := next.Commit(); ec != types.E_NONE {
+		t.Fatal(ec, next.Conflicts())
+	}
+}
