@@ -113,6 +113,23 @@ type CommandWorker struct {
 	runtime  *Runtime
 	cpu      task.CPUWorker
 	borrowed bool
+	declined declinedHook
+}
+
+// declinedHook is a do_command task that returned false. The command verb the
+// server runs next is the same task: it has the same number and task_local()
+// value (do_command_task, tasks.cc).
+type declinedHook struct {
+	id    int64 // 0 when the verb starts a task of its own
+	local types.Value
+	roots *admissionRoot // no VM holds local until the verb starts
+}
+
+func (h *declinedHook) drop() {
+	if h.roots != nil {
+		h.roots.release()
+	}
+	*h = declinedHook{}
 }
 
 func (s *Runtime) NewCommandWorker() *CommandWorker {
@@ -138,6 +155,7 @@ func (w *CommandWorker) clock() *task.CPUWorker {
 }
 
 func (w *CommandWorker) Close() {
+	w.declined.drop()
 	if w.borrowed {
 		w.cpu.Close()
 		<-w.runtime.scheduler.inputClocks
@@ -146,8 +164,15 @@ func (w *CommandWorker) Close() {
 }
 
 func (w *CommandWorker) RunDoCommand(handler types.ObjID, args []types.Value, player types.ObjID, argstr string, onStart func(int64)) (types.Result, error) {
-	_, result, err := w.runtime.launchServerVerbTask(handler, "do_command", args, player, argstr,
+	w.declined.drop()
+	t, result, err := w.runtime.launchServerVerbTask(handler, "do_command", args, player, argstr,
 		serverHookOptions{worker: w, onStart: onStart})
+	if err == nil && result.Flow != types.FlowSuspend && result.Flow != types.FlowException && !result.Val.Truthy() {
+		w.declined.id, w.declined.local = t.ID, t.GetTaskLocal()
+		if w.declined.local.MayHoldFinalizable() {
+			w.declined.roots = w.runtime.pinAdmissionRoots(types.ObjNothing, []types.Value{w.declined.local})
+		}
+	}
 	return result, err
 }
 
