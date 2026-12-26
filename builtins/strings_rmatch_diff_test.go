@@ -120,6 +120,41 @@ func TestBuiltinRmatchBudgetFallbackKeepsResult(t *testing.T) {
 	}
 }
 
+// A multi-byte subject used to scan every start unbudgeted: each attempt of
+// an unbounded pattern walks its suffix, so the scan was quadratic and a
+// 4 KB fuzz subject took seconds (#2590). The scan must give up and leave
+// the match to the greedy-prefix search.
+func TestRmatchScanBudgetsMultibyteSubjects(t *testing.T) {
+	tests := []struct{ subject, pattern string }{
+		{"ax" + strings.Repeat("éa", 1000), "a.*x"},
+		// An invalid pattern byte gives every subject byte its own rune.
+		{"ax\xff" + strings.Repeat("\x97a", 1000), "a.*x\xff"},
+	}
+	for _, tc := range tests {
+		text, pattern := mooMatchInputs(types.NewStr(tc.subject), tc.pattern)
+		re, err := cachedMOORightmostPattern(pattern, false)
+		if err != nil || re.anchored == nil {
+			t.Fatalf("rmatch pattern %q: err %v, anchored scan %v", tc.pattern, err, re != nil && re.anchored != nil)
+		}
+		view := types.NewCharView(text)
+		if view.Len() == len(text.Str()) {
+			t.Fatalf("subject for %q is single-byte", tc.pattern)
+		}
+		if _, finished := rmatchBudgetedScan(text.Str(), view, re.anchored); finished {
+			t.Errorf("rmatch scan of <%d bytes> with %q finished unbudgeted", len(text.Str()), tc.pattern)
+		}
+		ctx := newTestExecution()
+		got := admitTestBuiltin("rmatch", ctx, []types.Value{types.NewStr(tc.subject), types.NewStr(tc.pattern)})
+		want := referenceRmatchForTest(text.Str(), pattern, false)
+		if got.Flow != types.FlowNormal || want.Flow != types.FlowNormal {
+			t.Fatalf("rmatch(<%d bytes>, %q) = %v %v, reference %v %v", len(tc.subject), tc.pattern, got.Flow, got.Error, want.Flow, want.Error)
+		}
+		if gl, wl := got.Val.Len(), want.Val.Len(); gl != wl || (gl > 0 && (!got.Val.Get(1).Identical(want.Val.Get(1)) || !got.Val.Get(2).Identical(want.Val.Get(2)))) {
+			t.Errorf("rmatch(<%d bytes>, %q) = %s, want %s", len(tc.subject), tc.pattern, got.Val, want.Val)
+		}
+	}
+}
+
 func TestRegexpFirstBytes(t *testing.T) {
 	tests := []struct {
 		pattern string
