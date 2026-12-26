@@ -63,9 +63,12 @@ type ledger struct {
 }
 type principal struct {
 	ledger
-	id                       identity
-	index                    int // position in the active slice or idle debt heap, or -1
-	classes                  [2]ledger
+	id      identity
+	index   int // position in the active slice or idle debt heap, or -1
+	classes [2]ledger
+	// input is the service of the principal's Input alone, on the scale of the
+	// principal's own ledger. See rankOf.
+	input                    ledger
 	estimate                 [2]time.Duration
 	active, queued           int
 	classActive, classQueued [2]int
@@ -79,10 +82,46 @@ type principal struct {
 	overrun float64
 }
 
+// rankOf is the ledger a request competes with against other principals.
+// Background answers for all of the principal's service. Input answers only
+// for Input, so a player's commands do not wait out the debt of background
+// work that the same player owns.
+func (p *principal) rankOf(cl Class) ledger {
+	if cl == Input {
+		return p.input
+	}
+	return p.ledger
+}
+
 // finishesFirst reports whether p's paused segments go on before it starts more
 // tasks. Sharing the slot lets short tasks pass long ones, but a task that is
 // itself long only becomes one more open transaction.
 func (p *principal) finishesFirst() bool { return p.overrun > 0.5 }
+
+// before orders two of p's requests of one class; false keeps the earlier one.
+func (p *principal) before(q, b *Request) bool {
+	if q.key.Command == b.key.Command && q.resume && b.resume {
+		// Of one principal's paused segments the first begun goes on. Each
+		// keeps its transaction open, so taking turns would let whichever
+		// commits first void the work of the others.
+		return q.began < b.began
+	}
+	if q.key.Class != Background {
+		return false
+	}
+	// Within one background queue, give the work a player is
+	// waiting for the next turn, including after a quantum.
+	if q.key.Command != b.key.Command {
+		return q.key.Command
+	}
+	if q.resume == b.resume {
+		return false
+	}
+	if p.finishesFirst() {
+		return q.resume
+	}
+	return p.turns[turnOf(q.resume)].service < p.turns[turnOf(b.resume)].service
+}
 
 func (p *principal) noteFirstQuantum(outlasted bool) {
 	const weight = 1.0 / 8
@@ -305,6 +344,9 @@ func (c *Controller) activatePrincipalLocked(key Key, p *principal) *principal {
 	cl := key.Class
 	if p.classActive[cl]+p.classQueued[cl] == 0 {
 		p.classes[cl].settled = max(p.classes[cl].settled, p.classWatermark)
+		if cl == Input {
+			p.input.settled = max(p.input.settled, c.watermark)
+		}
 	}
 	return p
 }
@@ -448,6 +490,35 @@ func less(a, b ledger) bool {
 	av, bv := a.settled+a.reserved, b.settled+b.reserved
 	return av < bv || av == bv && a.last < b.last
 }
+
+// shareWithBackgroundLocked gives a principal's Background its weighted part
+// of the principal's turns. It takes the turn of the chosen Input only when it
+// would also have been next without that Input.
+func (c *Controller) shareWithBackgroundLocked(chosen int) int {
+	input := c.queue[chosen]
+	p := c.principals[input.key.identity()]
+	if input.key.Class != Input || p.classQueued[Background] == 0 || !less(p.classes[Background], p.classes[Input]) {
+		return chosen
+	}
+	best := -1
+	for i, q := range c.queue {
+		qp := c.principals[q.key.identity()]
+		if c.pauseHoldsLocked(q.key, q.resume) || qp.active >= c.options.PrincipalLimit {
+			continue
+		}
+		if qp != p {
+			if less(qp.rankOf(q.key.Class), p.ledger) {
+				return chosen
+			}
+		} else if q.key.Class == Background && (best < 0 || p.before(q, c.queue[best])) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return chosen
+	}
+	return best
+}
 func (c *Controller) dispatchLocked() {
 	for c.active < c.options.Limit {
 		best := -1
@@ -523,39 +594,25 @@ func (c *Controller) dispatchLocked() {
 				continue
 			}
 			bp := c.principals[b.key.identity()]
-			// Of one principal's paused segments the first begun goes on. Each
-			// keeps its transaction open, so taking turns would let whichever
-			// commits first void the work of the others.
-			if p == bp && q.resume && b.resume && q.key.Class == b.key.Class && q.key.Command == b.key.Command {
-				if q.began < b.began {
+			if p == bp && q.key.Class == b.key.Class {
+				if p.before(q, b) {
 					best = i
 				}
 				continue
 			}
-			// Within one background queue, give the work a player is
-			// waiting for the next turn, including after a quantum.
-			if p == bp && q.key.Class == Background && b.key.Class == Background {
-				if q.key.Command != b.key.Command {
-					if q.key.Command {
-						best = i
-					}
-				} else if q.resume != b.resume {
-					if p.finishesFirst() {
-						if q.resume {
-							best = i
-						}
-					} else if p.turns[turnOf(q.resume)].service < p.turns[turnOf(b.resume)].service {
-						best = i
-					}
+			if p != bp {
+				if less(p.rankOf(q.key.Class), bp.rankOf(b.key.Class)) {
+					best = i
 				}
-				continue
-			}
-			if p != bp && less(p.ledger, bp.ledger) || p == bp && less(p.classes[q.key.Class], p.classes[b.key.Class]) {
+			} else if q.key.Class < b.key.Class {
 				best = i
 			}
 		}
 		if best < 0 {
 			return
+		}
+		if aged == nil {
+			best = c.shareWithBackgroundLocked(best)
 		}
 		q := c.queue[best]
 		c.maxBypass = max(c.maxBypass, c.sequence-q.atGrant)
@@ -601,6 +658,10 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.grants.Store(c.sequence)
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
+	if cl == Input {
+		p.input.reserved += float64(r.estimate) / w
+		p.input.last = c.sequence
+	}
 	r.began, r.since = c.sequence, c.sequence
 	p.active++
 	p.classActive[cl]++
@@ -770,8 +831,14 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	if p.active == 0 {
 		p.reserved = 0
 	}
+	if cl == Input {
+		p.input.reserved -= float64(r.estimate) / r.weight
+	}
 	if p.classActive[cl] == 0 {
 		p.classes[cl].reserved = 0
+		if cl == Input {
+			p.input.reserved = 0
+		}
 	}
 	c.active--
 	if c.active+c.preempted == 0 {
@@ -792,6 +859,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	c.gateWait += gateWait
 	p.settled += float64(service) / r.weight
 	p.classes[cl].settled += float64(service) / r.classWeight
+	if cl == Input {
+		p.input.settled += float64(service) / r.weight
+	}
 	if cl == Background {
 		t := &p.turns[turnOf(r.resume)]
 		t.service += service

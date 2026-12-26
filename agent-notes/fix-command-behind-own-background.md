@@ -23,6 +23,14 @@ Plan: "let's trace down the goodput failure"
 - On an aged turn, choose between Input and Background by the class ledgers, as ordinary selection does (Input weight 3, Background 1). Background keeps its part, so it does not starve.
 - Within Background nothing changes. `TestBypassBoundedPeriodicTurnRotatesTiesAndPicksOldestRequest` requires the oldest first there, also before a newer suspended command.
 
+## State
+
+- Version 1 (class ledgers on aged turns only): one run, no timeout, but the slowest player still completed only 9 commands in 30 s.
+- Version 2 also ranks a principal's Input against other principals by Input service alone (`rankOf`), and `shareWithBackgroundLocked` keeps Background its part of the principal's turns.
+- Old against version 2, one pair each on node2 and node3: 163 to 250 and 155 to 237 commands/s. #249 no longer timed out, but both version 2 samples failed on two `say` commands of another player (#330, #527). Not solved.
+- The small test `TestPlayerWithBusyBackgroundGetsAsManyCommandTurns` fails on master (72 turns against 428) and passes on both versions, so it does not separate them.
+- `detail.sh new2` (Slurm 893, 894) records the timeline of a command that times out.
+
 ## Next step
 
 Read `/opt/cluster/goodput-place/sched-*.txt`.
