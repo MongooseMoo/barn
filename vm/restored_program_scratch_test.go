@@ -46,7 +46,8 @@ func TestRestoredProgramKeepsWhatItResolves(t *testing.T) {
 	if !ok {
 		t.Fatal("the restored program has no fork body")
 	}
-	if frame.Program.ExtractForkBody(start, length) != frame.Program.ExtractForkBody(start, length) {
+	body, again := frame.Program.ExtractForkBody(start, length), frame.Program.ExtractForkBody(start, length)
+	if body != again {
 		t.Error("the fork body was extracted again")
 	}
 }
