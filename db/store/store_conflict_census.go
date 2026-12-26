@@ -35,7 +35,7 @@ import (
 
 const (
 	// maxConflictKeys bounds the keys the census counts separately.
-	maxConflictKeys = 4096
+	maxConflictKeys = 65536
 	// maxConflictLabels bounds the labels counted separately per key.
 	maxConflictLabels = 8
 	// maxHotReadKeys bounds the hot property slots whose renewals are counted
