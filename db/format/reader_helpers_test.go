@@ -10,10 +10,10 @@ import (
 )
 
 // A name an object defines again over its ancestor's definition names only
-// the first slot; the shadowed slot keeps its position under a placeholder.
+// the first slot; the shadowed slot keeps its position under its own key.
 func TestDistinctSlotNamesRenamesShadowedSlots(t *testing.T) {
 	got := distinctSlotNames([]string{"0", "0", "Name", "name", "_inherited_4"})
-	want := []string{"0", "_inherited_1", "Name", "_inherited_3", "_inherited_4"}
+	want := []string{"0", "0\x001", "Name", "name\x001", "_inherited_4"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("distinctSlotNames = %q, want %q", got, want)
 	}
@@ -25,7 +25,7 @@ func TestDistinctSlotNamesRenamesShadowedSlots(t *testing.T) {
 
 // A loaded object that defines a name its parent also defines keeps every slot
 // at its position through each checkpoint: the shadowed parent slot is written
-// back under its placeholder at its own position, not after the later slots.
+// back at its own position, not after the later slots.
 func TestShadowedSlotKeepsPositionAcrossCheckpoints(t *testing.T) {
 	// #1 defines "a" over #0's "a" and "b"; its slots hold 10 ("a"), 11 (the
 	// shadowed "a") and 12 ("b").
@@ -43,10 +43,10 @@ func TestShadowedSlotKeepsPositionAcrossCheckpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"a": 10, "_inherited_1": 11, "b": 12}
+	want := map[string]int64{"a": 10, "a\x001": 11, "b": 12}
 	for round := 0; round < 3; round++ {
 		child := state.snapshot.Objects[1]
-		if names := state.snapshot.PropertyNames[1]; !slices.Equal(names, []string{"a", "_inherited_1", "b"}) {
+		if names := state.snapshot.PropertyNames[1]; !slices.Equal(names, []string{"a", "a\x001", "b"}) {
 			t.Fatalf("round %d: slot names %q", round, names)
 		}
 		for name, value := range want {

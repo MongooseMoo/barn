@@ -1096,12 +1096,12 @@ func TestTransactionDuplicateDefinedPropertySeesStagedDefinitions(t *testing.T) 
 		t.Fatalf("DefineProperty right failed: %v", errCode)
 	}
 
-	duplicate, errCode := tx.HasDuplicateDefinedPropertyAmong([]types.ObjID{left, right})
+	duplicate, errCode := tx.HasDuplicatePropertyInAncestry([]types.ObjID{left, right})
 	if errCode != types.E_NONE {
-		t.Fatalf("HasDuplicateDefinedPropertyAmong failed: %v", errCode)
+		t.Fatalf("HasDuplicatePropertyInAncestry failed: %v", errCode)
 	}
 	if !duplicate {
-		t.Fatalf("HasDuplicateDefinedPropertyAmong = false, want true")
+		t.Fatalf("HasDuplicatePropertyInAncestry = false, want true")
 	}
 }
 

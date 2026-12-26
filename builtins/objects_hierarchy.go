@@ -173,16 +173,9 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_RECMOVE)
 	}
 
-	// Neither obj nor a descendant may define a property that new_parent or
-	// its ancestors define; that's E_INVARG (inherited properties, which can
-	// be shadowed, do not count).
 	if newParentVal.ID() != types.ObjNothing {
-		conflict, errCode := readTxn(ctx).HasChparentPropertyConflict(objVal.ID(), newParents)
-		if errCode != types.E_NONE {
+		if errCode := refuseParentProperties(ctx, objVal.ID(), newParents); errCode != types.E_NONE {
 			return types.Err(errCode)
-		}
-		if conflict {
-			return types.Err(types.E_INVARG)
 		}
 	}
 
@@ -194,6 +187,22 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	return types.Ok(types.NewInt(0))
+}
+
+// refuseParentProperties returns E_INVARG if two ancestors objID would get from
+// newParents define one name, or if objID or a descendant defines a name they
+// define (Toast dbpriv_check_properties_for_chparent). Inherited properties do
+// not count.
+func refuseParentProperties(ctx *Execution, objID types.ObjID, newParents []types.ObjID) types.ErrorCode {
+	tx := readTxn(ctx)
+	conflict, errCode := tx.HasDuplicatePropertyInAncestry(newParents)
+	if errCode == types.E_NONE && !conflict {
+		conflict, errCode = tx.HasChparentPropertyConflict(objID, newParents)
+	}
+	if errCode == types.E_NONE && conflict {
+		return types.E_INVARG
+	}
+	return errCode
 }
 
 // changeParentsLive reparents objID in the live store and brings the task's
@@ -295,23 +304,8 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		seenParents[parentID] = true
 	}
 
-	tx := readTxn(ctx)
-	duplicateProps, errCode := tx.HasDuplicateDefinedPropertyAmong(newParents)
-	if errCode != types.E_NONE {
+	if errCode := refuseParentProperties(ctx, objID, newParents); errCode != types.E_NONE {
 		return types.Err(errCode)
-	}
-	if duplicateProps {
-		return types.Err(types.E_INVARG)
-	}
-
-	// Neither obj nor a descendant may define a property that any new parent
-	// or its ancestors define; that's E_INVARG.
-	conflict, errCode := tx.HasChparentPropertyConflict(objID, newParents)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-	if conflict {
-		return types.Err(types.E_INVARG)
 	}
 
 	// Note: ToastStunt does NOT invalidate anonymous descendants when the parent
@@ -667,6 +661,15 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	tx := readTxn(ctx)
+	if parent != types.ObjNothing {
+		conflict, errCode := tx.HasDuplicatePropertyInAncestry([]types.ObjID{parent})
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		if conflict {
+			return types.Err(types.E_INVARG)
+		}
+	}
 	if tx.RequireReadTracking() {
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()

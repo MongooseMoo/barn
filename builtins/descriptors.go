@@ -101,6 +101,10 @@ type Descriptor struct {
 	Repeatable  bool
 	Capability  config.Capabilities
 	unavailable bool
+	// Like Pure except for the runtime options and output quotas in the
+	// memo key. Bind this promise to the implementation, not the name.
+	memoImplementation BuiltinFunc
+	skipMemo           bool // Pure but already cached, or never produces an ordinary value.
 }
 
 // function describes ordinary public, transactional core functions. These
@@ -117,8 +121,13 @@ func (d Descriptor) withCapability(capability config.Capabilities) Descriptor {
 	d.Capability = capability
 	return d
 }
-func (d Descriptor) hidden() Descriptor       { d.Visibility = Hidden; return d }
-func (d Descriptor) repeatable() Descriptor   { d.Repeatable = true; return d }
+func (d Descriptor) hidden() Descriptor     { d.Visibility = Hidden; return d }
+func (d Descriptor) repeatable() Descriptor { d.Repeatable = true; return d }
+func (d Descriptor) uncached() Descriptor   { d.skipMemo = true; return d }
+func (d Descriptor) memoized() Descriptor {
+	d.memoImplementation = d.Implementation
+	return d.repeatable()
+}
 func (d Descriptor) withLineSync() Descriptor { d.LineSync = true; return d }
 func (d Descriptor) plainArityError() Descriptor {
 	sig := cloneSignature(d.Signature)

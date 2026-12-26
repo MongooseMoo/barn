@@ -178,13 +178,13 @@ func builtinCreate(ctx *Execution, args []types.Value) types.Result {
 			}
 			seenParents[parentID] = true
 		}
-		duplicateProps, errCode := tx.HasDuplicateDefinedPropertyAmong(parents)
-		if errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-		if duplicateProps {
-			return failedParentChange(ctx)
-		}
+	}
+	duplicateProps, errCode := tx.HasDuplicatePropertyInAncestry(parents)
+	if errCode != types.E_NONE {
+		return types.Err(errCode)
+	}
+	if duplicateProps {
+		return failedParentChange(ctx)
 	}
 
 	// Number allocation is observable even if the staged object never
@@ -544,6 +544,25 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 			return types.Err(types.E_INVARG)
 		}
 		children = append(children, anonymousChildren...)
+		if tx.RecycleMayConflict(children) {
+			// Toast gives the children their new parents one at a time and stops
+			// at the first it cannot, leaving the object valid (bf_recycle,
+			// objects.cc).
+			for _, child := range children {
+				parents := tx.ParentsAfterRecycle(child, objID)
+				conflict, errCode := tx.HasDuplicatePropertyInAncestry(parents)
+				if errCode == types.E_NONE && conflict {
+					errCode = types.E_INVARG
+				}
+				if errCode == types.E_NONE {
+					errCode = changeParentsLive(ctx, child, parents)
+				}
+				if errCode != types.E_NONE {
+					return types.Err(errCode)
+				}
+			}
+			children, anonymousChildren = nil, nil
+		}
 		if err := tx.RecycleLiveObject(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}

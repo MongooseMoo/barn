@@ -50,6 +50,7 @@ type Execution struct {
 
 	// collectingOrphan marks one runtime-owned anonymous recycle call.
 	collectingOrphan bool
+	memo             *resultMemo
 }
 
 // NewExecution binds task state and an optional concrete task to this session.
@@ -63,6 +64,9 @@ func (s *Session) NewExecution(ctx *taskpkg.Context, task *taskpkg.State) *Execu
 // issue many builtin calls from one VM keep a single Execution (and its
 // service closures) alive instead of allocating one per call.
 func (ctx *Execution) Rebind(taskCtx *taskpkg.Context, task *taskpkg.State) {
+	if ctx.Context != taskCtx || ctx.Task != task || taskCtx == nil {
+		ctx.memo = nil
+	}
 	ctx.Context = taskCtx
 	ctx.Task = task
 	ctx.ensureStoreTxn()
@@ -104,6 +108,7 @@ type builtinEntry struct {
 	determinism Determinism
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
+	memoize     bool
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
@@ -190,12 +195,19 @@ func (r *Registry) install(d Descriptor) {
 			}
 		}
 	}
+	// Cheap native scalar operations such as abs and typeof take less work
+	// than a cache probe. Float math uses the same entries on both paths.
+	if entry.repeatable && !d.skipMemo && ((d.Determinism == Pure && entry.unaryValue == nil) ||
+		(d.memoImplementation != nil && reflect.ValueOf(d.memoImplementation).Pointer() == reflect.ValueOf(fn).Pointer())) {
+		entry.memoize = true
+		entry.fn = entry.memoized(fn)
+	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)
 		if code, index, expectedType := validateFunctionArgs(sig, args); code != types.E_NONE {
 			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
-		return invoke(ctx, args)
+		return entry.fn(ctx, args)
 	}
 
 	id := len(r.entries)
@@ -310,10 +322,11 @@ func (r *Registry) RepeatableByID(id int) bool {
 // every call are made once, by Session.AdmitRepeatable: nothing the calls do
 // can change their answers.
 type RepeatableCall struct {
-	fn       BuiltinFunc
-	unary    func(types.Value) (types.Value, bool)
-	sig      *Signature
-	anyTypes bool // the signature admits any type in every position
+	fn        BuiltinFunc
+	unary     func(types.Value) (types.Value, bool)
+	memoUnary *builtinEntry
+	sig       *Signature
+	anyTypes  bool // the signature admits any type in every position
 }
 
 // AdmitRepeatable admits calls of repeatable builtin id with argc arguments by
@@ -333,8 +346,12 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 	for _, t := range sig.ArgTypes {
 		call.anyTypes = call.anyTypes && t == argAny
 	}
-	if argc == 1 {
-		call.unary = e.unaryValue
+	if argc == 1 && e.unaryValue != nil {
+		if e.memoize {
+			call.memoUnary = e
+		} else {
+			call.unary = e.unaryValue
+		}
 	}
 	return call, true
 }
@@ -345,6 +362,10 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, bool) {
 	if c.unary != nil {
 		if value, ok := c.unary(args[0]); ok {
+			return value, true
+		}
+	} else if c.memoUnary != nil {
+		if value, ok := c.memoUnary.callUnary(ctx, args[0]); ok {
 			return value, true
 		}
 	}
@@ -467,6 +488,11 @@ func (s *Session) TryUnaryValue(id int, program *bytecode.Program, ctx *taskpkg.
 // TryValidatedUnaryValue is for callers that have already checked that this
 // session's compiler accepts the program supplying id.
 func (s *Session) TryValidatedUnaryValue(id int, ctx *taskpkg.Context, arg types.Value) (types.Value, bool) {
+	return s.TryUnaryWithExecution(id, ctx, arg, nil)
+}
+
+// TryUnaryWithExecution lets the VM share results with ordinary dispatch.
+func (s *Session) TryUnaryWithExecution(id int, ctx *taskpkg.Context, arg types.Value, execution *Execution) (types.Value, bool) {
 	r := s.registry
 	if id < 0 || id >= len(r.entries) || ctx == nil {
 		return types.None, false
@@ -475,6 +501,9 @@ func (s *Session) TryValidatedUnaryValue(id int, ctx *taskpkg.Context, arg types
 	if entry == nil || entry.unaryValue == nil || s.offersRedirectForTask(entry, ctx) ||
 		(entry.determinism != Pure && ctx.ReplayTape != nil) {
 		return types.None, false
+	}
+	if entry.memoize && execution != nil && execution.Context == ctx && execution.Session == s {
+		return entry.callUnary(execution, arg)
 	}
 	return entry.unaryValue(arg)
 }

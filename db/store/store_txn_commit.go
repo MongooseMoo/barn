@@ -604,6 +604,7 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 // store's reused writeNow writer) does not allocate them again.
 func (tx *StoreTxn) clearStagedWrites() {
 	clear(tx.propertyWrites)
+	tx.slotSources = false
 	tx.clearLastPropWrite()
 	if tx.staged != nil {
 		tx.staged.clear()

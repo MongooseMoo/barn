@@ -16,6 +16,28 @@ func testDescriptor(name string) Descriptor {
 	return Descriptor{Name: name, Implementation: descriptorStub, Signature: &Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: Public, Effect: Transactional, Determinism: Pure, Capability: config.Core}
 }
 
+func TestRepeatableResultReuse(t *testing.T) {
+	ctx := newTestExecution()
+	for _, tc := range []struct {
+		name string
+		argc int
+		want bool
+	}{
+		{"abs", 1, false}, {"cos", 1, true}, {"listappend", 2, true}, {"task_id", 0, false},
+		{"task_perms", 0, false}, {"caller_perms", 0, false}, {"server_version", 0, false},
+		{"value_bytes", 1, false}, {"raise", 1, false}, {"chr", 1, false}, {"parse_json", 1, false},
+		{"time", 0, false}, {"frandom", 1, false}, {"random", 0, false}, {"parent", 1, false},
+	} {
+		id, found := ctx.Registry.GetID(tc.name)
+		if _, ok := ctx.Session.AdmitRepeatable(id, tc.argc, ctx); !found || !ok {
+			t.Fatalf("%s not admitted", tc.name)
+		}
+		if got := ctx.Registry.entries[id].memoize; got != tc.want {
+			t.Fatalf("%s: memoize %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestDescriptorConstructionRejectsInvalid(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

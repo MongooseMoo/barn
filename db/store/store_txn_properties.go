@@ -408,6 +408,9 @@ func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key st
 				}
 				break
 			}
+			// A clear value is the first parent's that has the property (Toast
+			// db_find_property), so nothing else already queued matters.
+			queue = queue[:head+1]
 		} else {
 			sc.steps = append(sc.steps, propWalkStep{id: currentID, obj: current, valid: true})
 			tx.markPropertyShapeScan(currentID, current)
@@ -513,39 +516,17 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 	}
 
 	result := make(map[string]bool)
-	seenObjects := make(map[types.ObjID]bool)
-	decidedNames := make(map[string]bool)
+	obj := tx.object(objID)
+	tx.markPropertyScan(objID, obj)
 	lowerPrefix := propertyNameKey(prefix)
-	queue := []types.ObjID{objID}
-
-	for len(queue) > 0 {
-		currentID := queue[0]
-		queue = queue[1:]
-		if seenObjects[currentID] {
+	for key := range obj.properties.all() {
+		name, ok := strings.CutPrefix(key, lowerPrefix)
+		if !ok || name == "" || isShadowedKey(key) {
 			continue
 		}
-		seenObjects[currentID] = true
-
-		current := tx.object(currentID)
-		if !validLiveObject(current) {
-			continue
+		if prop, ec := tx.FindProperty(objID, key); ec == types.E_NONE && !prop.Value.IsNone() && prop.Value.Truthy() {
+			result[name] = true
 		}
-		tx.markPropertyScan(currentID, current)
-		for propName, prop := range current.properties.all() {
-			if !strings.HasPrefix(propertyNameKey(propName), lowerPrefix) {
-				continue
-			}
-			tx.markPropertyRead(currentID, propName, prop)
-			name := propName[len(prefix):]
-			if name == "" || decidedNames[name] || prop.clear {
-				continue
-			}
-			decidedNames[name] = true
-			if !prop.value.IsNone() && prop.value.Truthy() {
-				result[name] = true
-			}
-		}
-		queue = append(queue, current.parents...)
 	}
 
 	return result, types.E_NONE
@@ -848,6 +829,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 	obj = tx.mutableFacetsOf(objID, obj, facetProperties)
 	obj.properties.put(actualName, prop)
 	tx.stagePropertySlot(propertyWriteKey{objID: objID, name: actualName}, actualName, prop, before, true)
+	tx.slotSources = true
 	return types.E_NONE
 }
 
@@ -969,6 +951,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 		}
 	}
 
+	tx.uncoverOwnSlot(objID, obj, actualName)
 	tx.renameInheritedProperty(objID, actualName, to, stagedDefine)
 	tx.moveWaifValues(objID, actualName, to)
 	return types.E_NONE

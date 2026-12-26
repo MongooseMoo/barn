@@ -28,7 +28,11 @@ func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id int) bool {
 		(ctx.Store != nil && ctx.StoreTxn == nil) || !vm.acceptsBuiltinLayout(frame) {
 		return false
 	}
-	value, ok := vm.Builtins.TryValidatedUnaryValue(id, ctx, vm.Stack[vm.SP-1])
+	arg := vm.Stack[vm.SP-1]
+	if arg.Type() == types.TYPE_FLOAT && vm.builtinExec == nil {
+		vm.builtinExecution()
+	}
+	value, ok := vm.Builtins.TryUnaryWithExecution(id, ctx, arg, vm.builtinExec)
 	if !ok {
 		return false
 	}

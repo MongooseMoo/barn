@@ -3,6 +3,7 @@ package store
 import (
 	"github.com/MongooseMoo/barn/types"
 	"maps"
+	"slices"
 )
 
 func (s *Store) copyInheritedPropertiesLocked(parents []types.ObjID, owner types.ObjID) propTable {
@@ -119,8 +120,9 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 		}
 		return nil
 	}
+	ancestry := movedAncestry{moved: obj.id, oldParents: oldParents, object: object}
 	subtree, inSubtree := inheritanceSubtree(obj.id, object)
-	if s.rebuildInheritedSlotsLocked(obj, obj.id, oldParents, object, ts) {
+	if s.rebuildInheritedSlotsLocked(obj, ancestry, ts) {
 		s.refreshDirectRefs(obj.id)
 	}
 	if len(subtree) == 1 {
@@ -132,12 +134,19 @@ func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.
 	others := otherAncestors(obj.id, inSubtree, object)
 	for _, id := range subtree[1:] {
 		current, other := object(id), others(id)
-		if !ancestorChangeTouches(current, lost, gained, other) {
+		if !current.properties.shadows() && !ancestorChangeTouches(current, lost, gained, other) {
 			continue
 		}
 		current = writable(current)
 		current.properties = current.properties.clone()
-		refsChanged := applyAncestorChange(current, obj, lost, gained, other, ts)
+		slots := sameNameSlots(current, lost, gained, other)
+		refsChanged := applyAncestorChange(current, obj, lost, gained, other, slots, ts)
+		for name, slots := range slots {
+			from, _ := obj.properties.lookup(name)
+			if ancestry.relayout(current, name, slots, from, ts) {
+				refsChanged = true
+			}
+		}
 		stampObjectProperties(current, ts)
 		if refsChanged {
 			s.refreshDirectRefs(id)
@@ -166,12 +175,43 @@ func ancestorChangeTouches(obj *Object, lost, gained map[types.ObjID][]string, o
 	return false
 }
 
+// sameNameSlots returns obj's slots of each name that has two definitions above
+// obj before or after the move, or nil: a name it holds two slots of, and a
+// gained one it already has from another ancestor.
+func sameNameSlots(obj *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool) map[string][]Property {
+	var slots map[string][]Property
+	for _, name := range obj.properties.shadowedNames() {
+		lazySet(&slots, name, obj.properties.named(name))
+	}
+	for ancestorID, names := range gained {
+		if other[ancestorID] {
+			continue
+		}
+		for _, name := range names {
+			if prop, ok := obj.properties.lookup(name); ok && !prop.defined && slots[name] == nil && !loses(lost, other, name) {
+				lazySet(&slots, name, []Property{prop})
+			}
+		}
+	}
+	return slots
+}
+
+func loses(lost map[types.ObjID][]string, other map[types.ObjID]bool, name string) bool {
+	for ancestorID, names := range lost {
+		if !other[ancestorID] && slices.Contains(names, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // rebuildInheritedSlotsLocked rebuilds current's inherited slots from its
 // parents, keeping those of ancestors common to its old and new ancestry, and
 // rewrites each at ts.
-func (s *Store) rebuildInheritedSlotsLocked(current *Object, moved types.ObjID, movedOldParents []types.ObjID, object func(types.ObjID) *Object, ts uint64) bool {
+func (s *Store) rebuildInheritedSlotsLocked(current *Object, ancestry movedAncestry, ts uint64) bool {
 	newProps := s.copyInheritedPropertiesLocked(current.parents, current.owner)
-	refsChanged := keepCommonAncestorSlots(current, newProps, keptInheritedNames(current.id, moved, movedOldParents, object))
+	old := current.properties
+	refsChanged := keepCommonAncestorSlots(current, newProps, keptInheritedNames(current.id, ancestry.moved, ancestry.oldParents, ancestry.object))
 	for name, prop := range newProps.all() {
 		if !prop.defined {
 			prop.version = ts
@@ -179,21 +219,31 @@ func (s *Store) rebuildInheritedSlotsLocked(current *Object, moved types.ObjID, 
 		}
 	}
 	current.properties = newProps
+	for _, name := range old.shadowedNames() {
+		// The new parents define the name once at most, or the move is refused.
+		from, _ := newProps.lookup(name)
+		if ancestry.relayout(current, name, old.named(name), from, ts) {
+			refsChanged = true
+		}
+	}
 	return refsChanged
 }
 
 // applyAncestorChange removes obj's slots of the properties defined by the
 // ancestors in lost, and gives it a new clear slot, at ts and from moved's
 // slot, of each property defined by those in gained, skipping the ancestors in
-// other. Slots obj defines stay. New clear slots carry no direct references, so
+// other and the names in skip. Slots obj defines stay. New clear slots carry no direct references, so
 // only the removal or replacement of an existing value can change the index.
-func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool, ts uint64) bool {
+func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool, skip map[string][]Property, ts uint64) bool {
 	refsChanged := false
 	for ancestorID, names := range lost {
 		if other[ancestorID] {
 			continue
 		}
 		for _, name := range names {
+			if skip[name] != nil {
+				continue
+			}
 			if prop, ok := obj.properties.lookup(name); ok && !prop.defined {
 				refsChanged = refsChanged || prop.value.MayHoldFinalizable()
 				obj.properties.remove(name)
@@ -206,7 +256,7 @@ func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]stri
 		}
 		for _, name := range names {
 			from, ok := moved.properties.lookup(name)
-			if !ok {
+			if !ok || skip[name] != nil {
 				continue
 			}
 			if prop, ok := obj.properties.lookup(name); ok {
@@ -463,6 +513,9 @@ func (s *Store) findPropertyLocked(objID types.ObjID, name string) (string, Prop
 				}
 				return actualName, prop, types.E_NONE
 			}
+			// A clear value is the first parent's that has the property
+			// (Toast db_find_property), so no object found earlier matters.
+			queue = queue[:0]
 		}
 
 		queue = append(queue, current.parents...)
@@ -487,21 +540,22 @@ func (s *Store) DefinedProperty(objID types.ObjID, name string) (PropertyView, b
 
 // propagatePropertyToDescendantsLocked gives each descendant of objID, as an
 // exclusive commit is building it, the inherited slot of a definition.
-func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID types.ObjID, name string, prop Property, ts uint64) {
+func (s *Store) propagatePropertyToDescendantsLocked(changes definitionChanges, objID types.ObjID, name string, prop Property, ts uint64) {
+	images := changes.images
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
@@ -515,11 +569,14 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 					queue = append(queue, childID)
 					continue
 				}
-				child = images.own(child, existing.value.MayHoldFinalizable())
-				child.properties.remove(actualName)
-			} else {
+				// Another ancestor defines the name too.
 				child = images.own(child, false)
+				changes.insert(child, objID, actualName, inheritedSlot(prop, child.owner), ts)
+				stampObjectProperties(child, ts)
+				queue = append(queue, childID)
+				continue
 			}
+			child = images.own(child, false)
 			slot := inheritedSlot(prop, child.owner)
 			slot.version = ts
 			child.properties.put(propertyNameKey(name), slot)
@@ -529,6 +586,10 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 		// Anonymous children get the slot too (Toast insert_prop_recursively,
 		// db_properties.cc:162-166, :176-179).
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
@@ -537,11 +598,12 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 				if existing.defined {
 					continue
 				}
-				anon = images.own(anon, existing.value.MayHoldFinalizable())
-				anon.properties.remove(actualName)
-			} else {
 				anon = images.own(anon, false)
+				changes.insert(anon, objID, actualName, inheritedSlot(prop, anon.owner), ts)
+				stampObjectProperties(anon, ts)
+				continue
 			}
+			anon = images.own(anon, false)
 			slot := inheritedSlot(prop, anon.owner)
 			slot.version = ts
 			anon.properties.put(propertyNameKey(name), slot)
@@ -552,48 +614,55 @@ func (s *Store) propagatePropertyToDescendantsLocked(images commitImages, objID 
 
 // removeInheritedPropertyLocked takes a deleted definition's inherited slot
 // away from each descendant of objID, as an exclusive commit is building it.
-func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.ObjID, name string, ts uint64) {
+func (s *Store) removeInheritedPropertyLocked(changes definitionChanges, objID types.ObjID, name string, ts uint64) {
+	images := changes.images
+	remove := func(obj *Object) {
+		actualName, prop, ok := obj.properties.find(name)
+		switch {
+		case !ok:
+		case obj.properties.shadows():
+			changes.take(obj, objID, actualName, ts)
+		case !prop.defined:
+			obj = images.own(obj, prop.value.MayHoldFinalizable())
+			obj.properties.remove(actualName)
+			stampObjectProperties(obj, ts)
+		}
+	}
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			child := images.view(childID)
 			if !validLiveObject(child) {
 				continue
 			}
-			if images.creates(childID) {
-				queue = append(queue, childID)
-				continue
-			}
-			if actualName, prop, ok := child.properties.find(name); ok && !prop.defined {
-				child = images.own(child, prop.value.MayHoldFinalizable())
-				child.properties.remove(actualName)
-				stampObjectProperties(child, ts)
+			if !images.creates(childID) {
+				remove(child)
 			}
 			queue = append(queue, childID)
 		}
 		// Anonymous children lose the slot too (Toast remove_prop_recursively,
 		// db_properties.cc:325-328, :340-341).
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			anon := images.view(anonID)
 			if !validLiveObject(anon) {
 				continue
 			}
-			if actualName, prop, ok := anon.properties.find(name); ok && !prop.defined {
-				anon = images.own(anon, prop.value.MayHoldFinalizable())
-				anon.properties.remove(actualName)
-				stampObjectProperties(anon, ts)
-			}
+			remove(anon)
 		}
 	}
 }
@@ -601,8 +670,13 @@ func (s *Store) removeInheritedPropertyLocked(images commitImages, objID types.O
 // renameInheritedPropertiesLocked moves each descendant's inherited slot for
 // the renames of a property objID defines, as an exclusive commit is building
 // it.
-func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types.ObjID, renames []propertyRename, ts uint64) {
+func (s *Store) renameInheritedPropertiesLocked(changes definitionChanges, objID types.ObjID, renames []propertyRename, ts uint64) {
+	images := changes.images
 	move := func(obj *Object) {
+		if changes.sharesName(obj, renames) {
+			changes.rename(obj, objID, renames, ts)
+			return
+		}
 		for _, rename := range renames {
 			if prop, ok := obj.properties.lookup(propertyNameKey(rename.from)); ok && !prop.defined {
 				obj = images.own(obj, false)
@@ -613,19 +687,19 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 		}
 	}
 	queue := []types.ObjID{objID}
-	visited := make(map[types.ObjID]bool)
+	visited := map[types.ObjID]bool{objID: true}
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
-		if visited[currentID] {
-			continue
-		}
-		visited[currentID] = true
 		current := images.view(currentID)
 		if !validLiveObject(current) {
 			continue
 		}
 		for _, childID := range current.children.ids() {
+			if visited[childID] {
+				continue
+			}
+			visited[childID] = true
 			if child := images.view(childID); validLiveObject(child) {
 				if !images.creates(childID) {
 					move(child)
@@ -634,6 +708,10 @@ func (s *Store) renameInheritedPropertiesLocked(images commitImages, objID types
 			}
 		}
 		for _, anonID := range current.anonymousChildren.ids() {
+			if visited[anonID] {
+				continue
+			}
+			visited[anonID] = true
 			if anon := images.view(anonID); validLiveObject(anon) {
 				move(anon)
 			}

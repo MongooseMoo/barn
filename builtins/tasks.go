@@ -879,7 +879,7 @@ func tasksDescriptors() []Descriptor {
 		function("callers", Ambient, builtinCallers, 0, 1, -1).withLineSync(),
 		function("set_task_perms", Ambient, builtinSetTaskPerms, 1, 1, 1),
 		function("caller_perms", Ambient, builtinCallerPerms, 0, 0).repeatable(),
-		function("raise", Pure, builtinRaise, 1, 3, -1, 2, -1),
+		function("raise", Pure, builtinRaise, 1, 3, -1, 2, -1).uncached(),
 		function("yin", Ambient, builtinYin, 0, 3, -2, 0, 0),
 	}
 }

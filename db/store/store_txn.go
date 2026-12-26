@@ -235,7 +235,10 @@ type StoreTxn struct {
 	// (0 when the hold is not known): everything the holder published carries
 	// a later version. A transaction that read such a version is validated and
 	// committed like a writer even when it stages nothing (mustValidateReads).
-	overlapsHold   bool
+	overlapsHold bool
+	// slotSources is set while the txn has staged an owner or permissions that a
+	// new inherited slot copies: a property's, or the owner of an object.
+	slotSources    bool
 	validationFail bool
 	// usedVerbMemo: this txn resolved at least one verb through the store-level
 	// dispatch memo, so it carries no per-ancestor verb-scan marks for that
@@ -489,12 +492,12 @@ func (tx *StoreTxn) IsDirect() bool {
 // builtin would read stale from the live store mid-task: created objects (absent from
 // live), relationship writes (location/contents/children), verb-list deletions, or
 // property definitions and their deletions (the slot names a coarse create, chparent
-// or recycle copies from live parents). Property-value, scalar and verb-CODE writes
-// are not included. A verb-list deletion crosses this boundary through
-// CommitAndRenew; the legacy unvalidated flush remains only for the other
-// coarse-immediate topology.
+// or recycle copies from live parents), and the owners and permissions such a copy
+// takes. Property-value, other scalar and verb-CODE writes are not included. A
+// verb-list deletion crosses this boundary through CommitAndRenew; the legacy
+// unvalidated flush remains only for the other coarse-immediate topology.
 func (tx *StoreTxn) HasStagedTopology() bool {
-	return tx != nil && tx.staged != nil && tx.staged.hasTopology()
+	return tx != nil && (tx.slotSources || (tx.staged != nil && tx.staged.hasTopology()))
 }
 
 // HasStagedVerbDeletes reports whether a coarse builtin must cross a normal

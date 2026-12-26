@@ -371,6 +371,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 		next.meta.verbMemoSeen = maps.Clone(tx.meta.verbMemoSeen)
 	}
 	next.usedPropMemo = tx.usedPropMemo
+	next.slotSources = tx.slotSources
 	next.propMemoDisabled = tx.propMemoDisabled
 	if tx.meta != nil && len(tx.meta.propMemoHits) > 0 {
 		m := next.ensureMeta()
