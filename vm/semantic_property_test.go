@@ -80,7 +80,7 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"trim-literal", "#0.lst=#0.lst[($ - 1) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{5})", false},
 		{"trim-zero", "k=0; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "equal(#0.lst,{})", false},
 		{"trim-append", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "k=2; #0.lst={@#0.lst,4}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "equal(#0.lst,{4,3})", false},
-		{"trim-append-multi", "k=4; for i in ({3,4,5,6}) #0.lst={@#0.lst,i}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif endfor", "#0.lst={@#0.lst,9};", "equal(#0.lst,{3,4,5,6})", false},
+		{"trim-append-multi", "k=2; for i in ({3,4,5,6}) #0.lst={@#0.lst,i}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif endfor", "#0.lst={@#0.lst,9};", "equal(#0.lst,{5,6})", false},
 		{"trim-append-flip", "k=2; #0.lst={@#0.lst,3}; if (length(#0.lst) > k) #0.lst=#0.lst[($ - k) + 1..$]; endif", "#0.lst={};", "", true},
 		{"trim-too-short", "k=1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={};", "", true},
 		{"trim-negative", "k=-1; #0.lst=#0.lst[($ - k) + 1..$];", "#0.lst={@#0.lst,5};", "", true},
