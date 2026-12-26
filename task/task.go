@@ -1957,6 +1957,7 @@ func listedStartSeconds(start time.Time) int64 {
 }
 
 // QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
+// A task that finished after the caller found it is in no queue and has no row.
 // Count mode only captures the receiver needed for visibility. The entry is
 // shared with other callers.
 func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, countOnly bool) (*QueuedTaskEntry, bool) {
@@ -1965,6 +1966,9 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
+	if t.Status.finished() {
+		return nil, false
+	}
 	if t.Status != TaskRunning {
 		t.lockCallStack()
 		defer t.callStackMu.Unlock()
