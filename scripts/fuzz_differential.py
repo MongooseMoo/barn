@@ -122,9 +122,9 @@ DEFERRED_COMPARISONS = {
     "0a6ccdc333f500419bbcf3364ae9183153e0365bdd3159309a68f7748df268cd",
 }
 
-def preamble(ticks: int, seconds: int, options: dict[str, int] | None = None) -> str:
+def preamble(ticks: int, seconds: int, options: dict[str, int | float] | None = None) -> str:
     """The first input: bound every later input to ticks and seconds, and
-    set any other $server_options integer in options."""
+    set any other $server_options number in options."""
     settings = {"fg_ticks": ticks, "fg_seconds": seconds, **(options or {})}
     names = ", ".join(f'"{name}"' for name in settings)
     return (f'for p in ({{{names}}}) '

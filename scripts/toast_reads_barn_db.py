@@ -71,6 +71,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
 
@@ -87,9 +88,15 @@ from moo_literal import LiteralError, parse_literal  # noqa: E402
 # and both engines abort a task whose concatenation passes them (Toast
 # execute.cc PUSH_ERROR_UNLESS_QUOTA), so the walk sets them to 0, which both
 # read as no limit (Toast options.h; Barn builtins/limits.go canonicalizeLimit).
+# After an input that lasts task_lag_threshold seconds or more, both engines
+# call #0:handle_lagging_task (Toast execute.cc run_interpreter; Barn
+# engine/lag_callback.go). Mongoose's announces a run of 5 seconds to its
+# wizards, which changes the world in whichever engine was slow. Below 0.1
+# neither engine calls it.
 WALK_TICKS = 2147483647
 WALK_SECONDS = 36000
-WALK_OPTIONS = {"max_string_concat": 0, "max_list_value_bytes": 0, "max_map_value_bytes": 0}
+WALK_OPTIONS = {"max_string_concat": 0, "max_list_value_bytes": 0, "max_map_value_bytes": 0,
+                "task_lag_threshold": 0.0}
 TIMEOUT = 7200
 
 BARN_FORM = "Toast could not load this checkpoint: task kept in Barn's frame form"
@@ -538,11 +545,22 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
                                            work / "toast_count_in.txt")["toast"]
                               + " && { grep -E '^[0-9]+ (queued|suspended|interrupted) tasks$' \"$d/out.db\""
                               " || true; } | sed 's/^/TOAST TASKS /'")
-    for lane, script in scripts.items():
+
+    def run_lane(lane: str) -> subprocess.CompletedProcess:
+        with ((work / f"{lane}_stdout.txt").open("wb") as stdout,
+              (work / f"{lane}_stderr.txt").open("wb") as stderr):
+            return run_wsl(scripts[lane], TIMEOUT, stdout=stdout, stderr=stderr)
+
+    # Barn runs beside the Toast lanes, which run one after another: at most
+    # two engines hold the world at once.
+    with ThreadPoolExecutor(1) as executor:
+        barn_lane = executor.submit(run_lane, "barn")
+        procs = {lane: run_lane(lane) for lane in scripts if lane != "barn"}
+        procs["barn"] = barn_lane.result()
+    for lane in scripts:
+        proc = procs[lane]
         stdout_path = work / f"{lane}_stdout.txt"
         stderr_path = work / f"{lane}_stderr.txt"
-        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            proc = run_wsl(script, TIMEOUT, stdout=stdout, stderr=stderr)
         if proc.returncode != 0:
             if lane == "original":
                 case["error"] = f"toast exited {proc.returncode} exporting the input database"

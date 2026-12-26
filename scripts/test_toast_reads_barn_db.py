@@ -102,6 +102,11 @@ class WalkTest(unittest.TestCase):
             self.assertIn(f"$server_options.{name} = 0;", first)
         self.assertTrue(first.endswith("return load_server_options();"))
 
+    def test_walk_never_calls_the_worlds_lag_hook(self):
+        # Mongoose's #0:handle_lagging_task announces a slow input to its
+        # wizards, which changed the world in the slower engine only.
+        self.assertIn("$server_options.task_lag_threshold = 0.0;", walk_inputs(0)[0])
+
     def test_walk_clears_protect_flags_before_adding_properties(self):
         # Mongoose's #0:bf_add_property announces an event that queues a
         # delivery keyed by task ids into a property the walk reads.
