@@ -26,6 +26,9 @@ Plan: "We have an entire server cluster with seven massive servers. We can use f
 - `distribute_fixture.py check` reports both pinned files on the cluster.
 - PR 2602 (the repair fix) merged 2026-12-25 22:37 UTC.
 
+- First full series on node7 (run 51874368641): samples took 251 to 329 s, so five take about 24 of the 90 minutes. Samples 1 to 4 passed; sample 5 failed on a starved command, which is Barn's scheduler (PR 2621), not the runner.
+- Samples 2 to 5 started at a load of about 7 left by the sample before. The limit is now 2 instead of 8. A load of 7 falls below 2 in about 75 seconds.
+
 ## Next step
 
-Read the time per run from PR 2611's Goodput run on `cluster-goodput-1`; merge when it passes.
+When PR 2621 is merged, push this branch, so that its Goodput run on `cluster-goodput-1` includes that fix. Merge when it passes.

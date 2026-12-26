@@ -50,7 +50,7 @@ env:
   LEVELS: 1,16
   # The runner has a server to itself. Each run waits until the 1-minute load
   # average is below this, as the build or the run before it raises the load.
-  IDLE_LOAD: 8
+  IDLE_LOAD: 2
   # How long to wait for that load before each run.
   IDLE_WAIT_MINUTES: 30
   # The harness's settings for every run (scripts/goodput_harness.sh sets
