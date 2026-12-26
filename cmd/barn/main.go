@@ -81,7 +81,7 @@ func rootWithConfig(cfg app.Config) *cobra.Command {
 	root.AddCommand(replayCommand())
 	root.AddCommand(b.inspectCommands()...)
 	root.AddCommand(b.toastCheckCommand())
-	root.AddCommand(b.dumpCommand(), b.offlineCheckpointCommand(), b.memoryReportCommand(), b.listProfilesCommand())
+	root.AddCommand(b.dumpCommand(), b.offlineCheckpointCommand(), b.recoverCheckpointCommand(), b.memoryReportCommand(), b.listProfilesCommand())
 	cli.AddVersionCommand(root)
 	return root
 }
@@ -278,6 +278,25 @@ none does; the checkpoint then holds the tasks still waiting.`,
 	b.addOptionFlags(cmd.Flags())
 	cmd.RunE = b.run(func(*cobra.Command, []string) error {
 		b.cfg.OfflineCheckpoint = true
+		return nil
+	})
+	return cmd
+}
+
+func (b *barnCommand) recoverCheckpointCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "recover-checkpoint",
+		Short: "Repair a save that a crash interrupted, before it is renamed",
+		Long: `Repair the save named by --db if a crash interrupted its publication. A server
+repairs it only when it loads or writes that same path, so a service that renames
+game.db.new to game.db before each start must run this first. A whole save is
+left as it is. No MOO code runs.`,
+		GroupID: "files",
+		Args:    cobra.NoArgs,
+		Example: "  barn recover-checkpoint --db game.db.new",
+	}
+	cmd.RunE = b.run(func(*cobra.Command, []string) error {
+		b.cfg.RecoverCheckpoint = true
 		return nil
 	})
 	return cmd
