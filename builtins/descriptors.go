@@ -101,6 +101,10 @@ type Descriptor struct {
 	Repeatable  bool
 	Capability  config.Capabilities
 	unavailable bool
+	// Unlike a repeatable clock or random draw, this implementation returns
+	// the same value for fixed arguments within one uninterrupted batch,
+	// provided the server options have not changed.
+	stableImplementation BuiltinFunc
 }
 
 // function describes ordinary public, transactional core functions. These
@@ -117,8 +121,12 @@ func (d Descriptor) withCapability(capability config.Capabilities) Descriptor {
 	d.Capability = capability
 	return d
 }
-func (d Descriptor) hidden() Descriptor       { d.Visibility = Hidden; return d }
-func (d Descriptor) repeatable() Descriptor   { d.Repeatable = true; return d }
+func (d Descriptor) hidden() Descriptor     { d.Visibility = Hidden; return d }
+func (d Descriptor) repeatable() Descriptor { d.Repeatable = true; return d }
+func (d Descriptor) stable() Descriptor {
+	d.stableImplementation = d.Implementation
+	return d.repeatable()
+}
 func (d Descriptor) withLineSync() Descriptor { d.LineSync = true; return d }
 func (d Descriptor) plainArityError() Descriptor {
 	sig := cloneSignature(d.Signature)

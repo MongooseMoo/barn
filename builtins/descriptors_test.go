@@ -16,6 +16,28 @@ func testDescriptor(name string) Descriptor {
 	return Descriptor{Name: name, Implementation: descriptorStub, Signature: &Signature{MinArgs: 0, MaxArgs: 0, ArgTypes: []int64{}}, Visibility: Public, Effect: Transactional, Determinism: Pure, Capability: config.Core}
 }
 
+func TestRepeatableResultReuse(t *testing.T) {
+	ctx := newTestExecution()
+	for _, tc := range []struct {
+		name string
+		argc int
+		want bool
+	}{
+		{"abs", 1, true}, {"cos", 1, true}, {"listappend", 2, true}, {"task_id", 0, true},
+		{"time", 0, false}, {"frandom", 1, false}, {"random", 0, false}, {"parent", 1, false},
+	} {
+		id, found := ctx.Registry.GetID(tc.name)
+		call, ok := ctx.Session.AdmitRepeatable(id, tc.argc, ctx)
+		if !found || !ok || call.CanReuse(ctx.Session) != tc.want {
+			t.Fatalf("%s: admitted %v, reuse %v, want reuse %v", tc.name, ok, call.CanReuse(ctx.Session), tc.want)
+		}
+		ctx.Session.cacheServerOptionsDefaults()
+		if call.CanReuse(ctx.Session) {
+			t.Fatalf("%s: reused across options publication", tc.name)
+		}
+	}
+}
+
 func TestDescriptorConstructionRejectsInvalid(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

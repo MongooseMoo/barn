@@ -7,6 +7,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/coverage"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -114,6 +115,9 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"map observation", `x=0; for i in [1..80] x=x+#0.m["k"]; if(i==25) #0.m["k"]=13; endif endfor return x;`, false},
 		{"logic and floats", "x=1.0; for i in [1..400] x = (x * 2.0 - 0.5) / 2.0; y = i > 10 && x || 0; endfor return y;", false},
 		{"builtin calls", "for i in [1..1500] x=task_id(); y=abs(-i); z=min(i,7,y); endfor return {x,y,z,i};", false},
+		{"fixed builtin arguments", "a={3,4}; for i in [1..1500] x=listappend(a,5); y=reverse(a); z=sin(0.5); endfor return {a,x,y,z,i};", false},
+		{"changing builtin arguments", "a=0; for i in [1..1500] x=abs(a); a=i; y=abs(a); z=abs(-i); endfor return {x,y,z,i};", false},
+		{"fixed call before failure", "try for i in [1..100] x=sqrt(2.0); y=3/(i-20); endfor except e (E_DIV) return {x,y,i,e[1]}; endtry return 0;", false},
 		{"nested builtin calls", "s=0; for i in [1..1500] s=s+length(tostr(i,abs(3-i))); endfor return {s,i};", false},
 		{"builtin call appended", "x={}; for i in [1..1500] x={@x,toobj(i)}; endfor return x;", false},
 		{"builtin list argument", "l={3,4}; for i in [1..600] x=listappend(l,i); y=is_member(i,x); endfor return {l,x,y};", false},
@@ -228,6 +232,51 @@ func TestRegisterBuiltinCalls(t *testing.T) {
 				t.Fatalf("batched = %v, want %v", got, tc.batched)
 			}
 		})
+	}
+}
+
+func TestRegisterCallReuseWithinBatch(t *testing.T) {
+	m, f := startRegisterLoop(t, "a=5; for i in [1..12] x=abs(a); y=abs(i); z=task_id(); endfor return {x,y,z};")
+	// Count actual invocations of the pure implementation. Replacing it
+	// also disables the direct native unary shortcut.
+	var calls, ambient int
+	ds := Descriptors()
+	for i := range ds {
+		switch ds[i].Name {
+		case "abs":
+			fn := ds[i].Implementation
+			ds[i].Implementation = func(ctx *builtins.Execution, args []types.Value) types.Result {
+				calls++
+				return fn(ctx, args)
+			}
+		case "task_id":
+			// The native implementation is stable. Its replacement
+			// must not inherit that property from the descriptor.
+			ds[i].Implementation = func(_ *builtins.Execution, _ []types.Value) types.Result {
+				ambient++
+				return types.Ok(types.NewInt(int64(ambient)))
+			}
+		}
+	}
+	r, err := builtins.NewRegistryFromDescriptors(config.DefaultCapabilities(), ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Builtins = newTestSession(r)
+	var loop registerLoop
+	pc := f.IP
+	if !loop.derive(m, f, pc) || loop.ticks == 0 {
+		t.Fatal("expected a counted loop")
+	}
+	for batch := 1; batch <= 2; batch++ {
+		m.TickLimit = m.Ticks + 6*loop.ticks + 1
+		loop.run(m, f, pc)
+		if next := f.Locals[loop.next].Int(); next != int64(6*batch+1) || calls != 7*batch {
+			t.Fatalf("batch %d: cursor %d, calls %d, want six iterations and seven calls per batch", batch, next, calls)
+		}
+		if ambient != 6*batch {
+			t.Fatalf("batch %d: replacement called %d times, want %d", batch, ambient, 6*batch)
+		}
 	}
 }
 

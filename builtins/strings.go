@@ -1582,7 +1582,7 @@ func stringsDescriptors() []Descriptor {
 	return []Descriptor{
 		function("length", Pure, builtinLength, 1, 1, -1),
 		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1).repeatable(),
-		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1).repeatable(),
+		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1).stable(),
 		function("index", Pure, builtinIndex, 2, 4, 2, 2, -1, 0),
 		function("rindex", Pure, builtinRindex, 2, 4, 2, 2, -1, 0),
 		function("strcmp", Pure, builtinStrcmp, 2, 2, 2, 2),
