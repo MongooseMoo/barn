@@ -44,6 +44,7 @@ type registerStore struct{ slot, reg, src byte }
 // declined iteration may make it again. Its op's dst is the index in calls.
 type registerCall struct {
 	id   int
+	pc   int
 	argc int
 	dst  byte
 	args [registerCallArgs]byte
@@ -247,7 +248,7 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			sp++
 			at++
 		case bytecode.OP_CALL_BUILTIN:
-			call := registerCall{id: int(code[at]), argc: int(code[at+1]), dst: next}
+			call := registerCall{id: int(code[at]), pc: at + 2, argc: int(code[at+1]), dst: next}
 			at += 2
 			if call.argc > registerCallArgs || sp < call.argc || !registry.RepeatableByID(call.id) {
 				return false
@@ -500,6 +501,7 @@ func (l *registerLoop) admitCalls(vm *VM, frame *StackFrame, pc int) *builtins.E
 	for i := range l.calls {
 		call := &l.calls[i]
 		var ok bool
+		execution.SetBuiltinSite(frame.Program, call.pc)
 		if call.admitted, ok = vm.Builtins.AdmitRepeatable(call.id, call.argc, execution); !ok {
 			return nil
 		}
@@ -520,6 +522,12 @@ func (l *registerLoop) admitCalls(vm *VM, frame *StackFrame, pc int) *builtins.E
 //
 //go:noinline
 func (l *registerLoop) call(vm *VM, execution *builtins.Execution, call *registerCall, regs *[registerCount]types.Value) bool {
+	if unary := call.admitted.DirectUnary(); unary != nil {
+		if value, ok := unary(regs[call.args[0]&(registerCount-1)]); ok && !value.MayHoldFinalizable() {
+			regs[call.dst&(registerCount-1)] = value
+			return true
+		}
+	}
 	args := vm.Stack[vm.SP : vm.SP+call.argc : vm.SP+call.argc]
 	for i := range args {
 		args[i] = regs[call.args[i]&(registerCount-1)]

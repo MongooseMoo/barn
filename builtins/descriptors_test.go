@@ -32,7 +32,7 @@ func TestRepeatableResultReuse(t *testing.T) {
 		if _, ok := ctx.Session.AdmitRepeatable(id, tc.argc, ctx); !found || !ok {
 			t.Fatalf("%s not admitted", tc.name)
 		}
-		if got := ctx.Registry.entries[id].memoize; got != tc.want {
+		if got := ctx.Registry.entries[id].cached != nil; got != tc.want {
 			t.Fatalf("%s: memoize %v, want %v", tc.name, got, tc.want)
 		}
 	}

@@ -1,15 +1,20 @@
 package builtins
 
-import "github.com/MongooseMoo/barn/types"
+import (
+	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/types"
+)
+
+const memoSlots = 4
 
 // One small FIFO per execution. A hit can come from a different call site,
 // a dynamic call, or a previous loop iteration. It never depends on the PC.
 // Limit both the number of retained results and their MOO value sizes.
 type resultMemo struct {
-	entries [4]memoEntry
+	entries [memoSlots]memoEntry
 	next    int
 	options memoOptions
-	misses  []uint8 // indexed by registry ID
+	sites   [16]*memoSite
 }
 
 type memoEntry struct {
@@ -26,24 +31,81 @@ type memoOptions struct {
 	stringLimit, listLimit, mapLimit int
 }
 
-// After two full rotations with no hits for a builtin, let the counter
-// wrap before sampling again. A stream of unique keys then pays only a
-// counter increment, and does not evict other builtins' hot entries.
-func (ctx *Execution) results(fn *builtinEntry) *resultMemo {
+// Only the admission decision is site-specific. Calls still share results
+// across sites. The VM supplies the offset immediately after the argument
+// count, including for dynamic calls. Host calls have no program.
+type memoSite struct {
+	program    *bytecode.Program
+	pc         int
+	entry      *builtinEntry
+	debt, skip uint8
+}
+
+// SetBuiltinSite identifies where the VM is about to dispatch a builtin.
+func (ctx *Execution) SetBuiltinSite(program *bytecode.Program, pc int) {
+	ctx.memoProgram, ctx.memoPC = program, pc
+}
+
+// Replace a pointer on eviction. Already admitted calls can keep using
+// their own counters for the remainder of the batch.
+func (m *resultMemo) site(ctx *Execution, e *builtinEntry) *memoSite {
+	first := (ctx.memoPC + e.id) & (len(m.sites) - 1)
+	for i := range m.sites {
+		s := m.sites[(first+i)%len(m.sites)]
+		if s == nil {
+			first = (first + i) % len(m.sites)
+			break
+		}
+		if s.entry == e && s.program == ctx.memoProgram && s.pc == ctx.memoPC {
+			return s
+		}
+	}
+	s := &memoSite{program: ctx.memoProgram, pc: ctx.memoPC, entry: e}
+	m.sites[first] = s
+	return s
+}
+
+func (ctx *Execution) results() *resultMemo {
 	if ctx == nil || ctx.Context == nil || ctx.Session == nil || ctx.Registry == nil || ctx.ReplayTape != nil || ctx.ConflictRetryRequested {
 		return nil
 	}
-	m := ctx.memo
-	if m == nil || fn.id >= len(m.misses) {
-		m = &resultMemo{misses: make([]uint8, max(fn.id+1, len(ctx.Registry.entries)))}
-		ctx.memo = m
-		m.checkOptions(ctx)
+	if ctx.memo == nil {
+		ctx.memo = new(resultMemo)
+		ctx.memo.checkOptions(ctx)
 	}
-	m.misses[fn.id]++
-	if m.misses[fn.id] > uint8(2*len(m.entries)) {
-		return nil
+	return ctx.memo
+}
+
+// A hit on native math pays for less probing than a hit that saves a full
+// builtin call. Allow two full rotations for warming up and cap the credit
+// so a formerly hot site reacts to changing inputs.
+func (s *memoSite) hit() {
+	if s.entry.unaryValue != nil {
+		s.debt -= min(s.debt, 1)
+	} else {
+		s.debt -= min(s.debt, 4)
 	}
-	return m
+}
+
+// Fill one window, then probe without replacing anything for the next.
+// Otherwise two interleaved sites can keep evicting one another's inputs
+// before the recurring site gets a single hit.
+func (s *memoSite) miss() bool {
+	s.debt++
+	if s.debt == 2*memoSlots {
+		s.debt = 0
+		s.skip = 255
+		return false
+	}
+	return s.debt <= memoSlots
+}
+
+func (s *memoSite) bypass() bool {
+	if s.skip == 0 {
+		return false
+	}
+	s.skip--
+	return true
 }
 
 func (m *resultMemo) checkOptions(ctx *Execution) {
@@ -74,7 +136,6 @@ next:
 				continue next
 			}
 		}
-		m.misses[fn.id] = 0
 		return e.result, true
 	}
 	return types.None, false
@@ -106,48 +167,56 @@ func (m *resultMemo) put(fn *builtinEntry, args []types.Value, value types.Value
 	m.next = (m.next + 1) % len(m.entries)
 }
 
-// Install beneath validation, protection and replay, so those checks always
-// run even when the implementation does not.
-func (e *builtinEntry) memoized(fn BuiltinFunc) BuiltinFunc {
-	return func(ctx *Execution, args []types.Value) types.Result {
-		if len(args) > len(memoEntry{}.args) {
-			return fn(ctx, args)
-		}
-		m := ctx.results(e)
-		if m == nil {
-			return fn(ctx, args)
-		}
-		m.checkOptions(ctx)
-		if v, ok := m.lookup(e, args); ok {
-			return types.Ok(v)
-		}
-		result := fn(ctx, args)
-		if result.Flow == types.FlowNormal && !ctx.ConflictRetryRequested {
-			m.remember(e, args, result.Val)
-		}
-		return result
+// Install beneath validation, protection and replay. The direct function
+// remains available to dispatch even after the cache is installed.
+func (e *builtinEntry) implementation(ctx *Execution) BuiltinFunc {
+	if e.cached == nil || ctx == nil || ctx.Context == nil || ctx.ReplayTape != nil || ctx.ConflictRetryRequested {
+		return e.fn
 	}
+	if ctx.memo != nil && ctx.memo.site(ctx, e).bypass() {
+		return e.fn
+	}
+	return e.cached
 }
 
-func (e *builtinEntry) callUnary(ctx *Execution, arg types.Value) (types.Value, bool) {
-	if arg.Type() != types.TYPE_FLOAT {
-		return e.unaryValue(arg)
+func (e *builtinEntry) memoized(ctx *Execution, args []types.Value) types.Result {
+	if len(args) > len(memoEntry{}.args) {
+		return e.fn(ctx, args)
 	}
-	m := ctx.results(e)
+	m := ctx.results()
 	if m == nil {
-		return e.unaryValue(arg)
+		return e.fn(ctx, args)
 	}
+	return e.callMemo(ctx, args, m.site(ctx, e))
+}
+
+func (e *builtinEntry) callMemo(ctx *Execution, args []types.Value, site *memoSite) types.Result {
+	m := ctx.memo
+	m.checkOptions(ctx)
+	if v, ok := m.lookup(e, args); ok {
+		site.hit()
+		return types.Ok(v)
+	}
+	admit := site.miss()
+	result := e.fn(ctx, args)
+	if admit && result.Flow == types.FlowNormal && !ctx.ConflictRetryRequested {
+		m.remember(e, args, result.Val)
+	}
+	return result
+}
+
+func (e *builtinEntry) callUnary(m *resultMemo, site *memoSite, arg types.Value) (types.Value, bool) {
 	// A native FLOAT -> FLOAT call has no quota or promotion dependency.
-	// Probe the same entries directly. Exact scalar equality suffices here.
 	for i := range m.entries {
 		p := &m.entries[i]
 		if p.fn == e && p.argc == 1 && p.args[0] == arg {
-			m.misses[e.id] = 0
+			site.hit()
 			return p.result, true
 		}
 	}
+	admit := site.miss()
 	v, ok := e.unaryValue(arg)
-	if ok {
+	if ok && admit {
 		m.put(e, []types.Value{arg}, v)
 	}
 	return v, ok

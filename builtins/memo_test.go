@@ -2,9 +2,12 @@ package builtins
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/internal/replay"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -143,5 +146,135 @@ func TestBuiltinMemoMissBackoff(t *testing.T) {
 	}
 	if ctx.memo.next != next+1 {
 		t.Fatal("did not resume caching after the inputs started repeating")
+	}
+}
+
+func TestBuiltinMemoDirectBatch(t *testing.T) {
+	ctx := newTestExecution()
+	p := new(bytecode.Program)
+	for _, name := range []string{"sin", "reverse"} {
+		id, _ := ctx.Registry.GetID(name)
+		admit := func(prog *bytecode.Program, pc int) RepeatableCall {
+			t.Helper()
+			ctx.SetBuiltinSite(prog, pc)
+			call, ok := ctx.Session.AdmitRepeatable(id, 1, ctx)
+			if !ok {
+				t.Fatal(name, "admission")
+			}
+			return call
+		}
+		cold := admit(p, 3)
+		for i := range 64 {
+			arg := types.NewFloat(float64(i))
+			if name == "reverse" {
+				arg = types.NewList([]types.Value{types.NewInt(int64(i))})
+			}
+			if _, ok := cold.Call(ctx, []types.Value{arg}); !ok {
+				t.Fatal(name, i)
+			}
+		}
+		if cold.site != nil || (name == "sin" && cold.DirectUnary() == nil) {
+			t.Fatal(name, "still probing after repeated misses")
+		}
+		if admit(p, 3).site != nil {
+			t.Fatal(name, "next batch did not use direct implementation")
+		}
+		if admit(p, 19).site == nil || admit(new(bytecode.Program), 3).site == nil {
+			t.Fatal(name, "backoff leaked across programs or offsets")
+		}
+		for range 256 {
+			cold = admit(p, 3)
+		}
+		if cold.site == nil {
+			t.Fatal(name, "did not reconsider at a batch boundary")
+		}
+	}
+}
+
+func TestBuiltinMemoPolicyEviction(t *testing.T) {
+	ctx := newTestExecution()
+	p := new(bytecode.Program)
+	id, _ := ctx.Registry.GetID("sin")
+	admit := func(pc int) RepeatableCall {
+		ctx.SetBuiltinSite(p, pc)
+		call, ok := ctx.Session.AdmitRepeatable(id, 1, ctx)
+		if !ok || call.site == nil {
+			t.Fatalf("no site for pc %d", pc)
+		}
+		return call
+	}
+	first := admit(1)
+	for i := 2; i <= len(ctx.memo.sites); i++ {
+		admit(i)
+	}
+	last := admit(1 + len(ctx.memo.sites))
+	first.Call(ctx, []types.Value{types.NewFloat(1)})
+	if last.site.debt != 0 || first.site.pc != 1 {
+		t.Fatalf("earlier site now pc %d, later site charged %d misses", first.site.pc, last.site.debt)
+	}
+}
+
+// Compare the same native functions and dispatch paths with only result
+// caching changed. Admission and transitions are part of the measurement.
+func BenchmarkBuiltinMemo(b *testing.B) {
+	for _, name := range []string{"sin", "listappend", "match"} {
+		for _, input := range []string{"unique", "cycle"} {
+			for _, mode := range []string{"direct", "adaptive"} {
+				b.Run(name+"/"+input+"/cache="+mode, func(b *testing.B) {
+					ds := Descriptors()
+					for i := range ds {
+						if ds[i].Name == name && mode == "direct" {
+							ds[i] = ds[i].uncached()
+						}
+					}
+					r, err := NewRegistryFromDescriptors(config.DefaultCapabilities(), ds)
+					if err != nil {
+						b.Fatal(err)
+					}
+					ctx := newTestExecutionForSession(NewSession(r, NoHost()))
+					id, _ := r.GetID(name)
+					list := types.NewList(make([]types.Value, 100))
+					pattern := types.NewStr("[0-9]+")
+					n := 1024
+					if input == "cycle" {
+						n = 4
+					}
+					inputs := make([][]types.Value, n)
+					for i := range inputs {
+						switch name {
+						case "sin":
+							inputs[i] = []types.Value{types.NewFloat(float64(i))}
+						case "listappend":
+							inputs[i] = []types.Value{list, types.NewInt(int64(i))}
+						case "match":
+							inputs[i] = []types.Value{types.NewStr(strconv.Itoa(i) + " apples"), pattern}
+						}
+					}
+					i := 0
+					if name == "sin" {
+						var call RepeatableCall
+						for b.Loop() {
+							if i%64 == 0 {
+								call, _ = ctx.Session.AdmitRepeatable(id, 1, ctx)
+							}
+							args := inputs[i%len(inputs)]
+							if unary := call.DirectUnary(); unary != nil {
+								unary(args[0])
+							} else {
+								call.Call(ctx, args)
+							}
+							i++
+						}
+						return
+					}
+					for b.Loop() {
+						args := inputs[i%len(inputs)]
+						fn := ctx.Session.ReadyBuiltin(id, ctx, args)
+						fn(ctx, args)
+						i++
+					}
+				})
+			}
+		}
 	}
 }
