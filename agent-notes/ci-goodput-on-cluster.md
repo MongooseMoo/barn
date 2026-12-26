@@ -8,7 +8,7 @@ Plan: "We have an entire server cluster with seven massive servers. We can use f
 
 - [x] Route `measure` and `repin` to the runner label `barn-goodput`: `actionlint .github/workflows/goodput-series.yml`. Done when it is clean. | Evidence: exit 0, no output.
 - [x] Copy the pinned sound catalog to the cluster: `python -m unittest discover -s scripts -p test_distribute_fixture.py`. Done when the tests pass and `python scripts/distribute_fixture.py check` reports it present. | Evidence: 10 tests OK on Linux; check says "on every host".
-- [ ] Open the pull request: `gh pr create --repo MongooseMoo/barn`. Done when it is open.
+- [x] Open the pull request: `gh pr create --repo MongooseMoo/barn`. Done when it is open. | Evidence: PR 2611.
 - [ ] Wait for the load to fall before each run: `bash scripts/goodput_harness.sh idle`. Done when a five-run series on node7 is not cut short by its own load.
 - [ ] Time one run on node7: `gh run view` on the pull request's Goodput run. Done when five runs fit in the job's time limit and the run passes on `cluster-goodput-1`.
 
@@ -17,6 +17,7 @@ Plan: "We have an entire server cluster with seven massive servers. We can use f
 - New baseline: each point now names its runner, and the alarm compares only points from the same fixture and runner. Needed because PR 2602 merged first, so this PC can record points on the current snapshot before the move merges.
 - The session "iDRAC password reset" owns the cluster's runner files. It gives node7 (16 threads) to one runner, `cluster-goodput-1`, with the dump folder mounted at the pin path.
 - Pull requests get their own concurrency group. In the shared one, all six Goodput runs of PR 2515 were cancelled, so its slower world was never measured. One runner takes one job at a time, so runs still cannot overlap.
+- The merge-queue check is gone (`goodput_admission.py`, the `admission` job and its uses). It existed because Goodput used a workstation runner that merge jobs also needed (`sol-goodput-admission.md`). Node7 takes no merge jobs, so the check only discarded measurements: PR 2611's first run on node7 stopped at it, measured nothing and showed green. The load check stays, and a run that cannot measure now fails.
 - `alarm-investigate.yml` stays on the workstation: it compares two commits with each other on one machine, and it also handles the conformance alarm.
 
 ## State
@@ -27,4 +28,4 @@ Plan: "We have an entire server cluster with seven massive servers. We can use f
 
 ## Next step
 
-Open the pull request when `cluster-goodput-1` is online, then time a run on node7.
+Read the time per run from PR 2611's Goodput run on `cluster-goodput-1`; merge when it passes.
