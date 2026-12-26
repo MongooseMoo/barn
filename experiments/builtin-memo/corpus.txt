@@ -1,0 +1,10 @@
+## Each row consumes the results. The cycling inputs are computed at runtime.
+sin_cycle: set_thread_mode(0); n=0; for i in [1..400000]; n=n+(sin(tofloat(i%4))>0.0); endfor; return n;
+sin_unique: set_thread_mode(0); n=0; for i in [1..400000]; n=n+(sin(tofloat(i))>0.0); endfor; return n;
+abs_unique: set_thread_mode(0); n=0; for i in [1..700000]; n=n+abs(-i); endfor; return n;
+list_cycle: set_thread_mode(0); l={}; for j in [1..100]; l={@l,j}; endfor; n=0; for i in [1..80000]; n=n+listappend(l,i%4)[101]; endfor; return n;
+list_unique: set_thread_mode(0); l={}; for j in [1..100]; l={@l,j}; endfor; n=0; for i in [1..80000]; n=n+listappend(l,i)[101]; endfor; return n;
+match_cycle: set_thread_mode(0); n=0; for i in [1..80000]; n=n+match(tostr(i%4," apples"),"[0-9]+")[2]; endfor; return n;
+match_unique: set_thread_mode(0); n=0; for i in [1..80000]; n=n+match(tostr(i," apples"),"[0-9]+")[2]; endfor; return n;
+reverse_cycle: set_thread_mode(0); a={}; b={}; for j in [1..100]; a={@a,j}; b={@b,j+1}; endfor; n=0; for i in [1..80000]; n=n+reverse(i%2 ? a | b)[1]; endfor; return n;
+dynamic_cycle: set_thread_mode(0); a={"red","blue"}; n=0; for i in [1..80000]; n=n+length(call_function("reverse",a[1+i%2])); endfor; return n;

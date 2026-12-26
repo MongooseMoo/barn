@@ -23,17 +23,17 @@ func TestRepeatableResultReuse(t *testing.T) {
 		argc int
 		want bool
 	}{
-		{"abs", 1, true}, {"cos", 1, true}, {"listappend", 2, true}, {"task_id", 0, true},
+		{"abs", 1, false}, {"cos", 1, true}, {"listappend", 2, true}, {"task_id", 0, false},
+		{"task_perms", 0, false}, {"caller_perms", 0, false}, {"server_version", 0, false},
+		{"value_bytes", 1, false}, {"raise", 1, false}, {"chr", 1, false}, {"parse_json", 1, false},
 		{"time", 0, false}, {"frandom", 1, false}, {"random", 0, false}, {"parent", 1, false},
 	} {
 		id, found := ctx.Registry.GetID(tc.name)
-		call, ok := ctx.Session.AdmitRepeatable(id, tc.argc, ctx)
-		if !found || !ok || call.CanReuse(ctx.Session) != tc.want {
-			t.Fatalf("%s: admitted %v, reuse %v, want reuse %v", tc.name, ok, call.CanReuse(ctx.Session), tc.want)
+		if _, ok := ctx.Session.AdmitRepeatable(id, tc.argc, ctx); !found || !ok {
+			t.Fatalf("%s not admitted", tc.name)
 		}
-		ctx.Session.cacheServerOptionsDefaults()
-		if call.CanReuse(ctx.Session) {
-			t.Fatalf("%s: reused across options publication", tc.name)
+		if got := ctx.Registry.entries[id].memoize; got != tc.want {
+			t.Fatalf("%s: memoize %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

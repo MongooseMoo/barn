@@ -43,11 +43,10 @@ type registerStore struct{ slot, reg, src byte }
 // registerCall is a call of a repeatable builtin: one that only reads, so a
 // declined iteration may make it again. Its op's dst is the index in calls.
 type registerCall struct {
-	id        int
-	argc      int
-	dst       byte
-	args      [registerCallArgs]byte
-	fixedArgs bool
+	id   int
+	argc int
+	dst  byte
+	args [registerCallArgs]byte
 	// admitted holds for the current batch only.
 	admitted builtins.RepeatableCall
 }
@@ -352,31 +351,8 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			}
 		}
 	}
-	if len(l.calls) != 0 {
-		l.markFixedArgs()
-	}
 	l.ticks = ticks
 	return true
-}
-
-// Only literals and locals never written by the body remain fixed. Exclude
-// even a local written after the call: the next iteration sees that store.
-// The cursor (register zero) and computed temporaries are not inputs.
-func (l *registerLoop) markFixedArgs() {
-	var fixed [registerCount]bool
-	for _, in := range l.inputs {
-		fixed[in.reg] = true
-	}
-	for _, st := range l.stores {
-		fixed[st.reg] = false
-	}
-	for i := range l.calls {
-		c := &l.calls[i]
-		c.fixedArgs = true
-		for _, arg := range c.args[:c.argc] {
-			c.fixedArgs = c.fixedArgs && fixed[arg]
-		}
-	}
 }
 
 func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
@@ -485,16 +461,7 @@ batch:
 			}
 			// A call's operands name the cursor, an integer, so that testing
 			// for one costs the arithmetic above nothing.
-			if op.kind != fkCallBuiltin {
-				break batch
-			}
-			call := &l.calls[op.dst]
-			// Each call owns a distinct result register. Only a completed
-			// iteration can reach this point again in the same batch.
-			if call.fixedArgs && cursor != first.Int() && call.admitted.CanReuse(vm.Builtins) {
-				continue
-			}
-			if !l.call(vm, execution, call, &regs) {
+			if op.kind != fkCallBuiltin || !l.call(vm, execution, &l.calls[op.dst], &regs) {
 				break batch
 			}
 		}

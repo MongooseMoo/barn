@@ -662,7 +662,7 @@ func hexDigit(c byte) (int, bool) {
 
 func jsonDescriptors() []Descriptor {
 	return []Descriptor{
-		function("generate_json", Ambient, builtinGenerateJson, 1, 3, -1, 2, -1).repeatable(),
+		function("generate_json", Ambient, builtinGenerateJson, 1, 3, -1, 2, -1).memoized(),
 		function("parse_json", Ambient, builtinParseJson, 1, 2, 2, 2).repeatable(),
 	}
 }
