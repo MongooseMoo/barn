@@ -38,6 +38,10 @@ synced, Barn removes and syncs the journal before deleting the saved generations
 `LoadDatabase(output)` and the next checkpoint write recover a pending journal
 automatically. Library callers can also call `format.RecoverCheckpoint(output)`;
 pass the output name, including `.new` or `.new.PANIC`, rather than the input name.
+From a script, run `barn recover-checkpoint --db database.new`. A service that
+renames `database.new` to `database` before each start must run it before the
+rename, because the journal names the original path. Move `database.new.waifids`
+with the database, and remove an old `database.waifids` when there is none.
 
 Recovery keeps a complete newly published pair. Otherwise it restores the
 previous generation. If this was the first publication, it completes the saved

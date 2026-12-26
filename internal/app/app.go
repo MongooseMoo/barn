@@ -229,7 +229,7 @@ type Config struct {
 	StartLine, StartScript                                                     *string
 	StartScriptFirst                                                           bool
 	DumpPath, OfflineRun                                                       string
-	OfflineCheckpoint, OmitSuspended, ToastLoadable                            bool
+	OfflineCheckpoint, OmitSuspended, ToastLoadable, RecoverCheckpoint         bool
 	MemoryReport                                                               bool
 	MemoryProfile                                                              string
 	CheckpointInterval                                                         int
@@ -315,6 +315,13 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	}
 	if cfg.OfflineCheckpoint {
 		return dbtool.WriteOfflineCheckpoint(out, cfg.DatabasePath, options, cfg.OmitSuspended, cfg.ToastLoadable, cfg.OfflineRun)
+	}
+	if cfg.RecoverCheckpoint {
+		if err := format.RecoverCheckpoint(cfg.DatabasePath); err != nil {
+			return err
+		}
+		_, err := os.Stat(cfg.DatabasePath)
+		return err
 	}
 	if cfg.MemoryReport {
 		return dbtool.MemoryReport(out, cfg.DatabasePath, cfg.MemoryProfile)
