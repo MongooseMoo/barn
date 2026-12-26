@@ -115,7 +115,7 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (st
 		}
 	}
 	st := tx.mapKeys[rkey]
-	if st != nil && (st.pending != nil || st.hasDelta && (!forWrite || len(st.ops) >= 8 || st.hasNestedWrite())) {
+	if st != nil && (st.pending != nil || st.hasDelta && (!forWrite || len(st.ops) >= maxProjectionOps || st.hasNestedWrite())) {
 		return "", Property{}, false
 	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || !st.hasDelta && len(st.written) == 0) {
@@ -350,7 +350,7 @@ func (st *mapKeyState) appendKey(key, value types.Value, firstRefused int) {
 // Promote the existing keyed patch only when a following delete needs
 // ordered replay. Plain index assignments keep their compact write set.
 func (st *mapKeyState) promoteKeys(current types.Value) bool {
-	if len(st.written) == 0 || len(st.ops)+len(st.written) >= 8 || st.sizeLimit == 1 {
+	if len(st.written) == 0 || len(st.ops)+len(st.written) >= maxProjectionOps || st.sizeLimit == 1 {
 		return false
 	}
 	for _, k := range st.written {

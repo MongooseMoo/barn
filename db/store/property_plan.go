@@ -71,6 +71,11 @@ func (op *projection) capture(v types.Value) bool {
 	}
 }
 
+// maxProjectionOps caps the replay queue per slot before falling back to a
+// whole-property read. A single notify() or add_data() emits three ops
+// (Append, Length, Trim), so 8 degraded on the third line in one transaction.
+const maxProjectionOps = 64
+
 // ProjectProperty only narrows values reached directly on numbered objects.
 // A write hint remains pending until the actual MOO setter consumes it.
 // Unwinds, quota errors, calls and boundaries may prevent consumption. A pending
@@ -100,7 +105,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		}
 	}
 	st := tx.mapKeys[rk]
-	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= 8) {
+	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= maxProjectionOps) {
 		return PropertyView{}, false
 	}
 	if st != nil && p.Kind == slotop.AliasSet && st.hasNestedWrite() {
