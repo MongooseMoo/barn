@@ -507,6 +507,8 @@ comparison.
 
 ## Contention diagnostics in the binary
 
+[Reducing wasted ticks](reducing-wasted-ticks.md) is the procedure that uses these.
+
 ### Who invalidated a command?
 
 Capture a read-only snapshot on the local machine. Detailed attribution
