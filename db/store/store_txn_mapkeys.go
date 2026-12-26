@@ -90,7 +90,9 @@ func (st *mapKeyState) wrote(key types.Value) bool {
 // keyedSlot returns the transaction's view of objID.name when keyed access may
 // track it: a map held directly by a numbered object, with no whole read of the
 // slot recorded yet. A staged non-keyed write disqualifies the slot too: the
-// transaction then reads its own value and depends on nothing more.
+// transaction then reads its own value and depends on nothing more. Staged entry
+// edits do not: observe tells an entry this transaction set or deleted from one
+// the snapshot held.
 func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (string, Property, bool) {
 	if tx == nil || tx.readOnlyMode || tx.direct || tx.store == nil || tx.liveMutated {
 		return "", Property{}, false
@@ -115,7 +117,7 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (st
 		}
 	}
 	st := tx.mapKeys[rkey]
-	if st != nil && (st.pending != nil || st.hasDelta && (!forWrite || len(st.ops) >= maxProjectionOps || st.hasNestedWrite())) {
+	if st != nil && (st.pending != nil || st.hasDelta && (forWrite && len(st.ops) >= maxProjectionOps || st.hasNestedWrite())) {
 		return "", Property{}, false
 	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || !st.hasDelta && len(st.written) == 0) {
