@@ -112,6 +112,7 @@ type builtinEntry struct {
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
 	cached      BuiltinFunc
+	nativeEqual bool
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
 	optionInfo  types.Value
@@ -203,6 +204,7 @@ func (r *Registry) install(d Descriptor) {
 	if entry.repeatable && !d.skipMemo && ((d.Determinism == Pure && entry.unaryValue == nil) ||
 		(d.memoImplementation != nil && reflect.ValueOf(d.memoImplementation).Pointer() == reflect.ValueOf(fn).Pointer())) {
 		entry.cached = entry.memoized
+		entry.nativeEqual = reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinEqual).Pointer()
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
 		sig := entry.signature(ctx)

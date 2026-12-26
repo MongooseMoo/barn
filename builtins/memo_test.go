@@ -72,6 +72,39 @@ func TestBuiltinMemoDispatch(t *testing.T) {
 	}
 }
 
+func TestBuiltinMemoSelfComparison(t *testing.T) {
+	ctx := newTestExecution()
+	id, _ := ctx.Registry.GetID("equal")
+	call, ok := ctx.Session.AdmitRepeatable(id, 2, ctx)
+	if !ok || call.site == nil {
+		t.Fatal("expected admission for deep comparisons")
+	}
+	list := types.NewList([]types.Value{types.NewInt(1)})
+	nan := types.NewList([]types.Value{types.NewFloat(math.NaN())})
+	for range 16 {
+		for _, v := range []types.Value{list, nan} {
+			got, ok := call.Call(ctx, []types.Value{v, v})
+			if !ok || (got.Int() == 1) != (v == list) {
+				t.Fatal("self-comparison must still check nested NaN")
+			}
+		}
+	}
+	if !list.StrictSelfEqualProven() || ctx.memo.next != 0 || call.site != nil {
+		t.Fatal("list self-comparison should use its own proof and bypass the result memo")
+	}
+	ctx.SetBuiltinSite(nil, 5)
+	other := types.NewList([]types.Value{types.NewInt(1)})
+	for range 2 {
+		result, ok := ctx.Session.CallByNameWithExecution("equal", ctx, []types.Value{list, other})
+		if !ok || result.Val.Int() != 1 {
+			t.Fatal("separate lists")
+		}
+	}
+	if ctx.memo.next != 1 {
+		t.Fatal("lost reuse for distinct list storage")
+	}
+}
+
 func TestBuiltinMemoLimits(t *testing.T) {
 	ctx := newTestExecution()
 	list := types.NewList([]types.Value{types.NewInt(1)})

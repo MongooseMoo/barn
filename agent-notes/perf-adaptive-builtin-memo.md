@@ -1,7 +1,7 @@
 <!-- codex-stop: 01a2afc3-ded2-7183-a288-95c79bf05411 -->
 - [x] Restore direct calls and learn reuse independently by call site | Evidence: TestBuiltinMemoDirectBatch, TestBuiltinMemoMixedSites and TestBuiltinMemoPolicyEviction passed
-- [ ] Check correctness, cost of misses, recurring and mixed inputs against earlier builds
-- [ ] Commit, push and open a PR
+- [x] Check correctness, cost of misses, recurring and mixed inputs against earlier builds | Evidence: 18 runs matched 60 probes each, .tmp/final-paired and .tmp/run-final
+- [x] Commit, push and open a PR | Evidence: https://github.com/MongooseMoo/barn/pull/2627
 - [ ] Merge after green CI
 
 # Goal
@@ -15,7 +15,34 @@ Go benchmarks compared identical dispatch with caching on and off. On
 Windows amd64, benchstat found no significant slowdown on changing sin,
 listappend or match (p = 0.054, 0.174 and 0.894). The four-value cycles
 took 35.78%, 97.10% and 90.08% less time respectively. These figures
-measure builtin dispatch. Rotating three server binaries is underway.
+measure builtin dispatch.
+
+Ran all six orderings of three Linux builds on the same CPU, using five
+interleaved repeats per run. Each of the 18 runs matched all 60 Toast
+results. A separate fresh bench_differ run also matched all 60. Times
+below are medians of six run medians in milliseconds. The first column
+uses the code before PR 2622 on these dynamic inputs.
+
+Workload         Before 2622    Previous cache    Adaptive
+sin_cycle             86.21             72.57       65.77
+sin_unique            86.56             95.65       74.01
+abs_unique            57.45             57.76       48.10
+list_cycle           519.68             40.73       42.92
+list_unique          506.65            528.97      548.59
+match_cycle          235.20             72.17       72.63
+match_unique         260.02            267.32      255.23
+reverse_cycle        434.86             33.62       36.56
+dynamic_cycle         56.06             58.33       59.96
+sin_mixed             88.75             97.91       70.98
+list_mixed           545.99            527.74      298.90
+reverse_phase         47.88             51.75       53.42
+
+Mixed sin and listappend improved versus the previous cache (p = 0.002
+each). Unique listappend was numerically slower (p = 0.699). The uncached
+abs control also improved, so these are whole-loop measurements and do
+not isolate how much came from memoization. CI Elle evidence in .tmp/elle-pr
+has 14 true and one passed for healthy cases, 46 false and one rejected
+for injected faults. Seed 412 exercised all five dispatch paths.
 
 # Decisions and why
 Keep exact results shared within one execution. Separate the decision to
@@ -35,5 +62,14 @@ TestBuiltinMemoPolicyEviction at builtins/memo_test.go:213 caught a live
 batch updating a new occupant's counters. Replace the pointer at eviction
 so admitted calls keep the original policy until the batch ends.
 
+The first adaptive build lost equal(l, l) to Toast. Six rotating samples
+of seven repeats each gave 74.21 ms before PR 2617, 78.42 ms with PR 2622,
+79.18 ms with the first adaptive build and 76.66 ms on Toast. The list
+already retains a successful strict self-comparison at builtins/types.go:372.
+TestBuiltinMemoSelfComparison failed at builtins/memo_test.go:93 because
+the execution cache duplicated that work. Route list self-comparisons to
+the builtin and let the site learn to bypass. Keep the native NaN check
+and reuse for comparisons of different storage.
+
 # Next step
-Publish the change and follow the final comparison and CI to merge.
+Follow the final comparison and PR 2627 through CI and the merge queue.

@@ -191,6 +191,13 @@ func (e *builtinEntry) memoized(ctx *Execution, args []types.Value) types.Result
 }
 
 func (e *builtinEntry) callMemo(ctx *Execution, args []types.Value, site *memoSite) types.Result {
+	// strictEqual already caches successful self-comparisons on the list.
+	// Let that proof handle reuse, and let this site learn to call directly.
+	// Never infer equality from shared storage (a list can contain NaN).
+	if e.nativeEqual && args[0].Type() == types.TYPE_LIST && args[0].SharesStorage(args[1]) {
+		site.miss()
+		return e.fn(ctx, args)
+	}
 	m := ctx.memo
 	m.checkOptions(ctx)
 	if v, ok := m.lookup(e, args); ok {
