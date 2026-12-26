@@ -948,3 +948,69 @@ func TestWaifSameValueWriteIsElided(t *testing.T) {
 		t.Fatal("reader survived a changed value")
 	}
 }
+
+// A task that read one entry of a WAIF's map passes the boundary while another
+// commit changes a different entry. The boundary carries that read as a read of
+// the whole field, so it must carry the field version it validated.
+func TestWaifEntryReadSurvivesBoundaryAfterOtherEntryChanged(t *testing.T) {
+	for _, changed := range []int64{1, 2} {
+		s := atomicityFixture(t, 2)
+		key := types.NewInt(1)
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, ":data", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+		w := types.NewWaif(0, 0)
+		requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "data", types.NewMap([][2]types.Value{{key, types.NewInt(5)}, {types.NewInt(2), types.NewInt(5)}})))
+		tx := s.BeginSnapshot(0)
+		defer func() { tx.Release() }()
+		_, ec := tx.WaifClass(w)
+		requireNone(t, "class", ec)
+		captured, ok := tx.ProjectWaif(w, "data", nil, types.None, types.None, false)
+		if !ok {
+			t.Fatal("map read did not use projection")
+		}
+		tx.ObserveWaifKey(w, "data", captured, key, false)
+		change := func(value int64) {
+			t.Helper()
+			data, _, ec := s.DirectTxn().WaifProperty(w, "data")
+			requireNone(t, "read data", ec)
+			requireNone(t, "write data", s.DirectTxn().SetWaifProperty(w, "data", data.MapSet(types.NewInt(changed), types.NewInt(value))))
+		}
+		change(6)
+		next, _, ec := tx.CommitAndRenewCarryingReads()
+		tx = next
+		if changed == 1 {
+			if ec == types.E_NONE {
+				t.Fatal("boundary accepted a changed entry")
+			}
+			continue
+		}
+		requireNone(t, "boundary", ec)
+		requireNone(t, "commit after the boundary", tx.validateReads())
+		change(7)
+		if tx.validateReads() == types.E_NONE {
+			t.Fatal("a change after the boundary was not detected")
+		}
+	}
+}
+
+// Another commit may change a field of a WAIF this task has not read yet. The
+// boundary accepts that, so a read after it must return the new value.
+func TestWaifFieldFirstReadAfterBoundaryIsCurrent(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	for _, name := range []string{":n", ":other"} {
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	}
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed n", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+	requireNone(t, "seed other", s.DirectTxn().SetWaifProperty(w, "other", types.NewInt(5)))
+	tx := s.BeginSnapshot(0)
+	defer func() { tx.Release() }()
+	_, _, ec := tx.WaifProperty(w, "other")
+	requireNone(t, "read other", ec)
+	requireNone(t, "change n", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(6)))
+	next, _, ec := tx.CommitAndRenewCarryingReads()
+	requireNone(t, "boundary", ec)
+	tx = next
+	waifNumber(t, tx, w, 6)
+	requireNone(t, "write", tx.SetWaifProperty(w, "n", types.NewInt(7)))
+	requireNone(t, "commit", tx.Commit())
+}
