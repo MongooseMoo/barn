@@ -130,6 +130,9 @@ func RestoreVMSnapshot(
 			return nil, fmt.Errorf("saved builtin registry layout differs from runtime")
 		}
 		program := cloneProgram(&saved.Program)
+		// The frame runs this copy for as long as the task lives, so it needs
+		// somewhere to keep the fork bodies and cleared variables it resolves.
+		program.ForkBodies, program.Cleared = &bytecode.ForkBodies{}, &bytecode.ClearedNames{}
 		base := len(machine.Stack)
 		machine.Stack = append(machine.Stack, saved.Stack...)
 		recycleContinuation := restoreRecycleContinuation(saved.RecycleContinuation)
