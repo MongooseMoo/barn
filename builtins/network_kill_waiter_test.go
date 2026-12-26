@@ -14,7 +14,7 @@ func TestPruningKilledHTTPReaderDropsPendingRequest(t *testing.T) {
 	if value, complete := session.prepareHTTPRead(player, int64(player), "request", target); complete {
 		t.Fatalf("first reader finished without input: %v", value)
 	}
-	if !session.FeedHTTPReader(player, int64(player), "GET /old~0D~0A") {
+	if !session.FeedHTTPReader(player, int64(player), "GET /old~0D~0A", nil) {
 		t.Fatal("first reader did not accept the partial request")
 	}
 
@@ -28,7 +28,7 @@ func TestPruningKilledHTTPReaderDropsPendingRequest(t *testing.T) {
 	if value, complete := session.prepareHTTPRead(player, int64(player), "request", fresh); complete {
 		t.Fatalf("second reader received stale input: %v", value)
 	}
-	if !session.FeedHTTPReader(player, int64(player), "GET /fresh~0D~0A~0D~0A") {
+	if !session.FeedHTTPReader(player, int64(player), "GET /fresh~0D~0A~0D~0A", nil) {
 		t.Fatal("second reader did not accept the fresh request")
 	}
 	if fresh.GetState() != task.TaskQueued {
@@ -52,7 +52,7 @@ func TestKillingLaterHTTPReaderPreservesFrontRequest(t *testing.T) {
 			if value, complete := session.prepareHTTPRead(player, int64(player), "request", front); complete {
 				t.Fatalf("front reader finished without input: %v", value)
 			}
-			if !session.FeedHTTPReader(player, int64(player), "GET /kept~0D~0A") {
+			if !session.FeedHTTPReader(player, int64(player), "GET /kept~0D~0A", nil) {
 				t.Fatal("front reader did not accept the partial request")
 			}
 			later := task.NewState(102, player, 1000, 5)
@@ -65,7 +65,7 @@ func TestKillingLaterHTTPReaderPreservesFrontRequest(t *testing.T) {
 				t.Fatal("killing the later waiter removed the live front waiter")
 			}
 			session.CancelHTTPReadTask(later.ID)
-			if !session.FeedHTTPReader(player, int64(player), "Host: local~0D~0A~0D~0A") {
+			if !session.FeedHTTPReader(player, int64(player), "Host: local~0D~0A~0D~0A", nil) {
 				t.Fatal("front reader did not accept the closing headers")
 			}
 			if front.GetState() != task.TaskQueued {

@@ -151,7 +151,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 
 	cm.mu.Lock()
-	if cm.connections[conn.ID] != conn || conn.ctx.Err() != nil {
+	if cm.connections[conn.ID] != conn {
 		cm.mu.Unlock()
 		return
 	}
@@ -244,7 +244,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 		ownsPlayer := func() bool {
 			cm.mu.Lock()
 			defer cm.mu.Unlock()
-			return cm.playerConns[player] == conn && conn.ctx.Err() == nil
+			return cm.playerConns[player] == conn
 		}
 		if !ownsPlayer() {
 			return

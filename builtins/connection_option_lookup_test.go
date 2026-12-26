@@ -342,7 +342,7 @@ func BenchmarkConnectionOptionConsumers(b *testing.B) {
 					case "Getter":
 						singleOptionResultSink = builtinConnectionOptions(ctx, getterArgs)
 					case "Input":
-						singleOptionBoolSink = ctx.Session.FeedHTTPReader(7, 7, "hello")
+						singleOptionBoolSink = ctx.Session.FeedHTTPReader(7, 7, "hello", nil)
 					}
 				}
 				b.StopTimer()

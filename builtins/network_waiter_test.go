@@ -34,11 +34,11 @@ func TestHTTPCancelPreservesPartialMessageForSurvivor(t *testing.T) {
 		}
 	}
 	prefix := EncodeRawToBinary([]byte("POST /note HTTP/1.1\r\nContent-Length: 2\r\n\r\nh"))
-	if !session.FeedHTTPReader(7, 7, prefix) {
+	if !session.FeedHTTPReader(7, 7, prefix, nil) {
 		t.Fatal("partial HTTP message was not held")
 	}
 	session.CancelHTTPReadTask(first.ID)
-	if !session.FeedHTTPReader(7, 7, "i") {
+	if !session.FeedHTTPReader(7, 7, "i", nil) {
 		t.Fatal("HTTP body suffix was not held")
 	}
 	if second.GetState() != task.TaskQueued {
@@ -64,7 +64,7 @@ func TestHTTPKilledFrontWaiterDiscardsPartialMessage(t *testing.T) {
 				}
 			}
 			partial := EncodeRawToBinary([]byte("POST /old HTTP/1.1\r\nContent-Length: 2\r\n\r\nh"))
-			if !session.FeedHTTPReader(7, 7, partial) {
+			if !session.FeedHTTPReader(7, 7, partial, nil) {
 				t.Fatal("partial HTTP message was not held")
 			}
 			front.Kill()
@@ -74,7 +74,7 @@ func TestHTTPKilledFrontWaiterDiscardsPartialMessage(t *testing.T) {
 				t.Fatal("pruning removed the surviving reader")
 			}
 			fresh := EncodeRawToBinary([]byte("GET /fresh HTTP/1.1\r\n\r\n"))
-			if !session.FeedHTTPReader(7, 7, fresh) {
+			if !session.FeedHTTPReader(7, 7, fresh, nil) {
 				t.Fatal("fresh HTTP message was not held")
 			}
 			if survivor.GetState() != task.TaskQueued {

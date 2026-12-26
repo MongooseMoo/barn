@@ -228,6 +228,11 @@ func compactHTTPBuffer(state *httpHeldInput) {
 	}
 }
 
+// HTTPInputQueue is the queue that a line for read_http() comes from.
+type HTTPInputQueue interface {
+	HoldUntilRun(t *taskpkg.State)
+}
+
 type httpWake struct {
 	task  *taskpkg.State
 	value types.Value
@@ -1132,8 +1137,10 @@ func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int6
 }
 
 // FeedHTTPReader gives a line to the read_http() that waits for player's input,
-// if there is one.
-func (r *Session) FeedHTTPReader(player types.ObjID, connectionID int64, line string) bool {
+// if there is one. A queue that is not nil keeps its next line until the reader
+// that this line completes has run: Toast resumes it at once (tasks.cc
+// run_ready_tasks).
+func (r *Session) FeedHTTPReader(player types.ObjID, connectionID int64, line string, queue HTTPInputQueue) bool {
 	wakes, fed := func() ([]httpWake, bool) {
 		stateSet := &r.runtime.heldHTTPInput
 		stateSet.mu.Lock()
@@ -1151,6 +1158,9 @@ func (r *Session) FeedHTTPReader(player types.ObjID, connectionID int64, line st
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
 	for _, wake := range wakes {
+		if queue != nil {
+			queue.HoldUntilRun(wake.task)
+		}
 		wake.task.Resume(wake.value)
 	}
 	return fed
@@ -2059,6 +2069,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		}
 		connection = args[1].ID()
 	}
+	source, found := findReadSource(ctx, connection)
 
 	var kind string
 	switch {
@@ -2083,15 +2094,12 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	} else {
 		// The implicit form is reserved for the wizard task spawned by this
 		// connection's most recent input event.
-		rawConn := resolveConnection(ctx, connection)
-		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
-		if !ctx.IsWizard() || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		if !ctx.IsWizard() || ctx.Task == nil || source.lastInputTaskID != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
 	}
 
-	conn := resolveLiveConnection(ctx, connection)
-	if conn == nil {
+	if !found {
 		return types.Err(types.E_INVARG)
 	}
 	mgr := taskManagerOf(ctx)
@@ -2103,17 +2111,19 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	if !beginIrreversible(ctx, "read_http") {
+	if !beginReading(ctx, "read_http") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
+	defer touchInput(ctx, connection, source.connectionID)()
+	if source.isOut(ctx) {
+		return types.Err(types.E_INVARG)
+	}
 	ctx.Session.runtime.readerRegistration.Lock()
 	defer ctx.Session.runtime.readerRegistration.Unlock()
 	if mgr.FindReadingTaskState(connection) != nil || ctx.Session.HasPendingHTTPRead(connection) {
 		return types.Err(types.E_INVARG)
 	}
-	defer touchInput(ctx, connection, conn.ConnectionID())()
-	value, complete := ctx.Session.prepareHTTPRead(connection, conn.ConnectionID(), kind, t)
+	value, complete := ctx.Session.prepareHTTPRead(connection, source.connectionID, kind, t)
 	if complete {
 		return types.Ok(value)
 	}

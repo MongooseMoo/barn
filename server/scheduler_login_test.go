@@ -57,7 +57,7 @@ func TestDoLoginCommandDispatchesOnListenerWithArgstr(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	conn.SetListener(10, 7789, true)
 
-	s.dispatchLoginCommand(conn, `connect "two words"`)
+	s.dispatchLoginCommand(conn, types.ObjID(-conn.ID), `connect "two words"`)
 	if player := conn.GetPlayer(); !conn.IsLoggedIn() || player != 0 {
 		t.Fatalf("connection player = #%d, want #0 from inherited listener handler", player)
 	}
@@ -79,7 +79,7 @@ func TestDoLoginCommandExplicitSwitchCompletesWithBanner(t *testing.T) {
 	transport := newRecordingTransport("client")
 	conn := cm.NewConnectionFromTransport(transport)
 	t.Cleanup(func() { _ = conn.Close() })
-	processor.dispatchLoginCommand(conn, "connect wizard")
+	processor.dispatchLoginCommand(conn, types.ObjID(-conn.ID), "connect wizard")
 	if player := conn.GetPlayer(); !conn.IsLoggedIn() || player != 2 {
 		t.Fatalf("connection player = #%d, want explicit #2", player)
 	}

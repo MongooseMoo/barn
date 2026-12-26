@@ -253,9 +253,9 @@ func (p *InputProcessor) onlyHeldLines() bool {
 	p.workersMu.Lock()
 	defer p.workersMu.Unlock()
 	p.routePendingInputsLocked()
-	for id, lane := range p.workers {
+	for _, lane := range p.workers {
 		lane.mu.Lock()
-		busy := lane.processing || id < 0 || slices.ContainsFunc(lane.pending(), isNotLine)
+		busy := lane.processing || slices.ContainsFunc(lane.pending(), isNotLine)
 		lane.mu.Unlock()
 		if busy {
 			return false
