@@ -18,7 +18,8 @@ Plan: "let's trace down the goodput failure"
 - 47 old and 52 new placements passed in all, so repetition does not reproduce the failure. `burn.sh` (head1) now starts the placement with less ticks or seconds on purpose, to see which limit gives the same failure and whether the pause cures it.
 - Result: the unchanged placement failed once by itself with native error "Task ran out of ticks", so ticks are the limit. Starting with 200k, 60k or 20k ticks, or 1 second, did not cause the failure: the chain pauses itself early and the ticks go later.
 - Room costs (`cost.sh`, head1, 3 runs each way). Without the pause, room 2 (#1148) starts with 483,725 ticks, what is left of the foreground 500,000; the move code pauses by itself, after which the task has the background 10 million. With the pause every room starts with 9,999,998. The most any room had used since its last pause was 4,695,541 (#2511). So the likely failure is a long stretch without a pause that begins in room 2 on the foreground allowance.
-- `repeat.sh` (Slurm 904, node3) tests that directly: it tries #3003 then #1148 again and again in one world for 6 minutes, alternating with and without the pause. Result in `repeat.txt`.
+- `repeat.sh` (node3) proved nothing: about 12,000 tries each way, none failed, because after its first try a player's refusal costs only some 30 ticks. The next test must use a new player for each try.
+- `players.sh` (Slurm 908, head1) does that: each player tries #3003 then #1148 once, alternating with and without the pause; the second process swaps the two halves. Result in `players.txt`.
 
 ## A third failure, fixed in branch `fix/command-behind-own-background`: player #249 is starved
 
