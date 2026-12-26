@@ -120,7 +120,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		}
 	}
 	if p.Kind == slotop.Presence || p.Kind == slotop.AliasRead {
-		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasDelta {
+		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasNestedWrite() {
 			return PropertyView{}, false
 		}
 		st = tx.mapKeyStateFor(id, key, prop)
