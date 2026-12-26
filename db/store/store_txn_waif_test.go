@@ -956,7 +956,9 @@ func TestWaifEntryReadSurvivesBoundaryAfterOtherEntryChanged(t *testing.T) {
 	for _, changed := range []int64{1, 2} {
 		s := atomicityFixture(t, 2)
 		key := types.NewInt(1)
-		w := types.NewWaif(0, 0).SetProperty("data", types.NewMap([][2]types.Value{{key, types.NewInt(5)}, {types.NewInt(2), types.NewInt(5)}}))
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, ":data", NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+		w := types.NewWaif(0, 0)
+		requireNone(t, "seed", s.DirectTxn().SetWaifProperty(w, "data", types.NewMap([][2]types.Value{{key, types.NewInt(5)}, {types.NewInt(2), types.NewInt(5)}})))
 		tx := s.BeginSnapshot(0)
 		defer func() { tx.Release() }()
 		_, ec := tx.WaifClass(w)

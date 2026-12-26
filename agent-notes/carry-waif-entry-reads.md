@@ -10,6 +10,8 @@ commit to a change the boundary already accepted.
 ## State
 
 - [x] A test fails without the fix | `go test ./db/store -run WaifEntryRead` | Done when: it fails on master and passes here | Evidence: "commit after the boundary: E_INVARG" before, passes after
+- [x] The test holds on current master, whose WAIFs drop undefined properties | `go test ./db/store -run WaifEntryRead -count=1` | Done when: it fails without the fix and passes with it | Evidence: "commit after the boundary: E_INVARG" without the fix, ok with it; db/store, engine, builtins and vm pass
+- [ ] The suites are rerun with this fix built in | `ssh root@192.168.0.110 'grep -h "not retryable" /var/lib/barn-switch/runs/three*/server.log'` | Done when: no line names a stale WAIF read
 - [ ] The world's suites that lost commits to a WAIF run without one | rerun on the cluster | Done when: the log has no "commit conflict not retryable" with a stale WAIF read
 
 ## Cause
