@@ -63,6 +63,9 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 	// curl() is a threaded builtin (see threaded.go). Threaded, the request is
 	// issued after this slice commits and releases the commit gate; inline, it
 	// is an irreversible effect inside the slice.
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if threadedCall(ctx) {
 		return runInBackground(ctx, request)
 	}

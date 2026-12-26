@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,14 +151,19 @@ type State struct {
 	executionActive  bool // runtime-owned physical execution lease
 	readHandoff      chan struct{}
 	inputHandoff     chan struct{} // connection waiting through immediately requeued slices
+	afterSlice       func()        // see AfterSlice; one word keeps a task in its size class
 	admissionPending bool          // selected by one dispatcher, not yet executing
 	pendingInput     int           // injected events that have not finished their first slice
 	waitingForInput  bool          // only a zero-delay continuation observes this fence
 	// commitYield marks a slice that ended at a yin() only to commit
 	// (builtins yinCommitTicks): not a MOO suspension, so the task keeps its
 	// dispatch slot for its next slice.
-	commitYield     bool
-	cancelRequested bool // explicit kill, distinct from an uncaught MOO exception
+	commitYield bool
+	// ranOnPastYin marks the queued continuation of a commitYield slice until
+	// it runs. Toast's yin() returned there, so the task counts as running.
+	ranOnPastYin    bool
+	threadHandle    int64 // threads() handle a ThreadWaitLabel wait is on; zero until its work starts
+	cancelRequested bool  // explicit kill, distinct from an uncaught MOO exception
 	killContext     context.Context
 	cancelKill      context.CancelFunc
 	// createdAnonymous lists the anonymous objects this task created since its
@@ -301,13 +307,19 @@ func (t *State) IsReadingFrom(player types.ObjID) bool {
 	return ok
 }
 
-// IsSuspendedInputReader reports whether input owns this suspension.
-// Input waiters appear in queued_tasks() but are separate from queue_info()'s
-// background task count.
-func (t *State) IsSuspendedInputReader() bool {
+// WaitsOffQueue reports whether t is suspended on input, a child process or a
+// background thread. Toast keeps such tasks in tables of their own:
+// queued_tasks() lists them, but neither queue_info() nor queued_task_limit
+// counts them until what they wait for arrives.
+func (t *State) WaitsOffQueue() bool {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended)
+	return t.waitsOffQueueLocked()
+}
+
+func (t *State) waitsOffQueueLocked() bool {
+	return t.Status == TaskSuspended && (t.ReadingPlayer != types.ObjNothing ||
+		t.IsHTTPReadSuspended || t.IsExecSuspended)
 }
 
 // ReadingOrder atomically snapshots the deterministic order of a matching
@@ -524,6 +536,7 @@ func (t *State) setStateLocked(state TaskState) {
 	t.noteReadWaiterLocked(previousReader)
 	if state != TaskQueued {
 		t.wokenUnrun = false
+		t.ranOnPastYin = false
 	}
 	t.noteChangedLocked()
 	t.noteSettledLocked(was)
@@ -690,10 +703,17 @@ func (t *State) readyDeadlineLocked(now time.Time) time.Time {
 // SetExecutionActive brackets physical VM execution, which can outlast its
 // logical running state. Publishing the handoff must wake a sleeping selector.
 func (t *State) SetExecutionActive(active bool) {
+	var ended func()
 	t.Mu.Lock()
-	defer t.Mu.Unlock()
+	defer func() {
+		t.Mu.Unlock()
+		if ended != nil {
+			ended()
+		}
+	}()
 	t.setExecutionActiveLocked(active)
 	if !active {
+		ended, t.afterSlice = t.afterSlice, nil
 		if t.Status != TaskSuspended {
 			t.IsExecSuspended = false
 			t.IsHTTPReadSuspended = false
@@ -710,6 +730,30 @@ func (t *State) SetExecutionActive(active bool) {
 		t.setReadierLocked(nil)
 		t.PublishParkedWakeLocked()
 		t.notifyScheduleLocked()
+	}
+}
+
+// AfterSlice has f called once, when the current slice has published its effects
+// and ended. The scheduler can hold its locks then.
+func (t *State) AfterSlice(f func()) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if first := t.afterSlice; first != nil {
+		last := f
+		f = func() { first(); last() }
+	}
+	t.afterSlice = f
+}
+
+// EndSlice calls the AfterSlice functions. Releasing the execution lease does
+// so; only a hook that runs without a lease calls it by itself.
+func (t *State) EndSlice() {
+	t.Mu.Lock()
+	ended := t.afterSlice
+	t.afterSlice = nil
+	t.Mu.Unlock()
+	if ended != nil {
+		ended()
 	}
 }
 
@@ -770,13 +814,13 @@ func (t *State) WaitingForkLocked() bool {
 }
 
 // BackgroundQueueOwner reports the programmer charged for a pending background
-// task. Executing tasks and connection input waits are outside this queue.
+// task. Executing tasks and WaitsOffQueue tasks are outside this queue.
 func (t *State) BackgroundQueueOwner() (types.ObjID, bool) {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
 	switch t.Status {
 	case TaskSuspended:
-		if t.ReadingPlayer != types.ObjNothing || t.IsHTTPReadSuspended || t.IsExecSuspended {
+		if t.waitsOffQueueLocked() {
 			return 0, false
 		}
 	case TaskQueued:
@@ -1162,22 +1206,32 @@ func (t *State) releaseInputLocked() {
 	}
 }
 
-// MarkCommitYield records that the current slice is ending at a yin() that
-// yields only to commit.
-func (t *State) MarkCommitYield() {
+// YieldToCommit ends the current slice at a yin() that yields only to commit,
+// and queues the task to run on.
+func (t *State) YieldToCommit() {
 	t.Mu.Lock()
-	t.commitYield = true
-	t.Mu.Unlock()
+	defer t.Mu.Unlock()
+	t.suspendUntilLocked(time.Time{})
+	t.commitYield, t.ranOnPastYin = true, true
+	t.resumeLocked(types.NewInt(0))
 }
 
-// CommitYieldMarked reports MarkCommitYield without clearing it.
+// RanOnPastYin reports whether t is queued only to run on after YieldToCommit.
+func (t *State) RanOnPastYin() bool {
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	return t.ranOnPastYin
+}
+
+// CommitYieldMarked reports whether YieldToCommit ended the last slice, without
+// clearing the mark.
 func (t *State) CommitYieldMarked() bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	return t.commitYield
 }
 
-// TakeCommitYield reports and clears MarkCommitYield.
+// TakeCommitYield reports and clears the YieldToCommit mark.
 func (t *State) TakeCommitYield() bool {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
@@ -1409,6 +1463,10 @@ func (t *State) Suspend(duration time.Duration) {
 func (t *State) suspendUntil(wake time.Time) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	t.suspendUntilLocked(wake)
+}
+
+func (t *State) suspendUntilLocked(wake time.Time) {
 	t.setStateLocked(TaskSuspended)
 	t.suspendGen++
 	t.WakeTime = wake
@@ -1453,6 +1511,28 @@ func (t *State) SuspendIndefiniteWithWakeErrorValue() {
 	t.suspendIndefiniteLocked()
 }
 
+// ThreadWaitLabel is the SuspendExec command of a task waiting for a background
+// thread, which Toast's background_enumerator (background.cc) lists, kills and
+// saves as it does a task in exec().
+const ThreadWaitLabel = "waiting on thread"
+
+// SetThreadHandle records the threads() handle the suspension gen waits on.
+func (t *State) SetThreadHandle(gen uint64, handle int64) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.IsExecSuspended && t.suspendGen == gen {
+		t.threadHandle = handle
+	}
+}
+
+// execLabelLocked is what queued_tasks() and a checkpoint call the wait.
+func (t *State) execLabelLocked() string {
+	if t.threadHandle != 0 {
+		return t.ExecCommandName + " " + strconv.FormatInt(t.threadHandle, 10)
+	}
+	return t.ExecCommandName
+}
+
 // SuspendExec installs the cancellation hook and the wait in one transition.
 func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
 	t.Mu.Lock()
@@ -1462,6 +1542,7 @@ func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
 	}
 	t.IsExecSuspended = true
 	t.ExecCommandName = command
+	t.threadHandle = 0
 	t.ExecCancelFunc = cancel
 	t.suspendIndefiniteLocked()
 	return true
@@ -1500,25 +1581,15 @@ func (t *State) SuspendGeneration() uint64 {
 // the suspension identified by gen. A stale completion (one belonging to an
 // abandoned attempt or an earlier suspension) is ignored and returns false.
 func (t *State) ResumeGeneration(gen uint64, value types.Value) bool {
-	accepted, _ := t.ResumeGenerationWithState(gen, value)
-	return accepted
-}
-
-// ResumeGenerationWithState reports the task state observed under the same
-// lock as the completion decision.
-func (t *State) ResumeGenerationWithState(gen uint64, value types.Value) (bool, TaskState) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	if t.suspendGen != gen {
-		return false, t.Status
+	if t.suspendGen != gen || !t.resumeLocked(value) {
+		return false
 	}
-	if !t.resumeLocked(value) {
-		return false, t.Status
-	}
-	// Threaded builtins, like exec(), publish an external readiness event.
+	// read_stdin(), like exec(), publishes an external readiness event.
 	// Keep this under the task lock so the selector cannot consume it early.
 	t.execReadyAt = time.Now()
-	return true, t.Status
+	return true
 }
 
 // Resume resumes the task with a value
@@ -1725,7 +1796,9 @@ func (t *State) completeExecLocked(value types.Value) bool {
 	}
 	t.ExecCancelFunc = nil
 	t.ExecCommandName = ""
+	t.threadHandle = 0
 	t.setStateLocked(TaskQueued)
+	t.wokenUnrun = true
 	t.notifyScheduleLocked()
 	t.execReadyAt = time.Now()
 	t.WakeValue = value
@@ -1809,6 +1882,7 @@ func (t *State) killLocked() bool {
 	}
 	t.IsExecSuspended = false
 	t.ExecCommandName = ""
+	t.threadHandle = 0
 	t.IsHTTPReadSuspended = false
 	t.closeDoneIfSettledLocked()
 	return true
@@ -1859,6 +1933,27 @@ type QueuedTaskEntry struct {
 	Programmer types.ObjID
 	This       types.Value
 	Info       types.Value
+}
+
+// Resumed returns the entry as it is once a resume() at readyAt is applied to
+// the task, with sequence its place among the tasks ready at the same time. A
+// task that was ready before then keeps its place (tasks.cc do_resume).
+func (e *QueuedTaskEntry) Resumed(readyAt time.Time, sequence int64) *QueuedTaskEntry {
+	if !e.StartTime.After(readyAt) {
+		return e
+	}
+	resumed := *e
+	resumed.StartTime, resumed.QueueSeq = readyAt, sequence
+	resumed.Info = e.Info.Set(2, types.NewInt(listedStartSeconds(readyAt)))
+	return &resumed
+}
+
+// listedStartSeconds is start as queued_tasks() shows it, in whole seconds.
+func listedStartSeconds(start time.Time) int64 {
+	if start.Equal(IndefiniteSuspendStartTime) {
+		return math.MaxInt64
+	}
+	return start.Add(500 * time.Millisecond).Unix()
 }
 
 // QueuedTaskSnapshot skips other programmers' tasks when programmer is non-nil.
@@ -1945,16 +2040,12 @@ func (t *State) toQueuedTaskInfoLocked(topFrame *types.ActivationFrame, start ti
 		thisVal = types.NewObj(topFrame.This)
 	}
 
-	startSeconds := start.Add(500 * time.Millisecond).Unix()
-	if start.Equal(IndefiniteSuspendStartTime) {
-		startSeconds = math.MaxInt64
-	}
-	startValue := types.NewInt(startSeconds)
+	startValue := types.NewInt(listedStartSeconds(start))
 	// An exec waiter is in Toast's external queue, listed by listing_closure
 	// with a status string and never with variables (tasks.cc).
 	execWaiter := t.IsExecSuspended && t.ExecCommandName != ""
 	if execWaiter {
-		startValue = types.NewStr(t.ExecCommandName)
+		startValue = types.NewStr(t.execLabelLocked())
 	}
 	line := topFrame.LineNumber
 	// Toast lists a restored fork's unstarted main vector at its initial line 1.

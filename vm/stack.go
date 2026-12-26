@@ -212,7 +212,7 @@ func (vm *VM) Return(value types.Value) error {
 		}
 	}
 	if recycleContinuation != nil {
-		result := vm.resumeRecycleLifecycle(recycleContinuation, types.Ok(value))
+		result := vm.resumeRecycleLifecycle(recycleContinuation)
 		switch result.Flow {
 		case types.FlowException:
 			return VMException{Code: result.Error, Value: result.Val, Reason: result.Reason}

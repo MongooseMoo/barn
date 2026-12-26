@@ -130,9 +130,6 @@ func (t *TCPTransport) ReadInput() (string, bool, error) {
 func (t *TCPTransport) ReadBufferedInput() (string, bool, bool, error) {
 	if t.reader.Buffered() == 0 && !t.hasPendingTelnet() {
 		if err := t.WaitInput(); err != nil {
-			if err == io.EOF && t.lineBuf.Len() > 0 {
-				return t.takeLine(), false, true, nil
-			}
 			return "", false, false, err
 		}
 		return "", false, false, nil
@@ -175,10 +172,8 @@ func (t *TCPTransport) readInput(bufferedOnly bool) (string, bool, bool, error) 
 		}
 		b, err := t.reader.ReadByte()
 		if err != nil {
-			// If we have partial data and hit EOF, return what we have
-			if err == io.EOF && t.lineBuf.Len() > 0 {
-				return t.takeLine(), false, true, nil
-			}
+			// Toast never queues a last line that has no line end (network.cc
+			// pull_input, network_process_io).
 			return "", false, true, err
 		}
 		// Toast closes a connection whose pending line or telnet command

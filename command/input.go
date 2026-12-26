@@ -25,7 +25,8 @@ type InputEvent struct {
 	// After, when set, holds a user hook until it is closed.
 	After       <-chan struct{}
 	Done        chan struct{}
-	OnProcessed func() // first slice completed, or event discarded
+	OnProcessed func() // first slice completed, held by hold-input, or event discarded
+	OnRemoved   func() // left its queue for good, however
 	// A transport reserves the original byte count before unquoting.
 	ReleaseBytes  func(int)
 	ReservedBytes int
@@ -39,6 +40,9 @@ func (input InputEvent) Complete() {
 	}
 	if input.OnProcessed != nil {
 		input.OnProcessed()
+	}
+	if input.OnRemoved != nil {
+		input.OnRemoved()
 	}
 	if input.Done != nil {
 		close(input.Done)

@@ -124,17 +124,24 @@ type queueInputObserver interface {
 }
 
 type offlineInputObserver interface {
-	OfflineInputInfo(player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool)
+	OfflineInputInfo(player types.ObjID) (info OfflineInput, ok bool)
 	// OfflineInputPlayers lists the players OfflineInputInfo has a queue for.
 	OfflineInputPlayers() []types.ObjID
 }
 
-// offlineInput describes the input queue of a player without a connection.
-func offlineInput(ctx *Execution, player types.ObjID) (bytes, usage, lastInputTaskID int64, ok bool) {
+// OfflineInput describes the input queue of a player without a connection.
+type OfflineInput struct {
+	Bytes, Usage          int64
+	Handler               types.ObjID
+	LastInputTaskID       int64
+	HoldInput, DisableOOB bool
+}
+
+func offlineInput(ctx *Execution, player types.ObjID) (info OfflineInput, ok bool) {
 	if observer, observes := hostOf(ctx).InputForcer.(offlineInputObserver); observes {
 		return observer.OfflineInputInfo(player)
 	}
-	return 0, -1, 0, false
+	return OfflineInput{Usage: -1}, false
 }
 
 // InputForcer allows builtins to inject input lines into a player's stream.
@@ -144,8 +151,21 @@ type InputForcer interface {
 }
 
 type pendingInputQueue interface {
+	AwaitInput(player types.ObjID, connectionID int64, t *taskpkg.State)
+	FreezeInput(player types.ObjID, connectionID int64, t *taskpkg.State) (done func())
+	HasPendingInput(player types.ObjID, connectionID int64) bool
 	ReadPendingInput(player types.ObjID, connectionID int64) (string, bool)
 	FlushPendingInput(player types.ObjID, connectionID int64) []string
+}
+
+// touchInput is called before a builtin changes player's input queue or what may
+// leave it, and the function it returns after that. Toast looks at the queue
+// again only when the task's slice is over: no line runs while a task runs.
+func touchInput(ctx *Execution, player types.ObjID, connectionID int64) (done func()) {
+	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
+		return queue.FreezeInput(player, connectionID, ctx.Task)
+	}
+	return func() {}
 }
 
 // ReportFlushedInput sends the pending-input report to the affected connection.
@@ -206,6 +226,11 @@ func compactHTTPBuffer(state *httpHeldInput) {
 		state.buffer = append([]byte(nil), state.buffer...)
 		state.bufferCapacity = cap(state.buffer)
 	}
+}
+
+// HTTPInputQueue is the queue that a line for read_http() comes from.
+type HTTPInputQueue interface {
+	HoldUntilRun(t *taskpkg.State)
 }
 
 type httpWake struct {
@@ -459,35 +484,8 @@ func (r *Session) setConnectionOption(connectionID int64, done <-chan struct{}, 
 	return true
 }
 
-func (r *Session) drainHeldCommands(player types.ObjID) []string {
-	state := &r.runtime.heldCommands
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	lines := state.byPlayer[player]
-	delete(state.byPlayer, player)
-	return lines
-}
-
-func (r *Session) takeHeldCommand(player types.ObjID) (string, bool) {
-	state := &r.runtime.heldCommands
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	lines := state.byPlayer[player]
-	if len(lines) == 0 {
-		return "", false
-	}
-	line := lines[0]
-	if len(lines) == 1 {
-		delete(state.byPlayer, player)
-	} else {
-		lines[0] = ""
-		state.byPlayer[player] = lines[1:]
-	}
-	return line, true
-}
-
-// FlushHeldCommands discards queued commands and unclaimed held HTTP input.
-func (r *Session) FlushHeldCommands(player types.ObjID) []string {
+// FlushHTTPInput discards the input that a finished read_http() left behind.
+func (r *Session) FlushHTTPInput(player types.ObjID) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
 	defer stateSet.mu.Unlock()
@@ -498,7 +496,14 @@ func (r *Session) FlushHeldCommands(player types.ObjID) []string {
 			delete(stateSet.byPlayer, player)
 		}
 	}
-	return r.drainHeldCommands(player)
+}
+
+// IsReading reports whether a task waits in read() or read_http() for player's input.
+func (r *Session) IsReading(player types.ObjID) bool {
+	if mgr := r.host.TaskManager; mgr != nil && mgr.FindReadingTaskState(player) != nil {
+		return true
+	}
+	return r.HasPendingHTTPRead(player)
 }
 
 func (r *Session) heldInputEnabled(connectionID int64) bool {
@@ -508,6 +513,18 @@ func (r *Session) heldInputEnabled(connectionID int64) bool {
 func (r *Session) ConnectionOptionTruthy(connectionID int64, name string) bool {
 	value, ok := r.getConnectionOption(connectionID, name)
 	return ok && value.Truthy()
+}
+
+// InputOptions returns hold-input and disable-oob of a connection.
+func (r *Session) InputOptions(connectionID int64) (hold, disableOOB bool) {
+	state := &r.runtime.connectionOptions
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	options := state.byConnection[connectionID]
+	if len(options) == 0 {
+		return false, false
+	}
+	return options["hold-input"].Truthy(), options["disable-oob"].Truthy()
 }
 
 // InitializeConnectionFlushCommand captures the server's default at acceptance.
@@ -1059,11 +1076,11 @@ func takeHTTPMessageWithLimit(state *httpHeldInput, kind string, maxBodyBytes in
 	return value, complete
 }
 
-func bufferHTTPInput(state *httpHeldInput, line string, atFront bool) {
-	bufferHTTPInputWithLimit(state, line, atFront, defaultMaxStringConcat)
+func bufferHTTPInput(state *httpHeldInput, line string) {
+	bufferHTTPInputWithLimit(state, line, defaultMaxStringConcat)
 }
 
-func bufferHTTPInputWithLimit(state *httpHeldInput, line string, atFront bool, maxBodyBytes int) {
+func bufferHTTPInputWithLimit(state *httpHeldInput, line string, maxBodyBytes int) {
 	decoded, invalid := decodeBinaryString(line)
 	if invalid {
 		state.invalidCount++
@@ -1090,16 +1107,10 @@ func bufferHTTPInputWithLimit(state *httpHeldInput, line string, atFront bool, m
 		state.parser = httpMessageParser{}
 		return
 	}
-	if atFront {
-		state.parser = httpMessageParser{}
-		state.buffer = append(append([]byte(nil), decoded...), state.buffer...)
+	allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
+	state.buffer = append(state.buffer, decoded...)
+	if allocated || state.bufferCapacity == 0 {
 		state.bufferCapacity = cap(state.buffer)
-	} else {
-		allocated := len(decoded) > cap(state.buffer)-len(state.buffer)
-		state.buffer = append(state.buffer, decoded...)
-		if allocated || state.bufferCapacity == 0 {
-			state.bufferCapacity = cap(state.buffer)
-		}
 	}
 }
 
@@ -1125,88 +1136,34 @@ func (r *Session) collectHTTPWakeupsLocked(player types.ObjID, connectionID int6
 	return wakes
 }
 
-func (r *Session) HandleHeldInput(player types.ObjID, connectionID int64, line string, atFront bool) (bool, []string) {
-	// The transport handles the inherited flush command at admission. Other
-	// producers retain the existing behavior for explicitly configured commands.
-	state := &r.runtime.connectionOptions
-	state.mu.RLock()
-	flush := state.byConnection[connectionID]["flush-command"]
-	state.mu.RUnlock()
-	if matchesFlushCommand(flush, line) {
-		lines := r.FlushHeldCommands(player)
-		if lines == nil {
-			lines = []string{}
-		}
-		return true, lines
-	}
-	return r.HoldInput(player, connectionID, line, atFront), nil
-}
-
-// HoldInput gives a line to a pending read_http() or, under hold-input, keeps
-// it for a later read() or for the release of hold-input. It never runs the
-// flush command: Toast's force_input enqueues without that check (tasks.cc
-// bf_force_input). A task suspended in read() takes the line instead, so
-// HoldInput leaves it unhandled for delivery: Toast serves a reader while
-// hold_input is set (tasks.cc enqueue_input_task, run_ready_tasks).
-func (r *Session) HoldInput(player types.ObjID, connectionID int64, line string, atFront bool) bool {
-	held := r.heldInputEnabled(connectionID)
-	if held {
-		// builtinRead takes a held line or registers its reader under this
-		// lock, so the line is either held before that read or the reader's.
-		r.runtime.readerRegistration.Lock()
-		if mgr := r.host.TaskManager; mgr != nil && mgr.FindReadingTaskState(player) != nil {
-			r.runtime.readerRegistration.Unlock()
-			return false
-		}
-	}
-
-	wakes, handled := func() ([]httpWake, bool) {
+// FeedHTTPReader gives a line to the read_http() that waits for player's input,
+// if there is one. A queue that is not nil keeps its next line until the reader
+// that this line completes has run: Toast resumes it at once (tasks.cc
+// run_ready_tasks).
+func (r *Session) FeedHTTPReader(player types.ObjID, connectionID int64, line string, queue HTTPInputQueue) bool {
+	wakes, fed := func() ([]httpWake, bool) {
 		stateSet := &r.runtime.heldHTTPInput
 		stateSet.mu.Lock()
 		defer stateSet.mu.Unlock()
 
 		state := stateSet.byPlayer[player]
-		if state != nil {
-			pruneHTTPWaitersLocked(state)
-		}
-		// An active read_http waiter owns incoming input: the line belongs to that
-		// read and must NOT also be held as a command. Otherwise read_http consumes
-		// it here while drainHeldCommands() later replays the same line as a command
-		// when hold-input is turned off (the http-cluster cascade bug).
-		hadWaiter := state != nil && len(state.waiters) > 0
-
-		if !held && !hadWaiter {
+		if state == nil {
 			return nil, false
 		}
-
-		// A line belongs to the active parser or to the pending command queue.
-		// Plain and HTTP reads can each take the next pending line exactly once.
-		if !hadWaiter {
-			commands := &r.runtime.heldCommands
-			commands.mu.Lock()
-			if atFront {
-				commands.byPlayer[player] = append([]string{line}, commands.byPlayer[player]...)
-			} else {
-				commands.byPlayer[player] = append(commands.byPlayer[player], line)
-			}
-			commands.mu.Unlock()
-			return nil, true
+		pruneHTTPWaitersLocked(state)
+		if len(state.waiters) == 0 {
+			return nil, false
 		}
-		bufferHTTPInputWithLimit(state, line, atFront, r.httpMaxBodyBytes())
+		bufferHTTPInputWithLimit(state, line, r.httpMaxBodyBytes())
 		return r.collectHTTPWakeupsLocked(player, connectionID, state), true
 	}()
-	if held {
-		r.runtime.readerRegistration.Unlock()
-	}
-	if !handled {
-		return false
-	}
-
 	for _, wake := range wakes {
+		if queue != nil {
+			queue.HoldUntilRun(wake.task)
+		}
 		wake.task.Resume(wake.value)
 	}
-
-	return true
+	return fed
 }
 
 func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind string, t *taskpkg.State) (types.Value, bool) {
@@ -1217,19 +1174,12 @@ func (r *Session) prepareHTTPRead(player types.ObjID, connectionID int64, kind s
 	state := r.getOrCreateHeldHTTPInput(player)
 	pruneHTTPWaitersLocked(state)
 	maxBodyBytes := r.httpMaxBodyBytes()
-	for {
-		if value, complete := takeHTTPMessageWithLimit(state, kind, maxBodyBytes); complete {
-			compactHTTPBuffer(state)
-			if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 && state.overflowCode == "" {
-				delete(stateSet.byPlayer, player)
-			}
-			return value, true
+	if value, complete := takeHTTPMessageWithLimit(state, kind, maxBodyBytes); complete {
+		compactHTTPBuffer(state)
+		if !r.heldInputEnabled(connectionID) && len(state.buffer) == 0 && len(state.waiters) == 0 && state.invalidCount == 0 && state.overflowCode == "" {
+			delete(stateSet.byPlayer, player)
 		}
-		line, queued := r.takeHeldCommand(player)
-		if !queued {
-			break
-		}
-		bufferHTTPInputWithLimit(state, line, false, maxBodyBytes)
+		return value, true
 	}
 
 	if t != nil {
@@ -1292,17 +1242,6 @@ func (r *Session) queueHTTPReader(player types.ObjID) int64 {
 	return 0
 }
 
-func (r *Session) heldInputBytes(player types.ObjID) int64 {
-	state := &r.runtime.heldCommands
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	var size int64
-	for _, line := range state.byPlayer[player] {
-		size += int64(len(line))
-	}
-	return size
-}
-
 func resetHTTPReadBuffer(state *httpHeldInput) {
 	state.buffer = nil
 	state.bufferCapacity = 0
@@ -1360,7 +1299,6 @@ func (r *Session) ClearAllHeldHTTPInput() {
 func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	stateSet := &r.runtime.heldHTTPInput
 	stateSet.mu.Lock()
-	r.drainHeldCommands(player)
 	state := stateSet.byPlayer[player]
 	if state == nil {
 		stateSet.mu.Unlock()
@@ -1961,6 +1899,9 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	// the reverse lookup starts after this slice commits and releases the
 	// commit gate, and the task suspends until it answers; inline, a rewrite
 	// is an irreversible effect inside the slice.
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if threadedCall(ctx) {
 		return runInBackground(ctx, lookup)
 	}
@@ -2046,8 +1987,14 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 }
 
 func applyConnectionOption(ctx *Execution, conn Connection, player types.ObjID, name string, value types.Value) {
+	if name == "hold-input" || name == "disable-oob" {
+		defer touchInput(ctx, player, conn.ConnectionID())()
+	}
 	if !ctx.Session.setConnectionOption(conn.ConnectionID(), conn.Done(), name, value) {
 		return
+	}
+	if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok && ctx.Task != nil && (name == "hold-input" || name == "disable-oob") {
+		queue.AwaitInput(player, conn.ConnectionID(), ctx.Task)
 	}
 	if name == "binary" {
 		if wakeConn, ok := conn.(inputWakeConnection); ok {
@@ -2057,11 +2004,6 @@ func applyConnectionOption(ctx *Execution, conn Connection, player types.ObjID, 
 	if name == "client-echo" {
 		if telnet, ok := conn.(interface{ SetClientEcho(bool) }); ok {
 			telnet.SetClientEcho(value.Truthy())
-		}
-	}
-	if forcer := hostOf(ctx).InputForcer; name == "hold-input" && !value.Truthy() && forcer != nil {
-		for _, line := range ctx.Session.drainHeldCommands(player) {
-			forcer.ForceInput(player, line, false, inputReceipt(ctx))
 		}
 	}
 }
@@ -2127,6 +2069,7 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		}
 		connection = args[1].ID()
 	}
+	source, found := findReadSource(ctx, connection)
 
 	var kind string
 	switch {
@@ -2151,15 +2094,12 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 	} else {
 		// The implicit form is reserved for the wizard task spawned by this
 		// connection's most recent input event.
-		rawConn := resolveConnection(ctx, connection)
-		inputConn, tracksInputTask := rawConn.(lastInputTaskConnection)
-		if !ctx.IsWizard() || ctx.Task == nil || rawConn == nil || !tracksInputTask || inputConn.LastInputTaskID() != ctx.Task.ID {
+		if !ctx.IsWizard() || ctx.Task == nil || source.lastInputTaskID != ctx.Task.ID {
 			return types.Err(types.E_PERM)
 		}
 	}
 
-	conn := resolveLiveConnection(ctx, connection)
-	if conn == nil {
+	if !found {
 		return types.Err(types.E_INVARG)
 	}
 	mgr := taskManagerOf(ctx)
@@ -2171,16 +2111,19 @@ func builtinReadHTTP(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	if !beginIrreversible(ctx, "read_http") {
+	if !beginReading(ctx, "read_http") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
+	defer touchInput(ctx, connection, source.connectionID)()
+	if source.isOut(ctx) {
+		return types.Err(types.E_INVARG)
+	}
 	ctx.Session.runtime.readerRegistration.Lock()
 	defer ctx.Session.runtime.readerRegistration.Unlock()
 	if mgr.FindReadingTaskState(connection) != nil || ctx.Session.HasPendingHTTPRead(connection) {
 		return types.Err(types.E_INVARG)
 	}
-	value, complete := ctx.Session.prepareHTTPRead(connection, conn.ConnectionID(), kind, t)
+	value, complete := ctx.Session.prepareHTTPRead(connection, source.connectionID, kind, t)
 	if complete {
 		return types.Ok(value)
 	}

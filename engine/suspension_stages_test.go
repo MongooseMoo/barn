@@ -102,7 +102,7 @@ func TestSuspensionCheckpointStages(t *testing.T) {
 						}
 						return
 					case "http":
-						if handled, _ := rt.session.HandleHeldInput(3, 7, "GET /once HTTP/1.1~0D~0A~0D~0A", false); !handled {
+						if !rt.session.FeedHTTPReader(3, 7, "GET /once HTTP/1.1~0D~0A~0D~0A", nil) {
 							t.Fatal("request refused")
 						}
 					case "exec":
