@@ -1282,8 +1282,9 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// in the window of the room that took the player, or 0. Some players are
 	// refused everywhere (each refusal costs ~200 ms of accept filters), so a
 	// player a whole window refuses is skipped and the next candidate is
-	// measured in its place. It suspends before each room: a window of accept
-	// filters can exceed one task's $server_options limits.
+	// measured in its place. It suspends before each room to start the move on
+	// bg_ticks: the move settles all that the player wears and carries, which
+	// for #249 and #2032 can take more than fg_ticks.
 	placeStart := time.Now()
 	next := 0
 	var placed, skipped []types.ObjID

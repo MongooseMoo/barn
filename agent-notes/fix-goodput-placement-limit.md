@@ -7,7 +7,7 @@ Stop Goodput from failing when it places players. Scheduled run 51868572932 on m
 Plan: "let's trace down the goodput failure"
 
 - [x] Find the cause: `grep -n setupEval engine/mongoose_real_bench_test.go`. Done when the failing step is named. | Evidence: the placement eval tries up to 50 rooms in one task; E_MAXREC is Barn's code for a task that ran out of ticks or seconds.
-- [ ] Compare old and new: `sbatch job.sh` in `/opt/cluster/goodput-place` (node2, node3). Done when the old one fails at least once and the new one never does.
+- [x] Compare old and new: `sbatch job.sh` in `/opt/cluster/goodput-place` (node2, node3). Done when the old one fails at least once and the new one never does. | Evidence: `order.sh`, two worlds each way: without the pause 3 of 52 players ran out of ticks (#249 twice, #2032 once), with it 0 of 52.
 - [ ] Open and merge the pull request: `gh pr create --repo MongooseMoo/barn`. Done when it is merged.
 
 ## State
@@ -22,7 +22,7 @@ Plan: "let's trace down the goodput failure"
 - Correction: `players.sh` did not test this branch. It paused after the first room, and #249 and #2032 ran out in the first room, before any pause. They failed that way in all three worlds that began without a pause (`players.txt` twice, `where2.txt`), within 0.3 s, so on the foreground 500,000 ticks.
 - With a pause before each room, as in this branch, both players succeeded in the one world tried (`where.txt`), using up to 4.2 million ticks for one room.
 - Where the ticks go (`where2.txt`): the move settles the condition of what the player wears and carries (`settle_simulation`, `settle`, `receive_wear_material`, `merge_records`). Counting worn items costs about 11,000 ticks for #249 (78 items) and #2032 (38 items), against 28 for a player with nothing.
-- `order.sh` runs the exact comparison: two worlds with and two without the pause before each room, same players, same order. Results in `order-plain-*.txt` and `order-pause-*.txt`.
+- `order.sh`, the exact comparison, proves the fix: 3 of 52 failed without the pause, 0 of 52 with it.
 
 ## A third failure, fixed in branch `fix/command-behind-own-background`: player #249 is starved
 
