@@ -4,6 +4,7 @@ package builtins
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unsafe"
@@ -49,7 +50,7 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 			message = "SQLite attachment has no active confinement check"
 		default:
 			prep := operation.(*sqlitePreparation)
-			confined, ec := prepareConfinedSQLitePath(path)
+			confined, ec := prepareConfinedSQLitePath(sqlitePathInFiles(path))
 			switch {
 			case ec != types.E_NONE:
 				message = ec.String() + ": invalid SQLite attachment path"
@@ -73,6 +74,27 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	}
 	defer sqlite3.Xsqlite3_free(tls, p)
 	sqlite3.Xsqlite3_result_text(tls, ctx, p, int32(len(path)), sqlite3.SQLITE_TRANSIENT)
+}
+
+// sqlitePathInFiles makes an absolute path under files/, such as PRAGMA
+// database_list returns, relative to files/. Any other path is unchanged, and
+// is confined to files/ by the caller.
+func sqlitePathInFiles(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	root, err := filepath.Abs("files")
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err != nil || !pathWithinRoot(root, path) {
+		return path
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
 }
 
 func sqliteResultError(tls *libc.TLS, ctx uintptr, message string) {

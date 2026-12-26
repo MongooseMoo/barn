@@ -121,3 +121,33 @@ func TestSQLiteAttachmentPostOpenRejectionClosesHandle(t *testing.T) {
 		t.Fatal("rejected connection is still open")
 	}
 }
+
+// PRAGMA database_list gives absolute paths, and ToastStunt attaches them.
+func TestSQLiteAttachesPathFromDatabaseList(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("files", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	open := func(name string) int64 {
+		return sqliteMustInt(t, sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(name)})))
+	}
+	a, b := open("a.db"), open("b.db")
+	sqliteRunText(t, ctx, a, "CREATE TABLE own (v); INSERT INTO own VALUES (7)")
+	rows := sqliteMustResult(t, builtinSqliteQuery(ctx, []types.Value{types.NewInt(a), types.NewStr("PRAGMA database_list")}))
+	path := rows.Elements()[0].Elements()[2]
+	if got := sqliteExecText(t, ctx, b, "ATTACH ? AS other", path); got != "{}" {
+		t.Fatalf("ATTACH %s = %s", path, got)
+	}
+	if got := sqliteRunText(t, ctx, b, "SELECT v FROM other.own"); got != "{{7}}" {
+		t.Errorf("attached rows = %s, want {{7}}", got)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.db")
+	if got := sqliteExecText(t, ctx, b, "ATTACH ? AS outside", types.NewStr(outside)); got == "{}" {
+		t.Errorf("ATTACH outside files/ succeeded")
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Errorf("ATTACH created a file outside files/")
+	}
+}
