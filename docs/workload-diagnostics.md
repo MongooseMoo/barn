@@ -567,8 +567,8 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
 * Property attribution looks up the first rewrite after the read when
   retained, otherwise the live writer. Other resources use the observed
   version. Unknown sites, tasks (zero) and writers stay explicit. The
-  version cache holds 8192 recent non-property publications. The pair and
-  edge tables each retain 4096 groups and count dropped contributions.
+  version cache holds 65536 recent non-property publications. The pair and
+  edge tables each retain 65536 groups and count dropped contributions.
   IDs identify examples only. Join them to runtime logs and task timelines.
 
 ### Existing store and gate diagnostics

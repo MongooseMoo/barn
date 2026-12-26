@@ -127,13 +127,13 @@ const (
 	writerRingSize = 16
 	// maxWriterSlots bounds the slots whose writers are kept; a slot first
 	// written after that has unknown writers.
-	maxWriterSlots = 8192
+	maxWriterSlots = 65536
 	// maxSliceAttempts bounds the attempts histogram; one more bucket counts
 	// every slice that took more.
 	maxSliceAttempts = 64
 	// maxConflictPaths bounds the loss paths counted separately, and
 	// maxPathWriters the writers counted per path.
-	maxConflictPaths = 4096
+	maxConflictPaths = 65536
 	maxPathWriters   = 4
 	// maxGoodputVerbs bounds the root verbs whose goodput is counted
 	// separately; the rest count into one overflow row.
