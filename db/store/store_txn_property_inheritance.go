@@ -79,7 +79,7 @@ func (tx *StoreTxn) definedPropertyNamesInAncestry(start []types.ObjID) map[stri
 		if !validLiveObject(current) {
 			continue
 		}
-		tx.markPropertyScan(currentID, current)
+		tx.markPropertyShapeScan(currentID, current)
 		tx.markObjectParentsRead(currentID, current)
 		for name, prop := range current.properties.all() {
 			if prop.defined {
@@ -97,7 +97,7 @@ func (tx *StoreTxn) HasDefinedPropertyConflictWithAncestry(objID types.ObjID, pa
 	if !validLiveObject(obj) {
 		return false, types.E_INVIND
 	}
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 	for _, parentID := range parentIDs {
 		if !validLiveObject(tx.object(parentID)) {
 			return false, types.E_INVARG
@@ -125,7 +125,7 @@ func (tx *StoreTxn) HasChparentPropertyConflict(objID types.ObjID, parentIDs []t
 	if !validLiveObject(obj) {
 		return false, types.E_INVIND
 	}
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 	for _, parentID := range parentIDs {
 		if !validLiveObject(tx.object(parentID)) {
 			return false, types.E_INVARG
@@ -150,7 +150,7 @@ func (tx *StoreTxn) HasChparentDescendantPropertyConflict(objID types.ObjID, nam
 	}
 
 	definesConflictingProperty := func(current *Object) bool {
-		tx.markPropertyScan(current.id, current)
+		tx.markPropertyShapeScan(current.id, current)
 		for name, prop := range current.properties.all() {
 			if prop.defined && names[propertyNameKey(name)] {
 				return true
@@ -234,6 +234,11 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 	for key := range tx.propertyReads.all {
 		if inSubtree.has(key.objID) {
 			tx.propertyReads.remove(key)
+		}
+	}
+	for key := range tx.accessReads.all {
+		if inSubtree.has(key.objID) {
+			tx.accessReads.remove(key)
 		}
 	}
 	for key := range tx.propertyWrites {
@@ -415,7 +420,7 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 			tx.stageNamedSlots(id, tx.mutableFacetsOf(id, child, facetProperties), canonical, slots, false)
 			return false
 		} else {
-			tx.markPropertyScan(id, child)
+			tx.markPropertyShapeScan(id, child)
 		}
 		override := inheritedSlot(prop, child.owner)
 		child = tx.mutableFacetsOf(id, child, facetProperties)
@@ -437,7 +442,7 @@ func (tx *StoreTxn) HasDefinedPropertyInDescendants(objID types.ObjID, name stri
 			tx.markPropertyReadKey(id, canonical, prop)
 			return prop.defined
 		}
-		tx.markPropertyScan(id, child)
+		tx.markPropertyShapeScan(id, child)
 		return false
 	})
 }
@@ -453,7 +458,7 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	}
 	actualName, prop, ok := obj.properties.find(name)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.E_PROPNF
 	}
 	tx.markPropertyRead(objID, actualName, prop)
@@ -503,7 +508,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, 
 		newKey := propertyWriteKey{objID: id, name: newName}
 		slot, ok := obj.properties.lookup(oldName)
 		if !ok {
-			tx.markPropertyScan(id, obj)
+			tx.markPropertyShapeScan(id, obj)
 			delete(tx.propertyWrites, newKey)
 			tx.stageInheritedPropertyDelete(newKey, to, stagedDefine)
 			return false
@@ -545,7 +550,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stag
 	tx.walkPropertyDescendants(objID, true, func(id types.ObjID, child *Object) bool {
 		prop, exists := child.properties.lookup(canonical)
 		if !exists {
-			tx.markPropertyScan(id, child)
+			tx.markPropertyShapeScan(id, child)
 			return false
 		}
 		tx.markPropertyReadKey(id, canonical, prop)

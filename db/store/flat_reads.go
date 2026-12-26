@@ -193,25 +193,28 @@ type sliceStorage struct {
 	// A runtime attempt retains the first transaction for replay and row
 	// bookkeeping. Renewals alternate between two other slots so the source
 	// stays intact while a replacement validates and copies its reads.
-	owner                                                              *sliceStorage
-	renewals                                                           [2]*StoreTxn
-	meta                                                               txnMeta
-	tx                                                                 StoreTxn
-	scalar, relationship, parents, children, properties, shapes, verbs [readSetLinearMax]readEntry[types.ObjID, uint64]
-	location                                                           [readSetLinearMax]readEntry[types.ObjID, locationRead]
-	property                                                           [readSetLinearMax]readEntry[propertyReadKey, uint64]
-	verb                                                               [readSetLinearMax]readEntry[verbKey, uint64]
-	objects                                                            [readSetLinearMax]readEntry[types.ObjID, *Object]
+	owner                                                                         *sliceStorage
+	renewals                                                                      [2]*StoreTxn
+	meta                                                                          txnMeta
+	tx                                                                            StoreTxn
+	scalar, existence, relationship, parents, children, properties, shapes, verbs [readSetLinearMax]readEntry[types.ObjID, uint64]
+	location                                                                      [readSetLinearMax]readEntry[types.ObjID, locationRead]
+	property                                                                      [readSetLinearMax]readEntry[propertyReadKey, uint64]
+	access                                                                        [readSetLinearMax / 4]readEntry[propertyReadKey, propertyAccess]
+	verb                                                                          [readSetLinearMax]readEntry[verbKey, uint64]
+	objects                                                                       [readSetLinearMax]readEntry[types.ObjID, *Object]
 }
 
 func (slot *sliceStorage) bind() {
 	tx := &slot.tx
 	tx.scalarReads.small = slot.scalar[:0]
+	tx.existenceReads.small = slot.existence[:0]
 	tx.relationshipReads.small = slot.relationship[:0]
 	tx.parentsReads.small = slot.parents[:0]
 	tx.childrenReads.small = slot.children[:0]
 	tx.locationReads.small = slot.location[:0]
 	tx.propertyReads.small = slot.property[:0]
+	tx.accessReads.small = slot.access[:0]
 	tx.propertyScans.small = slot.properties[:0]
 	tx.propertyShapeScans.small = slot.shapes[:0]
 	tx.verbReads.small = slot.verb[:0]
@@ -308,6 +311,7 @@ func (slot *sliceStorage) reset() {
 	// the slice. Numeric marks are overwritten as the next view grows.
 	clear(tx.objects.small)
 	clear(tx.propertyReads.small)
+	clear(tx.accessReads.small)
 	if tx.readOnlyMode && tx.meta == nil && tx.verbResolve == nil && tx.objects.more == nil && tx.objects.wide == nil {
 		*tx = StoreTxn{}
 		return

@@ -56,6 +56,8 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"waif-pair", "w=#0.self; w.data[1]=8; w.data[3]=10;", "w=#0.self; w.data[2]=9;", "#0.self.data[1]==8 && #0.self.data[2]==9 && #0.self.data[3]==10", false},
 		{"waif-fields", "w=#0.self; w.data[1]=8; w.other[1]=10;", "w=#0.self; w.data[2]=9; w.other[2]=6;", "#0.self.data[1]==8 && #0.self.data[2]==9 && #0.self.other[1]==10 && #0.self.other[2]==6", false},
 		{"waif-prior", "w=#0.self; w.count=1; w.data[1]=8;", "w=#0.self; w.data[2]=9;", "#0.self.count==1 && #0.self.data[1]==8 && #0.self.data[2]==9", false},
+		{"waif-discard", "w=#0.self; w.data; w.other[1]=8;", "w=#0.self; w.data[2]=9;", "#0.self.other[1]==8 && #0.self.data[2]==9", false},
+		{"waif-discard-then-read", "w=#0.self; w.data; w.other[1]=length(w.data);", "w=#0.self; w.data[2]=9;", "", true},
 		{"waif-conflict", "w=#0.self; w.data[1]=8; w.other[1]=w.data[3];", "w=#0.self; w.data[3]=9;", "", true},
 		{"waif-read-after", "w=#0.self; w.data[1]=8; w.other[1]=w.data[1]+1;", "w=#0.self; w.data[3]=9;", "#0.self.other[1]==9 && #0.self.data[3]==9", false},
 		{"waif-two-deltas", "w=#0.self; w.count=w.count+1; w.count=w.count+2;", "w=#0.self; w.count=8;", "#0.self.count==11", false},

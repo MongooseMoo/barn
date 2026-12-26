@@ -354,6 +354,10 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 				// walk through this object now stops elsewhere.
 				w.propShape = true
 			}
+			if prop.defined != write.prop.defined {
+				img.propertyShapeVersion = ts
+				w.propShape = true
+			}
 			prop.value = write.prop.value
 			prop.owner = write.prop.owner
 			prop.perms = write.prop.perms

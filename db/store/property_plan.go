@@ -94,6 +94,10 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if !validLiveObject(obj) || obj.anonymous {
 		return PropertyView{}, false
 	}
+	if p.Kind == slotop.Discard {
+		prop, key, ec, _ := tx.walkPropertyFromSlot(id, obj, propertyNameKey(name), nil, true)
+		return prop.View(key), ec == types.E_NONE
+	}
 	key, prop, ok := obj.properties.find(name)
 	if !ok || prop.clear {
 		return PropertyView{}, false

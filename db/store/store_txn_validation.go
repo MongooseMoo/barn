@@ -77,6 +77,7 @@ func (tx *StoreTxn) checkReadsLocked() types.ErrorCode {
 	}
 	if !isolationprobe.Fault("scalar-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictScalar, &tx.scalarReads)
+		tx.validateExistenceReadsLocked(&errCode)
 	}
 	if !isolationprobe.Fault("relationship-reads") {
 		tx.validateObjectReadsLocked(&errCode, ConflictRelationship, &tx.relationshipReads)
@@ -190,6 +191,14 @@ func (tx *StoreTxn) validateObjectReadsLocked(first *types.ErrorCode, kind Confl
 	}
 }
 
+func (tx *StoreTxn) validateExistenceReadsLocked(first *types.ErrorCode) {
+	for id, version := range tx.existenceReads.all {
+		if tx.createdObject(id) == nil && !validLiveObject(tx.store.liveObjectLocked(id)) {
+			tx.noteConflict(first, types.E_INVIND, ReadConflict{Kind: ConflictScalar, ObjID: id, Read: version, Missing: true})
+		}
+	}
+}
+
 func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 	for id, read := range tx.locationReads.all {
 		if tx.createdObject(id) != nil {
@@ -243,6 +252,22 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 			tx.diagnosePropertyConflictLocked(&c, key, version, liveProp, livePresent)
 		}
 		tx.noteConflict(first, errCode, c)
+	}
+	for key, read := range tx.accessReads.all {
+		if tx.createdObject(key.objID) != nil {
+			continue
+		}
+		c := ReadConflict{Kind: ConflictProperty, ObjID: key.objID, Name: key.name, Read: read.version}
+		if live := tx.store.liveObjectLocked(key.objID); !validLiveObject(live) {
+			c.Missing = true
+			tx.noteConflict(first, types.E_INVIND, c)
+		} else if prop, ok := live.properties.lookup(key.name); !ok {
+			c.Missing = true
+			tx.noteConflict(first, types.E_INVARG, c)
+		} else if !read.holds(prop) {
+			c.Live = prop.version
+			tx.noteConflict(first, types.E_INVARG, c)
+		}
 	}
 	if !isolationprobe.Fault("property-scans") {
 		tx.validateObjectReadsLocked(first, ConflictPropertyScan, &tx.propertyScans)

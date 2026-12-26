@@ -195,6 +195,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	tx.invalidateResolveCaches()
 	tx.objects.set(objID, nil)
 	tx.scalarReads.remove(objID)
+	tx.existenceReads.remove(objID)
 	tx.relationshipReads.remove(objID)
 	tx.parentsReads.remove(objID)
 	tx.locationReads.remove(objID)
@@ -205,6 +206,11 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	for key := range tx.propertyReads.all {
 		if key.objID == objID {
 			tx.propertyReads.remove(key)
+		}
+	}
+	for key := range tx.accessReads.all {
+		if key.objID == objID {
+			tx.accessReads.remove(key)
 		}
 	}
 	for key := range tx.propertyWrites {
@@ -444,6 +450,10 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 			key := propertyReadKey{objID: id, name: name}
 			local.version = adoptRenumberVersion(&tx.propertyReads, key, local.version, prop.version, ts)
 			view.properties.put(name, local)
+			if read, ok := tx.accessReads.get(key); ok && read.owner == prop.owner {
+				read.owner = owner
+				tx.accessReads.set(key, read)
+			}
 		}
 	}
 }
@@ -585,6 +595,7 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	// Drop pre-flush dependencies together. Subsequent reads allocate only the
 	// maps they need through lazySet.
 	clear(tx.propertyReads.small)
+	clear(tx.accessReads.small)
 	tx.objectReadSet = objectReadSet{}
 	if tx.meta != nil {
 		tx.meta.verbMemoSeen = nil

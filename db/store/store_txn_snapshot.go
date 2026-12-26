@@ -274,6 +274,30 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 	tx.propertyReads.set(rkey, prop.version)
 }
 
+// markPropertyAccess records that the slot can be read, whatever its value. It
+// reports false when only an ordinary read mark is right.
+func (tx *StoreTxn) markPropertyAccess(objID types.ObjID, key string, prop Property) bool {
+	if tx.readOnlyMode || tx.live() || tx.liveMutated {
+		return false
+	}
+	rkey := propertyReadKey{objID: objID, name: key}
+	if _, read := tx.propertyReads.get(rkey); read {
+		return true
+	}
+	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged {
+		return false
+	}
+	if st := tx.staged; st != nil {
+		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil || len(st.propertyRenames) != 0 {
+			return false
+		}
+	}
+	if _, read := tx.accessReads.get(rkey); !read {
+		tx.accessReads.set(rkey, accessOf(prop))
+	}
+	return true
+}
+
 func (tx *StoreTxn) markPropertyScan(objID types.ObjID, obj *Object) {
 	if tx == nil || tx.readOnlyMode || tx.live() || obj == nil {
 		return

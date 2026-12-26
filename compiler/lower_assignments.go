@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/ir"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -512,6 +513,9 @@ func (c *lowerer) compileIndexBoundary(n *ir.IndexBoundaryExpr) error {
 }
 
 func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
+	if p, ok := n.Expr.(*ir.PropertyExpr); ok && (p.Property != "" || plannedName(p.PropertyExpr)) {
+		c.plan(p, slotop.Plan{Kind: slotop.Discard})
+	}
 	// Effect-context fast path: a simple variable assignment used as a statement
 	// does not need its value. Emit the store directly, skipping the assignment's
 	// value-preserving bytecode.OP_DUP and the trailing bytecode.OP_POP (dead value shuffling that

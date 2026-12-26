@@ -48,6 +48,11 @@ func (tx *StoreTxn) claimValues(claims []slotClaim) []slotClaim {
 			claims = append(claims, slotClaim{id: key.objID})
 		}
 	}
+	for key := range tx.accessReads.all {
+		if tx.propertyWrites[propertyWriteKey(key)] == nil {
+			claims = append(claims, slotClaim{id: key.objID})
+		}
+	}
 	for key := range tx.mapKeys {
 		if tx.propertyWrites[propertyWriteKey(key)] == nil {
 			claims = append(claims, slotClaim{id: key.objID})
