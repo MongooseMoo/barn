@@ -38,6 +38,7 @@ type memoSite struct {
 	program    *bytecode.Program
 	pc         int
 	entry      *builtinEntry
+	cached     BuiltinFunc
 	debt, skip uint8
 }
 
@@ -169,28 +170,35 @@ func (m *resultMemo) put(fn *builtinEntry, args []types.Value, value types.Value
 
 // Install beneath validation, protection and replay. The direct function
 // remains available to dispatch even after the cache is installed.
-func (e *builtinEntry) implementation(ctx *Execution) BuiltinFunc {
-	if e.cached == nil || ctx == nil || ctx.Context == nil || ctx.ReplayTape != nil || ctx.ConflictRetryRequested {
+func (e *builtinEntry) implementation(ctx *Execution, argc int) BuiltinFunc {
+	site := e.admitMemo(ctx, argc)
+	if site == nil {
 		return e.fn
 	}
-	if ctx.memo != nil && ctx.memo.site(ctx, e).bypass() {
-		return e.fn
+	// Bind once so ReadyBuiltin can return the admitted call directly.
+	if site.cached == nil {
+		site.cached = site.callMemo
 	}
-	return e.cached
+	return site.cached
 }
 
-func (e *builtinEntry) memoized(ctx *Execution, args []types.Value) types.Result {
-	if len(args) > len(memoEntry{}.args) {
-		return e.fn(ctx, args)
+func (e *builtinEntry) admitMemo(ctx *Execution, argc int) *memoSite {
+	if !e.memoize || argc > len(memoEntry{}.args) {
+		return nil
 	}
 	m := ctx.results()
 	if m == nil {
-		return e.fn(ctx, args)
+		return nil
 	}
-	return e.callMemo(ctx, args, m.site(ctx, e))
+	site := m.site(ctx, e)
+	if site.bypass() {
+		return nil
+	}
+	return site
 }
 
-func (e *builtinEntry) callMemo(ctx *Execution, args []types.Value, site *memoSite) types.Result {
+func (site *memoSite) callMemo(ctx *Execution, args []types.Value) types.Result {
+	e := site.entry
 	// strictEqual already caches successful self-comparisons on the list.
 	// Let that proof handle reuse, and let this site learn to call directly.
 	// Never infer equality from shared storage (a list can contain NaN).

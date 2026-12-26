@@ -111,7 +111,7 @@ type builtinEntry struct {
 	determinism Determinism
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
-	cached      BuiltinFunc
+	memoize     bool
 	nativeEqual bool
 	unaryValue  func(types.Value) (types.Value, bool)
 	info        types.Value
@@ -203,7 +203,7 @@ func (r *Registry) install(d Descriptor) {
 	// than a cache probe. Float math uses the same entries on both paths.
 	if entry.repeatable && !d.skipMemo && ((d.Determinism == Pure && entry.unaryValue == nil) ||
 		(d.memoImplementation != nil && reflect.ValueOf(d.memoImplementation).Pointer() == reflect.ValueOf(fn).Pointer())) {
-		entry.cached = entry.memoized
+		entry.memoize = true
 		entry.nativeEqual = reflect.ValueOf(fn).Pointer() == reflect.ValueOf(builtinEqual).Pointer()
 	}
 	stored := func(ctx *Execution, args []types.Value) types.Result {
@@ -211,7 +211,7 @@ func (r *Registry) install(d Descriptor) {
 		if code, index, expectedType := validateFunctionArgs(sig, args); code != types.E_NONE {
 			return functionArgError(entry.name, *sig, args, code, index, expectedType)
 		}
-		return entry.implementation(ctx)(ctx, args)
+		return entry.implementation(ctx, len(args))(ctx, args)
 	}
 
 	id := len(r.entries)
@@ -312,7 +312,7 @@ func (s *Session) ReadyBuiltin(id int, ctx *Execution, args []types.Value) Built
 	} else if code, _, _ := validateFunctionArgs(e.signature(ctx), args); code != types.E_NONE {
 		return nil
 	}
-	return e.implementation(ctx)
+	return e.implementation(ctx, len(args))
 }
 
 // RepeatableByID reports whether a call of builtin id may be made and then
@@ -350,14 +350,7 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 	for _, t := range sig.ArgTypes {
 		call.anyTypes = call.anyTypes && t == argAny
 	}
-	if e.cached != nil && argc <= len(memoEntry{}.args) {
-		if m := ctx.results(); m != nil {
-			site := m.site(ctx, e)
-			if !site.bypass() {
-				call.site = site
-			}
-		}
-	}
+	call.site = e.admitMemo(ctx, argc)
 	if argc == 1 && call.site == nil {
 		call.unary = e.unaryValue
 	}
@@ -392,7 +385,7 @@ func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, 
 	if site == nil {
 		result = c.fn(ctx, args)
 	} else {
-		result = site.entry.callMemo(ctx, args, site)
+		result = site.callMemo(ctx, args)
 		if site.skip != 0 {
 			if len(args) == 1 {
 				c.unary = site.entry.unaryValue
@@ -454,7 +447,7 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 			return result
 		}
 	}
-	return e.implementation(ctx)(ctx, args)
+	return e.implementation(ctx, len(args))(ctx, args)
 }
 
 // signature is the signature e admits for a call by ctx: the option signature
@@ -527,12 +520,9 @@ func (s *Session) TryUnaryWithExecution(id int, ctx *taskpkg.Context, arg types.
 		(entry.determinism != Pure && ctx.ReplayTape != nil) {
 		return types.None, false
 	}
-	if entry.cached != nil && execution != nil && execution.Context == ctx && execution.Session == s && arg.Type() == types.TYPE_FLOAT {
-		if m := execution.results(); m != nil {
-			site := m.site(execution, entry)
-			if !site.bypass() {
-				return entry.callUnary(m, site, arg)
-			}
+	if execution != nil && execution.Context == ctx && execution.Session == s && arg.Type() == types.TYPE_FLOAT {
+		if site := entry.admitMemo(execution, 1); site != nil {
+			return entry.callUnary(execution.memo, site, arg)
 		}
 	}
 	return entry.unaryValue(arg)

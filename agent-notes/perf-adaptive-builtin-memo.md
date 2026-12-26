@@ -71,5 +71,19 @@ the execution cache duplicated that work. Route list self-comparisons to
 the builtin and let the site learn to bypass. Keep the native NaN check
 and reuse for comparisons of different storage.
 
+With the list fix the same alternating measurements gave 72.91, 76.02,
+73.77 and 76.28 ms respectively. No significant difference versus the
+first build (p = 0.310). All 345 probes on 69 original rows matched, with
+30 gains over Toast and no losses versus the full pre-2617 baseline. The
+12 varied workloads also matched. Cycling reverse took 32.42 ms against
+26.90 ms with PR 2622 (p = 0.041). A separate comparison of eight samples
+each produced 31.63 vs 27.92 ms (p = 0.234). The first focused check used
+a stale count of seven for thirteen probes. Derive keys from actual inputs.
+Ordinary dispatch looked up the same site twice at builtins/memo.go:176
+and 190. Bind the selected implementation once per site and use the same
+admission helper for batch, unary and ordinary calls. Focused VM and
+builtin tests passed with that change.
+
 # Next step
-Follow the final comparison and PR 2627 through CI and the merge queue.
+Recheck reverse and the original and varied workloads with one site lookup.
+Follow PR 2627 through CI and the merge queue.
