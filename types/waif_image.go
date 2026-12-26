@@ -65,6 +65,22 @@ func (i *WaifImage) VisitFinalizable(visit func(string, Value)) {
 	}
 }
 
+// VisitReferences visits the overrides that can hold another WAIF, until visit
+// returns false.
+func (i *WaifImage) VisitReferences(visit func(Value) bool) {
+	for _, value := range i.properties {
+		if value.MayHoldFinalizable() && !visit(value) {
+			return
+		}
+	}
+}
+
+// SameReferences reports whether both images hold the same values wherever
+// either one can hold another WAIF.
+func (i *WaifImage) SameReferences(other *WaifImage) bool {
+	return i == other || waifImageReferencesEqual(i, other)
+}
+
 // Reconciled returns the image a WAIF's first access after a class change
 // leaves, given the class's layout. hasSlot reports whether the class has a
 // slot for an override neither layout lists. The result is i itself when

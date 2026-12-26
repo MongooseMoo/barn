@@ -237,6 +237,69 @@ func TestWaifContainmentSeesPrivateWrites(t *testing.T) {
 	}
 }
 
+func waifClassFixture(t *testing.T, names ...string) (*dbstore.Store, types.ObjID) {
+	t.Helper()
+	s := dbstore.NewStore()
+	class, ec := s.DirectTxn().CreateObject(nil, 0)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for _, name := range names {
+		if ec := s.DirectTxn().DefineProperty(class, name, dbstore.NewProperty(types.NewInt(0), 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	return s, class
+}
+
+// Two tasks each store one WAIF in the other. Neither sees the other's write,
+// so the second to commit must run again and find the cycle.
+func TestConcurrentWaifContainmentCannotFormCycle(t *testing.T) {
+	s, class := waifClassFixture(t, ":child")
+	a, b := types.NewWaif(class, 0), types.NewWaif(class, 0)
+	store := func(target, value types.Value) *dbstore.StoreTxn {
+		tx := s.BeginSnapshot(0)
+		machine := NewVM(s, nil)
+		machine.Context = &task.Context{Store: s, StoreTxn: tx}
+		if err := machine.setWaifProp(target, "child", value); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	first, second := store(a, b), store(b, a)
+	defer first.Release()
+	defer second.Release()
+	if ec := first.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := second.Commit(); ec != types.E_INVARG || !second.ValidationFailed() {
+		t.Fatalf("the write that closes the cycle committed: %v", ec)
+	}
+}
+
+// A device's own changing numbers do not matter to a task that only stores the
+// device in a list.
+func TestStoringWaifIgnoresItsUnrelatedWrites(t *testing.T) {
+	s, class := waifClassFixture(t, ":held", ":load")
+	holder, device := types.NewWaif(class, 0), types.NewWaif(class, 0)
+	if ec := s.DirectTxn().SetWaifProperty(device, "load", types.NewInt(1)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	machine := NewVM(s, nil)
+	machine.Context = &task.Context{Store: s, StoreTxn: tx}
+	if err := machine.setWaifProp(holder, "held", types.NewList([]types.Value{device})); err != nil {
+		t.Fatal(err)
+	}
+	if ec := s.DirectTxn().SetWaifProperty(device, "load", types.NewInt(2)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatalf("a change to the device's load made the store stale: %v", ec)
+	}
+}
+
 func TestWaifPropertyWalksUseTheCompleteStagedImage(t *testing.T) {
 	for _, mode := range []string{"delete", "rename"} {
 		t.Run(mode, func(t *testing.T) {
@@ -279,28 +342,24 @@ func TestWaifPropertyWalksUseTheCompleteStagedImage(t *testing.T) {
 				t.Fatal(ec)
 			}
 			wantChild := mode == "rename"
-			props, ec := tx.WaifProperties(container)
-			if ec != types.E_NONE {
-				t.Fatal(ec)
+			property := func(name string) (types.Value, bool) {
+				v, ok, ec := tx.WaifProperty(container, name)
+				if ec != types.E_NONE {
+					t.Fatal(ec)
+				}
+				return v, ok
 			}
-			if _, exists := props["edge"]; exists {
-				t.Error("enumerated map resurrected the old key")
+			if _, exists := property("edge"); exists {
+				t.Error("the old key still has a value")
 			}
-			if moved, exists := props["moved"]; exists != wantChild || (wantChild && !moved.Equal(child)) {
+			if moved, exists := property("moved"); exists != wantChild || (wantChild && !moved.Equal(child)) {
 				t.Errorf("renamed value = %v, present %v; want child present = %v", moved, exists, wantChild)
 			}
-			if keep, ok := props["keep"]; !ok || !keep.Equal(types.NewInt(7)) {
+			if keep, ok := property("keep"); !ok || !keep.Equal(types.NewInt(7)) {
 				t.Errorf("unchanged value = %v, present %v", keep, ok)
 			}
-
-			props["edge"] = child
-			delete(props, "moved")
-			delete(props, "keep")
 			if found, ec := containsWaif(tx, container, child); ec != types.E_NONE || found != wantChild {
 				t.Errorf("staged containment = %v, %v; want %v", found, ec, wantChild)
-			}
-			if image, ec := tx.WaifProperties(container); ec != types.E_NONE || !image["keep"].Equal(types.NewInt(7)) {
-				t.Errorf("mutating returned map changed the transaction image: %v, %v", image, ec)
 			}
 		})
 	}

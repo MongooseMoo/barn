@@ -555,7 +555,8 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
   counted once per retry. OnlyPair means every reported key implicated
   the same known pair. `Edges` adds sites and resources. WAIFs group by
   class and the first field to fail validation, with an example identity.
-  A whole-image or structure failure has no individual failed field.
+  A whole-image, references or structure failure has no individual
+  failed field.
   Opaque map key tokens are process-local. No key values are printed.
 * Involved costs overlap. Do not sum them. Sole ticks give an upper bound
   for removing one stale key, not guaranteed savings. A matching value does
