@@ -31,6 +31,10 @@ Plan: "let's trace down the goodput failure"
 - The small test `TestPlayerWithBusyBackgroundGetsAsManyCommandTurns` fails on master (72 turns against 428) and passes on both versions, so it does not separate them.
 - `detail.sh new2` (Slurm 893, 894) records the timeline of a command that times out.
 
+- Cause of the other players' timeouts, from the timelines (`detail-head1.txt`): once a command suspends, `backgroundAdmissionKey` charged the rest of it to the programmer of the verb it stopped in, often #249, #13505 or #14322. #319's `say` waited 2.9 s for admission, 5.0 s for readmission after its quanta, and 9.7 s in the backlog before that.
+- Version "simple": version 2, and a suspended command goes on as its player (`t.Owner`). All admission and scheduler tests pass.
+- Version "full" (not committed, kept in the session scratchpad): also ranks continuations by a ledger of awaited work and alternates the aged turns. It breaks the 3:1 sharing test and the bypass test, so it cannot be merged as it is. It runs only to show whether #249's own continuations need more.
+
 ## Next step
 
-Read `/opt/cluster/goodput-place/sched-*.txt`.
+Read `/opt/cluster/goodput-place/pair-*.txt` (`pair.sh`, Slurm 898 to 903): simple against full, two samples each on head1, node2 and node3.
