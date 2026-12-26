@@ -1582,20 +1582,20 @@ func stringsDescriptors() []Descriptor {
 	return []Descriptor{
 		function("length", Pure, builtinLength, 1, 1, -1),
 		function("strsub", Ambient, builtinStrsub, 3, 4, 2, 2, 2, -1).repeatable(),
-		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1).stable(),
+		function("strtr", Ambient, builtinStrtr, 3, 4, 2, 2, 2, -1).memoized(),
 		function("index", Pure, builtinIndex, 2, 4, 2, 2, -1, 0),
 		function("rindex", Pure, builtinRindex, 2, 4, 2, 2, -1, 0),
 		function("strcmp", Pure, builtinStrcmp, 2, 2, 2, 2),
 		function("upcase", Pure, builtinUpcase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("downcase", Pure, builtinDowncase, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("capitalize", Pure, builtinCapitalize, 1, 1, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag).repeatable(),
+		function("explode", Ambient, builtinExplode, 1, 3, 2, 2, argFlag).memoized(),
 		function("implode", Ambient, builtinImplode, 1, 2, 4, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("trim", Pure, builtinTrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("ltrim", Pure, builtinLtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("rtrim", Pure, builtinRtrim, 1, 2, 2, 2).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("match", Pure, builtinMatch, 2, 3, 2, 2, -1),
 		function("rmatch", Pure, builtinRmatch, 2, 3, 2, 2, -1),
-		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4).repeatable(),
+		function("substitute", Ambient, builtinSubstitute, 2, 2, 2, 4).memoized(),
 	}
 }

@@ -235,8 +235,8 @@ func TestRegisterBuiltinCalls(t *testing.T) {
 	}
 }
 
-func TestRegisterCallReuseWithinBatch(t *testing.T) {
-	m, f := startRegisterLoop(t, "a=5; for i in [1..12] x=abs(a); y=abs(i); z=task_id(); endfor return {x,y,z};")
+func TestBuiltinReuseAcrossCallsAndBatches(t *testing.T) {
+	m, f := startRegisterLoop(t, "for i in [1..12] x=abs(i%3); y=abs(1); z=task_id(); endfor return {x,y,z};")
 	// Count actual invocations of the pure implementation. Replacing it
 	// also disables the direct native unary shortcut.
 	var calls, ambient int
@@ -250,8 +250,7 @@ func TestRegisterCallReuseWithinBatch(t *testing.T) {
 				return fn(ctx, args)
 			}
 		case "task_id":
-			// The native implementation is stable. Its replacement
-			// must not inherit that property from the descriptor.
+			// Repeatable ambient calls must still run every time.
 			ds[i].Implementation = func(_ *builtins.Execution, _ []types.Value) types.Result {
 				ambient++
 				return types.Ok(types.NewInt(int64(ambient)))
@@ -263,6 +262,10 @@ func TestRegisterCallReuseWithinBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Builtins = newTestSession(r)
+	// Seed one value through ordinary dispatch outside the counted loop.
+	if result, ok := m.Builtins.CallByNameWithExecution("abs", m.builtinExecution(), []types.Value{types.NewInt(1)}); !ok || result.Val.Int() != 1 || calls != 1 {
+		t.Fatalf("ordinary call: %+v, calls %d", result, calls)
+	}
 	var loop registerLoop
 	pc := f.IP
 	if !loop.derive(m, f, pc) || loop.ticks == 0 {
@@ -271,8 +274,8 @@ func TestRegisterCallReuseWithinBatch(t *testing.T) {
 	for batch := 1; batch <= 2; batch++ {
 		m.TickLimit = m.Ticks + 6*loop.ticks + 1
 		loop.run(m, f, pc)
-		if next := f.Locals[loop.next].Int(); next != int64(6*batch+1) || calls != 7*batch {
-			t.Fatalf("batch %d: cursor %d, calls %d, want six iterations and seven calls per batch", batch, next, calls)
+		if next := f.Locals[loop.next].Int(); next != int64(6*batch+1) || calls != 3 {
+			t.Fatalf("batch %d: cursor %d, calls %d, want one call per distinct input", batch, next, calls)
 		}
 		if ambient != 6*batch {
 			t.Fatalf("batch %d: replacement called %d times, want %d", batch, ambient, 6*batch)
