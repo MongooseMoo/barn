@@ -339,6 +339,7 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	case vmOwnershipExecution:
 		s.acquireInheritedTaskExecution(ownerTaskID)
 		inheritedLease = true
+		defer t.EndSlice()
 	case vmOwnershipSweep:
 		ticks, seconds := foregroundTaskLimits(s.store)
 		t = NewTaskFull(s.newTaskID(), player, nil, ticks, seconds)

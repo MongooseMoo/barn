@@ -212,7 +212,7 @@ type waifVersions struct {
 
 	// Direct WAIF lookups hold the live store lock exclusively. The winning
 	// property shape clock covers changes to definitions and ancestry.
-	directClasses      map[types.ObjID]*waifClassDefinitions
+	directClasses      map[types.ObjID]*types.WaifLayout
 	directClassVersion uint64
 
 	// mu guards history, queue and pruneVisits. A publisher takes the store

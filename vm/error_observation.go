@@ -33,7 +33,8 @@ func (vm *VM) errorObservation(code types.Value) (caught, observe bool, tracebac
 // FIN_UNCAUGHT when an error is raised. Handlers the unwind has already
 // passed did not catch it.
 func (vm *VM) uncaught(code types.Value) bool {
-	for _, frame := range vm.Frames {
+	for frameIndex := len(vm.Frames) - 1; frameIndex >= 0; frameIndex-- {
+		frame := vm.Frames[frameIndex]
 		for index := range frame.ExceptStack {
 			if vm.handlerMatches(frame, &frame.ExceptStack[index], code) {
 				return false

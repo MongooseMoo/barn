@@ -34,11 +34,11 @@ func TestHTTPCancelPreservesPartialMessageForSurvivor(t *testing.T) {
 		}
 	}
 	prefix := EncodeRawToBinary([]byte("POST /note HTTP/1.1\r\nContent-Length: 2\r\n\r\nh"))
-	if handled, _ := session.HandleHeldInput(7, 7, prefix, false); !handled {
+	if !session.FeedHTTPReader(7, 7, prefix, nil) {
 		t.Fatal("partial HTTP message was not held")
 	}
 	session.CancelHTTPReadTask(first.ID)
-	if handled, _ := session.HandleHeldInput(7, 7, "i", false); !handled {
+	if !session.FeedHTTPReader(7, 7, "i", nil) {
 		t.Fatal("HTTP body suffix was not held")
 	}
 	if second.GetState() != task.TaskQueued {
@@ -64,7 +64,7 @@ func TestHTTPKilledFrontWaiterDiscardsPartialMessage(t *testing.T) {
 				}
 			}
 			partial := EncodeRawToBinary([]byte("POST /old HTTP/1.1\r\nContent-Length: 2\r\n\r\nh"))
-			if handled, _ := session.HandleHeldInput(7, 7, partial, false); !handled {
+			if !session.FeedHTTPReader(7, 7, partial, nil) {
 				t.Fatal("partial HTTP message was not held")
 			}
 			front.Kill()
@@ -74,7 +74,7 @@ func TestHTTPKilledFrontWaiterDiscardsPartialMessage(t *testing.T) {
 				t.Fatal("pruning removed the surviving reader")
 			}
 			fresh := EncodeRawToBinary([]byte("GET /fresh HTTP/1.1\r\n\r\n"))
-			if handled, _ := session.HandleHeldInput(7, 7, fresh, false); !handled {
+			if !session.FeedHTTPReader(7, 7, fresh, nil) {
 				t.Fatal("fresh HTTP message was not held")
 			}
 			if survivor.GetState() != task.TaskQueued {
@@ -105,34 +105,6 @@ func (m *optionProbeConnManager) GetConnection(player types.ObjID) Connection {
 	return m.stubConnManager.GetConnection(player)
 }
 
-func TestHeldInputUsesProducerIDWithoutManagerLookup(t *testing.T) {
-	const connectionID int64 = 91
-	manager := &optionProbeConnManager{stubConnManager: stubConnManager{conn: &stubConn{id: connectionID}}}
-	session := ctxWithConnManager(manager).Session
-	if handled, _ := session.HandleHeldInput(7, connectionID, "ordinary input", false); handled {
-		t.Fatal("default input was held")
-	}
-	session.setConnectionOption(connectionID, nil, "hold-input", types.NewInt(1))
-	request := "GET / HTTP/1.1~0D~0A~0D~0A"
-	if handled, _ := session.HandleHeldInput(7, connectionID, request, false); !handled {
-		t.Fatal("producer's hold-input option was ignored")
-	}
-	if value, complete := session.prepareHTTPRead(7, connectionID, "request", nil); !complete || value.Type() != types.TYPE_MAP {
-		t.Fatalf("buffered read = %v, complete=%v", value, complete)
-	}
-	const pending = "next pending input"
-	if handled, _ := session.HandleHeldInput(7, connectionID, pending, false); !handled {
-		t.Fatal("the next input was not held")
-	}
-	session.setConnectionOption(connectionID, nil, "flush-command", types.NewStr(".flush"))
-	if handled, lines := session.HandleHeldInput(7, connectionID, ".flush", false); !handled || !reflect.DeepEqual(lines, []string{pending}) {
-		t.Fatalf("flush = %v, %q", handled, lines)
-	}
-	if manager.lookups != 0 {
-		t.Fatalf("producer-ID operations performed %d manager lookups", manager.lookups)
-	}
-}
-
 func TestReadUsesAdmittedPhysicalIDWithoutSecondLookup(t *testing.T) {
 	const connectionID int64 = 91
 	manager := &optionProbeConnManager{stubConnManager: stubConnManager{conn: &stubConn{id: connectionID}}}
@@ -160,45 +132,6 @@ func TestReadDeniedBeforeIrreversibleBoundary(t *testing.T) {
 	result := admitTestBuiltin("read", ctx, nil)
 	if result.Error != types.E_PERM || ctx.IrreversibleSideEffect {
 		t.Fatalf("denied read = %+v, irreversible = %t", result, ctx.IrreversibleSideEffect)
-	}
-}
-
-func TestPlainAndHTTPReadConsumeDistinctHeldEvents(t *testing.T) {
-	const first = "GET /first HTTP/1.1~0D~0A~0D~0A"
-	const second = "GET /second HTTP/1.1~0D~0A~0D~0A"
-	for _, httpFirst := range []bool{false, true} {
-		t.Run(map[bool]string{false: "plain first", true: "HTTP first"}[httpFirst], func(t *testing.T) {
-			session := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7}}).Session
-			session.setConnectionOption(7, nil, "hold-input", types.NewInt(1))
-			for _, line := range []string{first, second} {
-				if handled, _ := session.HandleHeldInput(7, 7, line, false); !handled {
-					t.Fatal("input was not held")
-				}
-			}
-			takePlain := func(want string) {
-				t.Helper()
-				if got, ok := session.takeHeldCommand(7); !ok || got != want {
-					t.Errorf("plain read = %q, present = %t, want %q", got, ok, want)
-				}
-			}
-			takeHTTP := func(want string) {
-				t.Helper()
-				value, complete := session.prepareHTTPRead(7, 7, "request", nil)
-				if !complete || mustStringAt(t, mustMapValue(t, value), "uri") != want {
-					t.Errorf("HTTP read = %v, complete = %t, want URI %q", value, complete, want)
-				}
-			}
-			if httpFirst {
-				takeHTTP("/first")
-				takePlain(second)
-			} else {
-				takePlain(first)
-				takeHTTP("/second")
-			}
-			if got, ok := session.takeHeldCommand(7); ok {
-				t.Errorf("held queue retained %q after both reads", got)
-			}
-		})
 	}
 }
 

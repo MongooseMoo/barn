@@ -382,20 +382,31 @@ func TestReadLineIACMidLine(t *testing.T) {
 }
 
 func TestReadLineEOFNoNewline(t *testing.T) {
-	// Partial line then EOF
-	transport := newTestTransport([]byte("partial"))
-	line, err := transport.ReadLine()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if line != "partial" {
-		t.Errorf("expected %q, got %q", "partial", line)
-	}
-
-	// Next read should give EOF
-	_, err = transport.ReadLine()
-	if err != io.EOF {
-		t.Errorf("expected io.EOF, got %v", err)
+	// ToastStunt drops a last line without a line end (network.cc pull_input).
+	for _, buffered := range []bool{false, true} {
+		transport := newTestTransport([]byte("whole\npartial"))
+		var lines []string
+		for {
+			line, complete := "", true
+			var err error
+			if buffered {
+				line, _, complete, err = transport.ReadBufferedInput()
+			} else {
+				line, err = transport.ReadLine()
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if complete {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || lines[0] != "whole" {
+			t.Errorf("buffered %v: got lines %q, want only the whole one", buffered, lines)
+		}
 	}
 }
 

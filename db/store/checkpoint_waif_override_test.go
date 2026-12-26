@@ -100,7 +100,8 @@ func TestOrdinarySnapshotDropsReplacedOverrideOfUnreadLoadedWaif(t *testing.T) {
 	name := ":a"
 	mustDefine(t, s.DirectTxn(), class, name, 1)
 	w := types.NewWaif(class, 0)
-	w.SetLoadedWaifProperty("a", types.NewInt(42), name)
+	w.SetProperty("a", types.NewInt(42))
+	w.SetLoadedWaifLayout(types.NewWaifLayout([]string{name}))
 	{
 		_, rewrite := s.SnapshotWithRoots([]types.Value{w})
 		if a, held := rewrite.Rewrite(w).GetProperty("a"); !held || a != types.NewInt(42) {

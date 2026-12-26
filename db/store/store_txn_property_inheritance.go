@@ -263,6 +263,7 @@ func (tx *StoreTxn) ReseedInheritedProperties(objID types.ObjID, oldParents []ty
 		// The view keeps the live object versions it adopted, as in
 		// ApplyStagedObjectWrites.
 		version, shapeVersion := obj.propertyVersion, obj.propertyShapeVersion
+		applyPropertyDeletes(obj, w, tx.readTS)
 		tx.replayTailWrites(obj, w)
 		obj.propertyVersion, obj.propertyShapeVersion = version, shapeVersion
 	}
@@ -387,7 +388,6 @@ func (tx *StoreTxn) propagateDefinedProperty(objID types.ObjID, name string, pro
 		child = tx.mutableFacetsOf(id, child, facetProperties)
 		child.properties.put(canonical, override)
 		key := propertyWriteKey{objID: id, name: canonical}
-		delete(tx.staged.propertyDeletes, key)
 		if write := tx.propertyWrites[key]; write != nil {
 			*write = propertyWrite{name: name, prop: override}
 		} else {
@@ -442,7 +442,6 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	_, stagedDefine := st.propertyDefines[key]
 	delete(st.propertyDefines, key)
 	delete(tx.propertyWrites, key)
-	delete(st.propertyDeletes, key)
 	if !stagedDefine {
 		// A property this txn renamed is deleted under its published name.
 		published, publishedKey := actualName, key
@@ -464,7 +463,6 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, 
 	if tx.locked {
 		return
 	}
-	st := tx.ensureStage()
 	oldName, newName := propertyNameKey(from), propertyNameKey(to)
 	tx.walkPropertyDescendants(objID, true, func(id types.ObjID, obj *Object) bool {
 		oldKey := propertyWriteKey{objID: id, name: oldName}
@@ -485,7 +483,6 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, 
 		obj.properties.put(newName, slot)
 		delete(tx.propertyWrites, oldKey)
 		tx.stageInheritedPropertyDelete(oldKey, oldName, stagedDefine)
-		delete(st.propertyDeletes, newKey)
 		lazySet(&tx.propertyWrites, newKey, &propertyWrite{name: to, prop: slot})
 		return false
 	})
@@ -532,8 +529,10 @@ func (tx *StoreTxn) inheritedSlotAbsentAtSnapshot(key propertyWriteKey) bool {
 	if tx.liveMutated || key.objID >= AnonymousIdentityBase {
 		return false
 	}
-	if tx.staged.createdObjects[key.objID] != nil {
-		return true
+	if created := tx.staged.createdObjects[key.objID]; created != nil {
+		// The commit builds on the slots the object was created with.
+		_, exists := created.properties.lookup(key.name)
+		return !exists
 	}
 	shard := ptrShard(tx)
 	tx.store.mu.RLockShard(shard)

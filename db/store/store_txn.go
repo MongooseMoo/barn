@@ -147,7 +147,7 @@ type txnMeta struct {
 	quotaSizes       map[types.CollectionSizeKey]*quotaCollectionEntry
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
-	waifClasses map[types.ObjID]*waifClassDefinitions
+	waifClasses map[types.ObjID]*types.WaifLayout
 }
 
 // lastPropWriteCache keeps the two most recently recorded local slots, so

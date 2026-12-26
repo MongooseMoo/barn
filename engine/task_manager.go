@@ -350,7 +350,7 @@ func (m *TaskManager) backgroundQueueFull(txn *dbstore.StoreTxn, programmer type
 		if queued >= limit {
 			break
 		}
-		if owner, background := t.BackgroundQueueOwner(); !background || owner != programmer {
+		if owner, background := t.BackgroundQueueOwner(); !background || owner != programmer || t.RanOnPastYin() {
 			continue
 		}
 		if row, staged := txn.StagedTaskRow(t.ID); staged && !row.Live() {

@@ -166,9 +166,8 @@ func TestTCPReadChunkRetainsPrefixOnInitialError(t *testing.T) {
 	if got != "" || !errors.Is(err, io.EOF) {
 		t.Fatalf("empty binary read = %q, %v; want EOF", got, err)
 	}
-	line, oob, err = transport.ReadInput()
-	if err != nil || oob || line != "pending" {
-		t.Fatalf("retained text read = %q, %v, %v; want pending", line, oob, err)
+	if got := transport.lineBuf.String(); got != "pending" {
+		t.Fatalf("retained text = %q; want pending", got)
 	}
 }
 

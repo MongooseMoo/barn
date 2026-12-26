@@ -19,6 +19,51 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// readSource is the queue that read() and read_http() take player's input from:
+// a connection's, or the one of a player without a connection.
+type readSource struct {
+	player                        types.ObjID
+	connectionID, lastInputTaskID int64
+	offline                       bool
+}
+
+func findReadSource(ctx *Execution, player types.ObjID) (source readSource, found bool) {
+	source.player = player
+	if conn := resolveConnection(ctx, player); conn != nil {
+		source.connectionID = conn.ConnectionID()
+		if inputConn, ok := conn.(lastInputTaskConnection); ok {
+			source.lastInputTaskID = inputConn.LastInputTaskID()
+		}
+		return source, true
+	}
+	info, offline := offlineInput(ctx, player)
+	source.lastInputTaskID, source.offline = info.LastInputTaskID, offline
+	return source, offline
+}
+
+// isOut reports that no line is left and none will come (tasks.cc is_out_of_input).
+func (source readSource) isOut(ctx *Execution) bool {
+	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
+	return source.offline && (queue == nil || !queue.HasPendingInput(source.player, source.connectionID))
+}
+
+// beginReading makes the attempt final: consuming input or registering a reader
+// cannot be replayed on a retry.
+func beginReading(ctx *Execution, builtin string) bool {
+	if !beginIrreversible(ctx, builtin) {
+		return false
+	}
+	if ctx.Context != nil {
+		ctx.IrreversibleSideEffect = true
+		// The reader observes force_input, flush_input and option writes that
+		// precede it in the same slice.
+		if len(ctx.PendingEffects) != 0 {
+			FlushPendingEffects(ctx)
+		}
+	}
+	return true
+}
+
 func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	player := ctx.Player
 	if len(args) >= 1 {
@@ -35,21 +80,11 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	} else if !ctx.IsWizard() || ctx.Task == nil {
 		return types.Err(types.E_PERM)
 	}
-	conn := resolveConnection(ctx, player)
-	var connectionID, lastInputTaskID int64
-	offline := false
-	if conn == nil {
-		_, _, lastInputTaskID, offline = offlineInput(ctx, player)
-	} else {
-		connectionID = conn.ConnectionID()
-		if inputConn, ok := conn.(lastInputTaskConnection); ok {
-			lastInputTaskID = inputConn.LastInputTaskID()
-		}
-	}
-	if len(args) == 0 && lastInputTaskID != ctx.Task.ID {
+	source, found := findReadSource(ctx, player)
+	if len(args) == 0 && source.lastInputTaskID != ctx.Task.ID {
 		return types.Err(types.E_PERM)
 	}
-	if conn == nil && !offline {
+	if !found {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -59,30 +94,19 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	if !nonblocking && (t == nil || mgr == nil) {
 		return types.Err(types.E_INVARG)
 	}
-	// Consuming input or registering a reader cannot be replayed on a retry.
-	if !beginIrreversible(ctx, "read") {
+	if !beginReading(ctx, "read") {
 		return abortedAttempt()
 	}
-	if ctx.Context != nil {
-		ctx.IrreversibleSideEffect = true
-		// A nonblocking read in the same slice observes preceding force_input,
-		// flush_input and option writes. The attempt can no longer be retried.
-		if len(ctx.PendingEffects) != 0 {
-			FlushPendingEffects(ctx)
-		}
+	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
+	defer touchInput(ctx, player, source.connectionID)()
+	if source.isOut(ctx) {
+		return types.Err(types.E_INVARG)
 	}
-	if nonblocking || offline {
-		if line, ok := ctx.Session.takeHeldCommand(player); ok {
-			return types.Ok(types.NewStr(line))
-		}
-		if queue, ok := hostOf(ctx).InputForcer.(pendingInputQueue); ok {
-			if line, found := queue.ReadPendingInput(player, connectionID); found {
+	if nonblocking {
+		if queue != nil {
+			if line, found := queue.ReadPendingInput(player, source.connectionID); found {
 				return types.Ok(types.NewStr(line))
 			}
-		}
-		if offline {
-			// No line can arrive (tasks.cc is_out_of_input).
-			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(types.NewInt(0))
 	}
@@ -92,12 +116,8 @@ func builtinRead(ctx *Execution, args []types.Value) types.Result {
 	if mgr.FindReadingTaskState(player) != nil || ctx.Session.HasPendingHTTPRead(player) {
 		return types.Err(types.E_INVARG)
 	}
-	// hold-input keeps lines from becoming commands, not from a reader
-	// (tasks.cc make_reading_task; run_ready_tasks dequeues DQ_FIRST while
-	// reading). A line held before this call is the one read() returns.
-	if line, ok := ctx.Session.takeHeldCommand(player); ok {
-		return types.Ok(types.NewStr(line))
-	}
+	// The queue gives a line that already waits to the reader once this slice
+	// has ended, past hold-input (tasks.cc make_reading_task, run_ready_tasks).
 	t.SetReadingPlayer(player)
 	t.SuspendSeconds(-1)
 
@@ -122,9 +142,11 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
 	return publishOnCommit(ctx, "flush_input", func() {
-		lines := session.FlushHeldCommands(player)
+		defer touchInput(ctx, player, connectionID)()
+		session.FlushHTTPInput(player)
+		var lines []string
 		if queue != nil {
-			lines = append(lines, queue.FlushPendingInput(player, connectionID)...)
+			lines = queue.FlushPendingInput(player, connectionID)
 		}
 		if report {
 			ReportFlushedInput(lines, func(line string) error {
@@ -155,7 +177,14 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
 		// Create the receipt only for the winning attempt, so a discarded
 		// force_input cannot leave the task waiting on an undeliverable line.
-		return publishOnCommit(ctx, "force_input", func() { forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx)) })
+		return publishOnCommit(ctx, "force_input", func() {
+			var connectionID int64
+			if conn := resolveConnection(ctx, target.ID()); conn != nil {
+				connectionID = conn.ConnectionID()
+			}
+			defer touchInput(ctx, target.ID(), connectionID)()
+			forcer.ForceInput(target.ID(), line.Str(), atFront, inputReceipt(ctx))
+		})
 	}
 	return types.Ok(types.NewInt(0))
 }

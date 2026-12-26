@@ -3,6 +3,7 @@ package server
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -19,6 +20,7 @@ func TestFlushCommandReportsAndDiscardsPendingInput(t *testing.T) {
 	rt := engine.NewRuntime(store)
 	defer rt.Stop()
 	processor := NewInputProcessor(store, rt)
+	defer processor.Stop()
 	cm := NewConnectionManager(7777)
 	processor.SetConnectionManager(cm)
 	setTestConnectionManager(rt.Session(), cm)
@@ -46,24 +48,19 @@ func TestFlushCommandReportsAndDiscardsPendingInput(t *testing.T) {
 		t.Fatalf("set flush-command: ok=%v result=%+v", ok, result)
 	}
 
-	t.Cleanup(func() {
-		processor.processInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: ".flush"})
-		rt.Session().CallByNameWithExecution("set_connection_option", execution, []types.Value{
-			types.NewObj(player), types.NewStr("hold-input"), types.NewInt(0),
-		})
-		rt.Session().CallByNameWithExecution("set_connection_option", execution, []types.Value{
-			types.NewObj(player), types.NewStr("flush-command"), types.NewStr(""),
-		})
-	})
-
-	processor.processInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: "auditflush first"})
-	processor.processInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: "auditflush second"})
-	processed := false
-	processor.ForceInput(player, "auditflush forced", false, func() { processed = true })
-	if !processed {
+	processor.Start()
+	processor.EnqueueInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: "auditflush first"})
+	processor.EnqueueInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: "auditflush second"})
+	processed := make(chan struct{})
+	processor.ForceInput(player, "auditflush forced", false, func() { close(processed) })
+	select {
+	case <-processed:
+	case <-time.After(5 * time.Second):
 		t.Fatal("held forced input did not complete its receipt")
 	}
-	processor.processInput(command.InputEvent{ConnID: conn.ID, Player: player, Line: ".FlUsH"})
+	if !processor.flushConnectionInput(conn, ".FlUsH") {
+		t.Fatal("mixed-case flush command did not match")
+	}
 
 	want := []string{
 		">> Flushing the following pending input:",
@@ -180,15 +177,13 @@ func TestSupersededConnectionDisconnectPreservesReplacementHeldInput(t *testing.
 			t.Fatalf("set %s: ok=%v result=%+v", option.name, ok, result)
 		}
 	}
-	if handled, _ := rt.Session().HandleHeldInput(player, replacement.ID, "queued after reconnect", false); !handled {
-		t.Fatal("replacement input was not held")
-	}
+	t.Cleanup(processor.Stop)
+	processor.EnqueueInput(command.InputEvent{ConnID: replacement.ID, Player: player, Line: "queued after reconnect"})
 
 	processor.processDisconnect(command.InputEvent{ConnID: oldConn.ID})
 
-	handled, flushed := rt.Session().HandleHeldInput(player, replacement.ID, ".flush", false)
-	if !handled || !reflect.DeepEqual(flushed, []string{"queued after reconnect"}) {
-		t.Fatalf("flush after stale disconnect = handled %v, lines %q", handled, flushed)
+	if flushed := processor.FlushPendingInput(player, replacement.ID); !reflect.DeepEqual(flushed, []string{"queued after reconnect"}) {
+		t.Fatalf("flush after stale disconnect = %q", flushed)
 	}
 	if got := cm.GetConnection(player); got != replacement {
 		t.Fatalf("active player connection = %v, want replacement %v", got, replacement)

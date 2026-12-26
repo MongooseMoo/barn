@@ -569,8 +569,14 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 	}
 	for key := range st.propertyDefines {
 		live := baseObject(key.objID)
-		if _, _, exists := live.properties.find(key.name); exists {
-			if _, replacing := st.propertyDefinitionDeletes[key]; !replacing && !tx.renamedAway(key) {
+		if _, prop, exists := live.properties.find(key.name); exists {
+			// The name is free if this txn took its definition away: from this
+			// object, or, for an inherited slot, from an ancestor.
+			_, replacing := st.propertyDefinitionDeletes[key]
+			if !prop.defined {
+				_, replacing = st.propertyDeletes[key]
+			}
+			if !replacing && !tx.renamedAway(key) {
 				return types.E_INVARG
 			}
 		}

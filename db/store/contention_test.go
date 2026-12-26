@@ -12,6 +12,8 @@ func TestContentionWAIF(t *testing.T) {
 	for _, reason := range []string{"value-changed", "same-value", "membership-changed", "whole-image", "entry-changed"} {
 		t.Run(reason, func(t *testing.T) {
 			s := atomicityFixture(t, 2)
+			mustDefine(t, s.DirectTxn(), 0, ":n", 0)
+			mustDefine(t, s.DirectTxn(), 0, ":data", 0)
 			s.SetConflictCensusTracking(true)
 			secret := types.NewStr("private key")
 			data := types.NewMap([][2]types.Value{{secret, types.NewInt(2)}})

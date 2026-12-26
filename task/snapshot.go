@@ -348,7 +348,7 @@ func (t *State) PersistenceSnapshotLocked() Snapshot {
 		This:                t.This,
 		ReadingPlayer:       t.ReadingPlayer,
 		IsExecSuspended:     t.IsExecSuspended && t.execReadyAt.IsZero(),
-		ExecCommandName:     t.ExecCommandName,
+		ExecCommandName:     t.execLabelLocked(),
 		IsHTTPReadSuspended: t.IsHTTPReadSuspended && !t.wokenUnrun,
 		// Only read_stdin suspends with literal-error delivery. Once queued
 		// the input belongs to the task and must survive as its wake value.

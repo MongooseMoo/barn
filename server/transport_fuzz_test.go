@@ -62,7 +62,7 @@ func readTCPFuzzInputs(t *testing.T, transport *TCPTransport, size int) ([]readI
 	defer transport.Close()
 	var inputs []readInput
 	// Each result accounts for at least one input byte, including a deferred
-	// telnet batch or a final partial line at EOF.
+	// telnet batch.
 	for calls := 0; calls <= size+1; calls++ {
 		line, oob, err := transport.ReadInput()
 		if err != nil {

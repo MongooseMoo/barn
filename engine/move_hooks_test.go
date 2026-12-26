@@ -101,3 +101,40 @@ func TestMoveHooksResumeOnOwningVM(t *testing.T) {
 		t.Fatalf("move_trace = %s, want %s", got.String(), want.String())
 	}
 }
+
+// The object moves between :accept and :exitfunc. Which :exitfunc and whether
+// :enterfunc runs follow where earlier hooks left the object.
+func TestMoveHooksFollowTheObject(t *testing.T) {
+	for name, tc := range map[string]struct{ accept, exitfunc, want string }{
+		"plain": {"return 1;", "",
+			`{1, {{"to:accept", "from"}, {"from:exitfunc", "to"}, {"to:enterfunc", "to"}}}`},
+		"exitfunc moves it away": {"return 1;", "move(args[1], #0.other);",
+			`{1, {{"to:accept", "from"}, {"from:exitfunc", "to"}, {"other:accept", "to"}, {"to:exitfunc", "other"}, {"other:enterfunc", "other"}}}`},
+		"accept moves it away": {"if (#0.once) #0.once = 0; move(args[1], #0.other); endif return 1;", "",
+			`{1, {{"to:accept", "from"}, {"other:accept", "from"}, {"from:exitfunc", "other"}, {"other:enterfunc", "other"}, {"other:exitfunc", "to"}, {"to:enterfunc", "to"}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := NewRuntime(protectedRedirectStore(t))
+			defer rt.Stop()
+			evalCallbackEnding(t, rt, `add_property(#0, "log", {}, {player, "rw"}); add_property(#0, "once", 0, {player, "rw"}); `+
+				`for name in ({"thing", "from", "to", "other"}) o = create(#-1); o.name = name; add_property(#0, name, o, {player, "rw"}); `+
+				`for hook in ({"accept", "exitfunc", "enterfunc"}) add_verb(o, {player, "rxd", hook}, {"this", "none", "this"}); `+
+				`set_verb_code(o, hook, {"#0.log = {@#0.log, {tostr(this.name, \":\", verb), args[1].location == #-1 ? \"\" | args[1].location.name}};", "return 1;"}); endfor endfor `+
+				`move(#0.thing, #0.from); `+
+				`line = verb_code(#0.to, "accept")[1]; set_verb_code(#0.to, "accept", {line, `+types.NewStr(tc.accept).String()+`}); `+
+				`set_verb_code(#0.from, "exitfunc", {line, `+types.NewStr(tc.exitfunc).String()+`}); `+
+				`#0.log = {}; #0.once = 1; return 1;`, "{1, 1}")
+			evalCallbackEnding(t, rt, `move(#0.thing, #0.to); return #0.log;`, tc.want)
+		})
+	}
+}
+
+// With no :accept to ask, only a wizard's move goes ahead.
+func TestMoveWithoutAcceptNeedsWizard(t *testing.T) {
+	rt := NewRuntime(protectedRedirectStore(t))
+	defer rt.Stop()
+	evalCallbackEnding(t, rt, `p = create(#-1); p.programmer = 1; o = create(#-1); o.owner = p; dest = create(#-1); `+
+		`add_verb(#0, {p, "rxd", "mover"}, {"this", "none", "this"}); `+
+		`set_verb_code(#0, "mover", {"try return move(args[1], args[2]); except e (ANY) return e[1]; endtry"}); `+
+		`r = #0:mover(o, dest); a = o.location; move(o, dest); return {r, a, o.location == dest};`, "{1, {E_NACC, #-1, 1}}")
+}

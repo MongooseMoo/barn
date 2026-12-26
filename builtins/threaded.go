@@ -34,14 +34,14 @@ type backgroundHandleTable struct {
 }
 
 // acquireBackgroundHandle registers one piece of background work and returns
-// the function that releases its handle when the work has finished.
-func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (release func()) {
+// it with the function that releases it when the work has finished.
+func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (handle int64, release func()) {
 	backgroundHandles.Lock()
-	handle := backgroundHandles.next
+	handle = backgroundHandles.next
 	backgroundHandles.next++
 	backgroundHandles.active[handle] = struct{}{}
 	backgroundHandles.Unlock()
-	return func() {
+	return handle, func() {
 		backgroundHandles.Lock()
 		delete(backgroundHandles.active, handle)
 		if len(backgroundHandles.active) == 0 {
@@ -85,11 +85,31 @@ func threadedCall(ctx *Execution) bool {
 	return ctx.Task != nil && ctx.CanSuspend && ctx.ThreadMode
 }
 
+// threadedCallAllowed reports whether queued_task_limit lets a threaded builtin
+// suspend its task; the call raises E_QUOTA otherwise. Toast's
+// background_suspender (background.cc) charges the programmer of the task's
+// first activation, not of the verb making the call as suspend() does.
+func threadedCallAllowed(ctx *Execution) bool {
+	withQueueSlot := hostOf(ctx).WithQueueSlot
+	if withQueueSlot == nil || ctx.Task == nil || ctx.Context == nil || !ctx.ThreadMode {
+		return true
+	}
+	programmer := ctx.Programmer
+	if _, frames := ctx.Task.CallStackProgrammer(0); frames > 1 {
+		programmer, _ = ctx.Task.CallStackProgrammer(frames - 1)
+	}
+	// The wait itself takes no place in the queue (task.State.WaitsOffQueue).
+	return withQueueSlot(ctx, programmer, func() {})
+}
+
 // backgroundValue runs the pure work of a threaded builtin (sort,
 // all_members), which returns its result or an error value. held are the
 // values the work reads, which its goroutine holds while the task is
 // suspended.
 func backgroundValue(ctx *Execution, work func() types.Value, held ...types.Value) types.Result {
+	if !threadedCallAllowed(ctx) {
+		return types.Err(types.E_QUOTA)
+	}
 	if threadedCall(ctx) {
 		return runInBackground(ctx, func() types.Result { return types.Ok(work()) }, held...)
 	}
@@ -131,18 +151,10 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	}
 	escapeFinalizers(ctx, held...)
 	t := ctx.Task
-	mgr := taskManagerOf(ctx)
-	if mgr == nil {
+	if taskManagerOf(ctx) == nil || !t.SuspendExec(task.ThreadWaitLabel, nil) {
 		return types.Err(types.E_INVARG)
 	}
-	t.SuspendSeconds(-1)
-	return deferThreadedOperation(ctx, operation, t.ResumeGenerationWithState)
-}
-
-// deferThreadedOperation starts work for an installed suspension only after
-// the publishing attempt commits. The completion callback owns its wait type.
-func deferThreadedOperation(ctx *Execution, operation func() types.Result, resume func(uint64, types.Value) (bool, task.TaskState)) types.Result {
-	gen := ctx.Task.SuspendGeneration()
+	gen := t.SuspendGeneration()
 	id := runtimeIdentity(ctx) // Capture before the task can resume on another goroutine.
 	logger := ctx.Log
 	if logger == nil {
@@ -150,7 +162,8 @@ func deferThreadedOperation(ctx *Execution, operation func() types.Result, resum
 	}
 	background := &ctx.Session.runtime.background
 	start := func() {
-		release := background.acquireBackgroundHandle()
+		handle, release := background.acquireBackgroundHandle()
+		t.SetThreadHandle(gen, handle)
 		go func() {
 			defer release()
 			metrics.AsyncStarted.Add(1)
@@ -162,7 +175,7 @@ func deferThreadedOperation(ctx *Execution, operation func() types.Result, resum
 			if result.IsError() {
 				value = types.NewErr(result.Error)
 			}
-			accepted, state := resume(gen, value)
+			accepted, state := t.CompleteExecGeneration(gen, value)
 			metrics.AsyncCompleted.Add(1)
 			if !accepted {
 				metrics.AsyncRejected.Add(1)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/types"
+	"github.com/go-regexp/pcre2"
 )
 
 func TestPcreRE2TranslateSubset(t *testing.T) {
@@ -72,6 +73,29 @@ func TestPcreRE2TranslateLiteralBrace(t *testing.T) {
 		if form, ok := pcreRE2Translate(pattern, false); !ok || form.pattern != want {
 			t.Errorf("pcreRE2Translate(%q) = %q, %v; want %q", pattern, form.pattern, ok, want)
 		}
+	}
+}
+
+// Issue #2595: Go reads a repeat count with a leading zero as literal text,
+// where PCRE2 reads it as a count, so such a pattern stays with PCRE2.
+func TestPcreRE2LeadingZeroCount(t *testing.T) {
+	for _, pattern := range []string{`(5*){055}`, `a{01}`, `a{1,05}`, `a{00,}`} {
+		if form, ok := pcreRE2Translate(pattern, false); ok {
+			t.Errorf("pcreRE2Translate(%q) = %q, want refusal", pattern, form.pattern)
+		}
+	}
+	for pattern, want := range map[string]string{`a{0}`: `a{0}`, `a{0,}`: `a{0,}`, `a{1,0}`: `a{1,0}`, `a{10,20}`: `a{10,20}`} {
+		if form, ok := pcreRE2Translate(pattern, false); !ok || form.pattern != want {
+			t.Errorf("pcreRE2Translate(%q) = %q, %v; want %q", pattern, form.pattern, ok, want)
+		}
+	}
+	ctx := newPcreIterationLimitExecution(t, types.NewInt(100))
+	for _, tc := range []struct{ pattern, subject string }{
+		{"({{h|^lb{|5*l555{j{|5*|5*{{{55{{{{(b)>){055}||5{55555|5(5b)", "jgJ/"},
+		{"x(a){02}y", "xaay"},
+		{"x(a){1,03}y", "xaaay"},
+	} {
+		pcreMatchBothEngines(t, ctx, tc.pattern, tc.subject, false, false)
 	}
 }
 
@@ -370,7 +394,23 @@ func TestPcreFuzzStopsASlowPattern(t *testing.T) {
 	subject := "\xed++++++\xff\xff\xff\x80\xbc" + strings.Repeat("\x8e", 32) + "\xf3U\x8fy\x8e\xe8\xce\x1a\xdcB\x84r\t\xed]ba \\b"
 	begun := time.Now()
 	pcreFuzzBothForms(t, pattern, subject, false, false)
-	if took := time.Since(begun); took >= 10*time.Second {
+	took := time.Since(begun)
+	// PCRE2 cannot be stopped inside one start, so a search ends within one
+	// start of its deadline. Time one start here: issue #2591 is this test
+	// taking 12.7s under the race detector, where each start of this pattern
+	// takes eight seconds or more. The fuzzer, which runs without the race
+	// detector, is what kills an input after ten seconds.
+	re, err := cachedPCREPattern(pattern, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startBegun := time.Now()
+	pcre2.Match(re.code, []byte(subject), 4, pcre2.PCRE2_ANCHORED, pcre2.NewMatchData(re.code), pcreMatchContext)
+	oneStart := time.Since(startBegun)
+	if limit := time.Second + 3*oneStart; took >= limit {
+		t.Fatalf("the input ran for %v; one start takes %v, so the 1s deadline should end it within %v", took, oneStart, limit)
+	}
+	if !raceDetector && took >= 10*time.Second {
 		t.Fatalf("the input ran for %v; the fuzzer kills it after 10s", took)
 	}
 }

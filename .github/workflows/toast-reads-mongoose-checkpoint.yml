@@ -8,6 +8,12 @@ name: Toast reads Barn's Mongoose checkpoint
 # the file, when anything differs, or when Barn kept a task in its own frame
 # form, which Toast cannot load. Going back to Toast depends on this.
 #
+# The daily and manual runs also compare the world's own
+# $porting_utils:export() (--exporter): Toast on the dump, Toast on Barn's file
+# and Barn on it must export the same world, waiting tasks with their stacks and
+# variables included. That adds 12 minutes or more, and the merge queue drops an
+# entry after 30, so no pull request, merge or push waits for it.
+#
 # The Toast is the build the live game runs (profiles/toast/mongoose-1a5957f-wsl-testdb.json;
 # docs/mongoose-conformance.md names that commit; PROMOTE_NUMBERS on), not
 # stock, the same pin toast-check.yml checks the dump's builtins against.
@@ -19,6 +25,8 @@ name: Toast reads Barn's Mongoose checkpoint
 on:
   push:
     branches: [master]
+  schedule:
+    - cron: '47 6 * * *'
   workflow_dispatch:
   # A required check on master: it runs on every pull request and in the
   # merge queue, since a required check that never reports blocks the PR.
@@ -44,7 +52,7 @@ jobs:
   # (goodput-series.yml) and the Toast commit and options.h checksum
   # (profiles/toast/mongoose-1a5957f-wsl-testdb.json), read the same way the
   # compare job reads them. The key holds their digest, since an artifact name
-  # cannot contain the fixture path's slashes. A manual dispatch always runs.
+  # cannot contain the fixture path's slashes. Daily and manual runs always run.
   tested:
     name: Check for an earlier pass
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -68,7 +76,7 @@ jobs:
           echo "$pins"
           echo "digest=$(printf '%s\n' "$pins" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: tree
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: ./.github/actions/tested-tree
         with:
           mode: check
@@ -94,11 +102,11 @@ jobs:
     needs: tested
     if: needs.tested.outputs.hit != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # Every runner this job selects provides the pinned fixture at the same path.
-    # Pull requests use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
+    # Pull requests, daily and manual runs use their own pool (PR_CHECKPOINT_RUNNER_LABELS), which can
     # include machines kept out of the workstation pool's goodput series. The
     # merge queue names the runners that hold the fixture with
     # MERGE_CHECKPOINT_RUNNER_LABELS, so its other jobs can use runners without it.
-    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && (vars.MERGE_CHECKPOINT_RUNNER_LABELS || vars.MERGE_QUEUE_RUNNER_LABELS)) || (github.event_name == 'pull_request' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'merge_group' && (vars.MERGE_CHECKPOINT_RUNNER_LABELS || vars.MERGE_QUEUE_RUNNER_LABELS)) || (github.event_name != 'push' && vars.PR_CHECKPOINT_RUNNER_LABELS) || vars.WORKSTATION_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -111,26 +119,8 @@ jobs:
           cache: ${{ runner.environment == 'github-hosted' }}
 
       # The pin is goodput-series.yml's, read from it so the two cannot drift.
-      # A new pin reaches the hosts outside the workstation through
-      # scripts/distribute_fixture.py, which the workstation runs every five
-      # minutes; the copy to every host takes about 40 minutes, so wait for it.
       - name: Copy the database and check it is the pinned one
-        run: |
-          set -euo pipefail
-          pin() { awk -v key="$1:" '$1 == key { print $2 }' .github/workflows/goodput-series.yml; }
-          fixture=$(pin FIXTURE)
-          for _ in $(seq 120); do
-            [ -e "$fixture" ] && break
-            echo "$fixture is not on $RUNNER_NAME yet; waiting for scripts/distribute_fixture.py."
-            sleep 30
-          done
-          if [ ! -e "$fixture" ]; then
-            echo "::error::$fixture did not reach $RUNNER_NAME within 60 minutes; run scripts/distribute_fixture.py check on the workstation."
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/trbd"
-          cp "$fixture" "$RUNNER_TEMP/trbd/mongoose.db"
-          echo "$(pin FIXTURE_SHA256)  $RUNNER_TEMP/trbd/mongoose.db" | sha256sum --check --quiet
+        run: bash scripts/copy-pinned-fixture.sh "$RUNNER_TEMP/trbd/mongoose.db"
 
       - name: Read Mongoose Toast pin
         id: toast-pin
@@ -144,6 +134,11 @@ jobs:
           path: toaststunt
           persist-credentials: false
 
+      # The dump calls spellcheck(). A Barn without it rewrites those verbs on
+      # load, so this Barn is built with Aspell, as the live one must be.
+      - name: Install Aspell build and dictionary dependencies
+        run: dpkg -s libaspell-dev aspell-en > /dev/null 2>&1 || bash scripts/install-ci-packages.sh libaspell-dev aspell-en
+
       - name: Build Mongoose Toast and Barn
         env:
           OPTIONS_SHA256: ${{ steps.toast-pin.outputs.options }}
@@ -154,14 +149,22 @@ jobs:
           mkdir toaststunt/build
           (cd toaststunt/build && cmake -DCMAKE_BUILD_TYPE=Release .. && cmake --build . -j2)
           go list -f '{{.ImportPath}} {{.Name}}' ./cmd/barn
-          go build -o bin/ ./cmd/barn
+          CGO_ENABLED=1 go build -tags aspell -o bin/ ./cmd/barn
 
       - name: Compare
+        env:
+          COMPARE_EXPORTS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           set -uo pipefail
           status=0
+          exporter=()
+          if [ "$COMPARE_EXPORTS" = true ]; then
+            exporter=(--exporter "$RUNNER_TEMP/trbd/mongoose.db")
+          fi
           python3 scripts/toast_reads_barn_db.py database "$RUNNER_TEMP/trbd/mongoose.db" \
-            --toast "$PWD/toaststunt/build/moo" --barn-linux bin/barn --out "$RUNNER_TEMP/trbd/out" \
+            "${exporter[@]}" \
+            --toast "$PWD/toaststunt/build/moo" --promote-numbers \
+            --barn-linux bin/barn --out "$RUNNER_TEMP/trbd/out" \
             2> "$RUNNER_TEMP/trbd/stderr.txt" || status=$?
           # The script prints every failure's reason on stdout. Its error
           # output is shown too until an engine has read the database (it then

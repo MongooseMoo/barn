@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
@@ -25,7 +26,11 @@ func TestForceInputUnderHoldInputIsReadUnquotedAndNeverFlushes(t *testing.T) {
 	processor := NewInputProcessor(store, rt)
 	cm := NewConnectionManager(7777)
 	processor.SetConnectionManager(cm)
-	setTestConnectionManager(rt.Session(), cm)
+	configureTestBuiltinHost(rt.Session(), func(host *builtins.Host) {
+		host.ConnManager = cm
+		host.InputForcer = processor
+	})
+	t.Cleanup(processor.Stop)
 	transport := newRecordingTransport("client")
 	conn := cm.NewConnectionFromTransport(transport)
 	if err := cm.SwitchPlayer(types.ObjID(-conn.ID), player); err != nil {

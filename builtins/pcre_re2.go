@@ -206,19 +206,23 @@ func pcreRE2LiteralBrace(rest string) bool {
 // on which malformed counts are literal text.
 func pcreRE2Repeat(pattern string, start int) (int, bool) {
 	i := start + 1
+	// Go reads a count with a leading zero ({055}) as literal text, where
+	// PCRE2 reads it as a count, so such a count is refused too.
 	digits := func() bool {
 		from := i
 		for i < len(pattern) && pattern[i] >= '0' && pattern[i] <= '9' {
 			i++
 		}
-		return i > from
+		return i > from && (i-from == 1 || pattern[from] != '0')
 	}
 	if !digits() {
 		return 0, false
 	}
 	if i < len(pattern) && pattern[i] == ',' {
 		i++
-		digits()
+		if i < len(pattern) && pattern[i] != '}' && !digits() {
+			return 0, false
+		}
 	}
 	if i < len(pattern) && pattern[i] == '}' {
 		return i, true

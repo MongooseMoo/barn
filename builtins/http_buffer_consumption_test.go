@@ -31,20 +31,20 @@ func TestHTTPFixedLengthParserKeepsCompletedHeaderProgress(t *testing.T) {
 		t.Run(test.kind, func(t *testing.T) {
 			state := &httpHeldInput{}
 			prefix := test.start + "X-Test: local\r\n"
-			bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)), false)
+			bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)))
 			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.pos != len(prefix) {
 				t.Fatal("parser did not retain the complete start line and first header")
 			}
-			bufferHTTPInput(state, EncodeRawToBinary([]byte("Content-Length: 5\r\n\r\nhe")), false)
+			bufferHTTPInput(state, EncodeRawToBinary([]byte("Content-Length: 5\r\n\r\nhe")))
 			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.result.state != httpHeadersComplete {
 				t.Fatal("parser did not retain completed headers while waiting for the body")
 			}
 			bodyStart := state.parser.headers.result.bodyStart
-			bufferHTTPInput(state, "ll", false)
+			bufferHTTPInput(state, "ll")
 			if _, complete := takeHTTPMessage(state, test.kind); complete || state.parser.headers.pos != bodyStart {
 				t.Fatal("parser changed its position while waiting for a fixed-length body")
 			}
-			bufferHTTPInput(state, "o", false)
+			bufferHTTPInput(state, "o")
 			got, complete := takeHTTPMessage(state, test.kind)
 			if !complete || mustStringAt(t, got, "body") != "hello" {
 				t.Fatalf("final body = %v, complete=%v", got, complete)
@@ -59,15 +59,15 @@ func TestHTTPFixedLengthParserKeepsCompletedHeaderProgress(t *testing.T) {
 func TestHTTPChunkedParserKeepsCompletedChunkProgress(t *testing.T) {
 	state := &httpHeldInput{}
 	const prefix = "POST /note HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nh"
-	bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)), false)
+	bufferHTTPInput(state, EncodeRawToBinary([]byte(prefix)))
 	if _, complete := takeHTTPMessage(state, "request"); complete || state.parser.chunks.size != 2 {
 		t.Fatal("parser did not retain the size of an incomplete chunk")
 	}
-	bufferHTTPInput(state, EncodeRawToBinary([]byte("i\r\n")), false)
+	bufferHTTPInput(state, EncodeRawToBinary([]byte("i\r\n")))
 	if _, complete := takeHTTPMessage(state, "request"); complete || string(state.parser.chunks.body) != "hi" {
 		t.Fatal("parser did not retain the completed chunk")
 	}
-	bufferHTTPInput(state, EncodeRawToBinary([]byte("1\r\n!\r\n0\r\n\r\n")), false)
+	bufferHTTPInput(state, EncodeRawToBinary([]byte("1\r\n!\r\n0\r\n\r\n")))
 	got, complete := takeHTTPMessage(state, "request")
 	if !complete || mustStringAt(t, got, "body") != "hi!" {
 		t.Fatalf("final chunked body = %v, complete=%v", got, complete)
@@ -195,22 +195,13 @@ func TestHTTPBufferedMalformedAndFrontInsertion(t *testing.T) {
 	if _, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete || len(state.buffer) != 0 {
 		t.Fatal("the parser-owned message did not drain")
 	}
-	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(valid), false); !handled {
-		t.Fatal("pending input was not intercepted")
-	}
-	front := []byte("GET /front HTTP/1.1\r\n\r\n")
-	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(front), true); !handled {
-		t.Fatal("front input was not intercepted")
-	}
-	for _, next := range [][]byte{front, valid} {
-		want, _, _ := parseHTTPMessage("request", next)
-		got, complete := session.prepareHTTPRead(7, 7, "request", nil)
-		if !complete || !got.Equal(want) {
-			t.Fatal("front insertion changed message order or values")
-		}
+	bufferHTTPInput(state, EncodeRawToBinary(valid))
+	want, _, _ = parseHTTPMessage("request", valid)
+	if got, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete || !got.Equal(want) {
+		t.Fatal("input after a drain changed value")
 	}
 	if state.buffer != nil {
-		t.Fatal("front-insert drain retained an empty buffer")
+		t.Fatal("drain retained an empty buffer")
 	}
 }
 
@@ -225,9 +216,7 @@ func TestHTTPAppendAndCancellationAfterConsumption(t *testing.T) {
 	if _, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete {
 		t.Fatal("first message did not complete")
 	}
-	if handled, _ := session.HandleHeldInput(7, 7, "Content-Length: 4~0D~0A~0D~0Abody", false); !handled {
-		t.Fatal("suffix append was not intercepted")
-	}
+	bufferHTTPInput(state, "Content-Length: 4~0D~0A~0D~0Abody")
 	got, complete := session.prepareHTTPRead(7, 7, "request", nil)
 	if !complete || mustStringAt(t, got, "uri") != "/next" || mustStringAt(t, got, "body") != "body" {
 		t.Fatal("append after consumption changed the next message")
@@ -242,9 +231,7 @@ func TestHTTPAppendAndCancellationAfterConsumption(t *testing.T) {
 	if state.buffer != nil || len(state.waiters) != 0 {
 		t.Fatal("cancellation retained consumed input")
 	}
-	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(first), false); !handled {
-		t.Fatal("fresh input was not intercepted")
-	}
+	bufferHTTPInput(state, EncodeRawToBinary(first))
 	want, _, _ := parseHTTPMessage("request", first)
 	got, complete = session.prepareHTTPRead(7, 7, "request", nil)
 	if !complete || !got.Equal(want) || state.buffer != nil {
@@ -293,14 +280,7 @@ func TestHTTPLargeAppendAfterConsumptionReleasesNewAllocation(t *testing.T) {
 		t.Fatal("first message did not complete")
 	}
 	tail := []byte("GET /unfinished")
-	if handled, _ := session.HandleHeldInput(7, 7, EncodeRawToBinary(append([]byte(body), tail...)), false); !handled {
-		t.Fatal("large suffix append was not intercepted")
-	}
-	line, queued := session.takeHeldCommand(7)
-	if !queued {
-		t.Fatal("the parser did not have pending input to claim")
-	}
-	bufferHTTPInput(state, line, false)
+	bufferHTTPInput(state, EncodeRawToBinary(append([]byte(body), tail...)))
 	allocation := state.buffer
 	if _, complete := session.prepareHTTPRead(7, 7, "request", nil); !complete {
 		t.Fatal("appended large body did not complete")
