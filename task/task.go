@@ -184,6 +184,9 @@ type State struct {
 	// the task showed while queued, and what Toast lists for it until it runs.
 	startFrame    types.ActivationFrame
 	hasStartFrame bool
+	// suspending marks a slice that has suspended the task and has not saved
+	// the locals of its activations yet. queued_tasks() lists it as running.
+	suspending bool
 	// sliceStack is the call stack the running slice last published: its
 	// state at slice start, or at its latest split-I/O checkpoint. Another
 	// task's task_stack() reads it instead of the live frames, which belong
@@ -532,6 +535,8 @@ func (t *State) setStateLocked(state TaskState) {
 		t.settlement.TaskBecameQueued(time.Time{})
 	}
 	previousReader := t.ReadWaiterLocked()
+	t.suspending = t.executionActive && !state.finished() && state != TaskRunning &&
+		(t.suspending || t.Status == TaskRunning)
 	t.Status = state
 	t.noteReadWaiterLocked(previousReader)
 	if state != TaskQueued {
@@ -553,6 +558,7 @@ func (t *State) setExecutionActiveLocked(active bool) {
 	t.executionActive = active
 	if !active {
 		t.sliceStack, t.hasSliceStack = nil, false
+		t.suspending = false
 	}
 	if changed && t.settlement != nil {
 		t.settlement.TaskExecutionChanged(active, t.readier)
@@ -791,7 +797,11 @@ func (t *State) ListedByQueuedTasks() bool {
 	}
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	switch t.Status {
+	status := t.Status
+	if t.suspending {
+		status = TaskRunning
+	}
+	switch status {
 	case TaskSuspended:
 		return true
 	case TaskQueued:
@@ -1120,6 +1130,9 @@ func (t *State) UpdateCallStackLineNumbers(lineNumbers []int) {
 // UpdateCallStackRuntimeVariableSnapshots installs immutable local snapshots.
 // Each snapshot corresponds to the activation at the same index.
 func (t *State) UpdateCallStackRuntimeVariableSnapshots(snapshots []*types.RuntimeVariableSnapshot) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	t.suspending = false
 	t.lockCallStack()
 	defer t.callStackMu.Unlock()
 	for i := 0; i < len(snapshots) && i < len(t.CallStack); i++ {
@@ -1914,7 +1927,7 @@ func (t *State) CancellationRequested() bool {
 func (t *State) ToQueuedTaskInfo(includeVariables bool) types.Value {
 	t.Mu.RLock()
 	defer t.Mu.RUnlock()
-	if t.Status != TaskRunning {
+	if t.Status != TaskRunning && !t.suspending {
 		t.lockCallStack()
 		defer t.callStackMu.Unlock()
 	}
@@ -1969,7 +1982,7 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	if t.Status.finished() {
 		return nil, false
 	}
-	if t.Status != TaskRunning {
+	if t.Status != TaskRunning && !t.suspending {
 		t.lockCallStack()
 		defer t.callStackMu.Unlock()
 	}
@@ -2018,7 +2031,7 @@ func (t *State) queuedStartLocked() time.Time {
 
 func (t *State) queuedTaskFrameLocked() types.ActivationFrame {
 	// A running task is listed as it stood when its slice started.
-	if t.Status == TaskRunning {
+	if t.Status == TaskRunning || t.suspending {
 		if t.hasStartFrame {
 			return t.startFrame
 		}
