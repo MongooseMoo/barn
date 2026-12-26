@@ -452,8 +452,8 @@ func (tx *StoreTxn) adoptRenumberOwnersLocked(live *Object, rewrite func(types.O
 // it replays the object's staged writes on the txn's private view with the
 // commit's applier. The view keeps the object versions it adopted, because later
 // reads record those and the commit validates them against the live image. The
-// slot and verb versions the replay stamps are never recorded: a read of a
-// staged slot or verb records no version (markPropertyReadKey, markVerbRead).
+// verb versions the replay stamps are never recorded: a read of a staged verb
+// records no version (markVerbRead).
 func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 	if tx == nil || tx.direct {
 		return
@@ -476,7 +476,7 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 	tx.ownFacets(objID, obj, facetsAll)
 	adopted := *obj
 	applyHeadWrites(obj, w, tx.renamesOf(objID), tx.readTS)
-	tx.applyTailWrites(obj, w, tx.readTS, true)
+	tx.replayTailWrites(obj, w)
 	obj.scalarVersion = adopted.scalarVersion
 	obj.relationshipVersion = adopted.relationshipVersion
 	obj.parentsVersion = adopted.parentsVersion
@@ -484,6 +484,25 @@ func (tx *StoreTxn) ApplyStagedObjectWrites(objID types.ObjID) {
 	obj.propertyVersion = adopted.propertyVersion
 	obj.propertyShapeVersion = adopted.propertyShapeVersion
 	obj.verbVersion = adopted.verbVersion
+}
+
+// replayTailWrites replays w on obj, a private view holding the live property
+// slots. Each slot keeps its live version, and becomes its write's orig: a
+// later write that restores orig is dropped (stagePropertySlot), and a read of
+// the slot then records that version.
+func (tx *StoreTxn) replayTailWrites(obj *Object, w *objectWrites) {
+	for _, key := range w.props {
+		write := tx.propertyWrites[key]
+		write.orig, write.hasOrig = obj.properties.lookup(key.name)
+	}
+	tx.applyTailWrites(obj, w, tx.readTS, true)
+	for _, key := range w.props {
+		if write := tx.propertyWrites[key]; write.hasOrig {
+			slot, _ := obj.properties.lookup(key.name)
+			slot.version = write.orig.version
+			obj.properties.put(key.name, slot)
+		}
+	}
 }
 
 // FlushStagedToLive applies this txn's staged decentralized writes to the LIVE store
