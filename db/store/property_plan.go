@@ -177,10 +177,11 @@ func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, 
 	_, pw := tx.writeLocalSlot(id, obj, rk.name, prop, value)
 	if pw == nil && tx.propertyWrites[propertyWriteKey(rk)] == nil {
 		// An elided set operation must still be a no-op at its place in
-		// the replay. Net cancellation of earlier writes stays exact.
+		// the replay. Net cancellation of entry edits depends on those
+		// entries only; any other net cancellation stays exact.
 		if (p.Kind == slotop.SetAdd || p.Kind == slotop.SetRemove) && prop.value.Identical(value) {
 			st.ops[len(st.ops)-1].noOp = true
-		} else {
+		} else if !st.cancelEntryEdits() {
 			tx.degradeMapKey(rk, st, DegradeProjection)
 		}
 	}
@@ -217,6 +218,30 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 	st.pending = nil
 	st.ops = append(st.ops, op)
 	st.hasDelta = true
+	return true
+}
+
+// cancelEntryEdits handles entry assignments and deletions whose net result is
+// the slot's original map, so that nothing is staged for it. Publishing nothing
+// is right while every entry they touched still holds its original value: the
+// edits become reads of those entries. It reports false, changing nothing, when
+// another kind of operation is in the replay.
+func (st *mapKeyState) cancelEntryEdits() bool {
+	for _, op := range st.ops {
+		if op.plan.Kind != slotop.AliasSet && op.plan.Kind != slotop.Delete {
+			return false
+		}
+	}
+	for _, op := range st.ops {
+		if op.plan.Kind == slotop.Delete && op.arg.Type() == types.TYPE_LIST {
+			for _, key := range op.arg.Elements() {
+				st.observe(st.baseline, key)
+			}
+			continue
+		}
+		st.observe(st.baseline, op.arg)
+	}
+	st.ops, st.hasDelta = nil, false
 	return true
 }
 
