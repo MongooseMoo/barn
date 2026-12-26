@@ -284,20 +284,21 @@ reject the resulting append history with an anomaly witness:
 | `hot-map-carry` | cloning keyed reads into the transaction renewed at a stale hot read | held map/hot-property pair |
 | `hot-memo-guard` | checking dispatch shape changes since the pre-renewal snapshot | held missing-dispatch/hot-property pair |
 | `per-chain-shape` | rejecting a changed verb list on the cached lookup path after a shape notification | held missing-dispatch/hot-property pair |
-| `property-scans` | validation of enumerated property definitions | definition enumeration/add pair |
-| `property-shapes` | validation of absent property lookup's fall-through | absent property/create pair |
+| `property-scans` | validation of the set of property values an operation read as a whole | object size/add pair |
+| `property-shapes` | validation of which property slots exist | absent property/create and definition enumeration/add pairs |
 | `verb-scans` | validation of verb-list generations | verb enumeration/add and missing-index/add pairs |
 | `verb-memo` | validation of the scanned ancestors after a memo hit | warmed dispatch/shadow pair |
 | `players-read` | validation of the numbered player set after `players()` | player promotion pair |
 | `resolution-absence` | dependencies for absent objects in ancestry walks | held callable-verb lookup/recreate pair |
 
-The append workload also runs twenty held definition and membership pairs.
+The append workload also runs twenty-one held definition and membership pairs.
 Each row has exactly one transition from `{}` to its unique token. The cases
 cover definition creation, deletion and renaming, inherited override, clearing
 and reparenting, and dispatch code replacement, shadowing, deletion and
 reparenting. The remaining cases cover numeric verb selection after an earlier
 verb is deleted, absent object and missing numeric verb observations before
-recreation or addition, membership in `players()` across a promotion, and
+recreation or addition, membership in `players()` across a promotion,
+`object_bytes()` across a property addition, and
 callable-verb lookup before and after a recycled receiver is recreated.
 The callable probe uses the task's production resolver directly so that
 the ordinary receiver validity precheck cannot mask a missing walk dependency.

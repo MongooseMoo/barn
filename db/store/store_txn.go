@@ -13,16 +13,39 @@ import (
 // objectReadSet owns the object-version dependencies discarded together at a
 // successful coarse flush. Its zero value is empty; reads allocate nil maps on demand.
 type objectReadSet struct {
-	scalarReads        flatReads[types.ObjID, uint64]
-	relationshipReads  flatReads[types.ObjID, uint64]
-	parentsReads       flatReads[types.ObjID, uint64]
-	locationReads      flatReads[types.ObjID, locationRead]
-	childrenReads      flatReads[types.ObjID, uint64]
-	propertyReads      flatReads[propertyReadKey, uint64]
+	scalarReads flatReads[types.ObjID, uint64]
+	// existenceReads are objects only known to exist: name, owner and flags
+	// may change. The value is the scalar version seen, for readPublishedAfter.
+	existenceReads    flatReads[types.ObjID, uint64]
+	relationshipReads flatReads[types.ObjID, uint64]
+	parentsReads      flatReads[types.ObjID, uint64]
+	locationReads     flatReads[types.ObjID, locationRead]
+	childrenReads     flatReads[types.ObjID, uint64]
+	propertyReads     flatReads[propertyReadKey, uint64]
+	// accessReads are slots a statement only showed to be readable: their
+	// values may change.
+	accessReads        flatReads[propertyReadKey, propertyAccess]
 	propertyScans      flatReads[types.ObjID, uint64]
 	propertyShapeScans flatReads[types.ObjID, uint64]
 	verbReads          flatReads[verbKey, uint64]
 	verbScans          flatReads[types.ObjID, uint64]
+}
+
+// propertyAccess is what reading a slot depends on besides its value. version
+// is the slot version seen, for readPublishedAfter and diagnostics.
+type propertyAccess struct {
+	owner   types.ObjID
+	perms   PropertyPerms
+	defined bool
+	version uint64
+}
+
+func accessOf(prop Property) propertyAccess {
+	return propertyAccess{owner: prop.owner, perms: prop.perms, defined: prop.defined, version: prop.version}
+}
+
+func (a propertyAccess) holds(live Property) bool {
+	return !live.clear && live.owner == a.owner && live.perms == a.perms && live.defined == a.defined
 }
 
 // txnWalkScratch holds the lazily-allocated ancestry-walk buffers and
@@ -528,7 +551,7 @@ func (tx *StoreTxn) mustValidateReads() bool {
 // readPublishedAfter reports whether any read recorded in the read set saw a
 // version published after clock. These are the versions validation checks.
 func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
-	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.relationshipReads, &tx.parentsReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
+	for _, reads := range [...]*flatReads[types.ObjID, uint64]{&tx.scalarReads, &tx.existenceReads, &tx.relationshipReads, &tx.parentsReads, &tx.childrenReads, &tx.propertyScans, &tx.propertyShapeScans, &tx.verbScans} {
 		for _, version := range reads.all {
 			if version > clock {
 				return true
@@ -542,6 +565,11 @@ func (tx *StoreTxn) readPublishedAfter(clock uint64) bool {
 	}
 	for _, version := range tx.propertyReads.all {
 		if version > clock {
+			return true
+		}
+	}
+	for _, read := range tx.accessReads.all {
+		if read.version > clock {
 			return true
 		}
 	}

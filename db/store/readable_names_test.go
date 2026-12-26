@@ -30,7 +30,7 @@ func TestSharedEnumerationLists(t *testing.T) {
 	if _, ok := old.childrenReads.get(parent); !ok {
 		t.Fatal("missing children read")
 	}
-	if _, ok := old.propertyScans.get(parent); !ok {
+	if _, ok := old.propertyShapeScans.get(parent); !ok {
 		t.Fatal("missing property scan")
 	}
 	if _, ec := old.ReadableProperties(parent, b, false); ec != types.E_PERM {
@@ -125,14 +125,19 @@ func TestReadableNamesChecksAuthorityAndMarksScans(t *testing.T) {
 				t.Fatalf("properties: %v, verbs: %v, want %v", propCode, verbCode, tc.want)
 			}
 			obj := tx.object(receiver)
-			if got, recorded := tx.scalarReads.get(receiver); !recorded || got != obj.scalarVersion {
-				t.Fatalf("scalar read = %v (%t), want %v", got, recorded, obj.scalarVersion)
+			// A wizard reads whatever the owner and flags say.
+			reads := &tx.scalarReads
+			if tc.wizard {
+				reads = &tx.existenceReads
+			}
+			if got, recorded := reads.get(receiver); !recorded || got != obj.scalarVersion {
+				t.Fatalf("object read = %v (%t), want %v", got, recorded, obj.scalarVersion)
 			}
 			allowed := tc.want == types.E_NONE
-			propVersion, propScanned := tx.propertyScans.get(receiver)
+			propVersion, propScanned := tx.propertyShapeScans.get(receiver)
 			verbVersion, verbScanned := tx.verbScans.get(receiver)
 			if propScanned != allowed || verbScanned != allowed ||
-				allowed && (propVersion != obj.propertyVersion || verbVersion != obj.verbVersion) {
+				allowed && (propVersion != obj.propertyShapeVersion || verbVersion != obj.verbVersion) {
 				t.Fatalf("property scan %v (%t), verb scan %v (%t), allowed %t", propVersion, propScanned, verbVersion, verbScanned, allowed)
 			}
 			if !allowed {

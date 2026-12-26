@@ -74,7 +74,7 @@ func TestDefineDeleteElisionRetainsDescendantDependency(t *testing.T) {
 	}
 	mustDefine(t, d, child, "probe", 2)
 	mustSet(t, tx, parent, "marker", 3)
-	mustLose(t, tx, ConflictPropertyScan)
+	mustLose(t, tx, ConflictPropertyShape)
 }
 
 // Defining a name a descendant already defines is refused, as Toast's

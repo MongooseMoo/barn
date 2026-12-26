@@ -29,7 +29,7 @@ func TestChparentDescendantConflictTracksCreatedSubtree(t *testing.T) {
 			}
 			check(false)
 			target := child
-			kind := ConflictPropertyScan
+			kind := ConflictPropertyShape
 			if change == "relationship" {
 				target, ec = direct.CreateObject([]types.ObjID{child}, 0)
 				if ec != types.E_NONE {

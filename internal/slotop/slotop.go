@@ -23,6 +23,7 @@ const (
 	Member
 	Compare
 	Length
+	Discard // the statement x.p; only shows that x.p can be read
 )
 
 func (k Kind) Writes() bool { return k >= Add && k <= AliasSet }
