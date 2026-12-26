@@ -522,8 +522,8 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"propertyScans": carried, "propertyShapeScans": carried, "verbReads": carried,
 		"verbScans": carried, "externalRead": carried, "waifs": carried, "usedVerbMemo": carried,
 		"verbMemoDisabled": carried, "usedPropMemo": carried, "propMemoDisabled": carried,
-		"overlapsHold": carried,
-		"direct":       declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
+		"overlapsHold": carried, "slotSources": carried,
+		"direct": declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
 		"lastValid": fresh, "lastFlags": fresh, // Cached pointers belong to the original snapshot.

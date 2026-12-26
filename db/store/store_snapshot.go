@@ -372,12 +372,6 @@ func snapshotObjectValue(obj *Object) *SnapshotObject {
 
 const slotPrefix = "_inherited_"
 
-// shadowedSlotPlaceholder is the name db/format's reader gives positional slot
-// i when its ancestry name repeats an earlier slot's (inheritedSlotPlaceholder).
-func shadowedSlotPlaceholder(i int) string {
-	return slotPrefix + strconv.Itoa(i)
-}
-
 // Surplus slots have no names in the file. Write them by position before
 // any other map-only properties, which retain their lexical order.
 func compareExtraSlots(a, b string) int {
@@ -570,14 +564,13 @@ func appendAncestryPropertyNames(names []string, o *Object, scratch *propertyNam
 		name := o.propOrder[i]
 		key := propertyNameKey(name)
 		if scratch.isSeen(key) {
-			// A name an earlier slot already carries (a loaded database
-			// defined it on this object and on an ancestor). The reader
-			// names this position by placeholder (db/format
-			// distinctSlotNames) and keeps its value there, so emit it
-			// at its position under that name. Leaving it to the sorted
-			// extras moved later values between slots on every reload.
-			name = shadowedSlotPlaceholder(len(names))
-			key = propertyNameKey(name)
+			// An earlier slot has the name. This one keeps its position under
+			// its shadowed key, as the reader names it (distinctSlotNames).
+			rank := 1
+			for scratch.isSeen(shadowedKey(key, rank)) {
+				rank++
+			}
+			name, key = shadowedKey(name, rank), shadowedKey(key, rank)
 		}
 		names = append(names, name)
 		scratch.seen[key] = scratch.generation

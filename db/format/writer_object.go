@@ -210,7 +210,7 @@ func (w *Writer) writeProperties(obj *store.SnapshotObject) error {
 	// Write propdef names for properties defined on this object.
 	// In self-first order, local propdefs are the leading PropDefsCount names.
 	for i := 0; i < propDefsCount; i++ {
-		if err := w.writeDBString(propNames.At(i)); err != nil {
+		if err := w.writeDBString(store.SlotPropertyName(propNames.At(i))); err != nil {
 			return err
 		}
 	}

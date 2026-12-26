@@ -510,17 +510,21 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 				images.joinHint += definer.children.len()
 			}
 		}
+		changes := definitionChanges{images: images, changed: make(map[propertyWriteKey]bool)}
 		for key, actualName := range st.propertyDefinitionDeletes {
-			s.removeInheritedPropertyLocked(images, key.objID, actualName, ts)
+			s.removeInheritedPropertyLocked(changes, key.objID, actualName, ts)
+			changes.set(key.objID, key.name, false)
 		}
 		for i := range writes.entries {
 			id := writes.entries[i].id
 			if renames := tx.renamesOf(id); len(renames) > 0 {
-				s.renameInheritedPropertiesLocked(images, id, renames, ts)
+				s.renameInheritedPropertiesLocked(changes, id, renames, ts)
+				changes.setRenamed(id, renames, true)
 			}
 		}
 		for key, def := range st.propertyDefines {
-			s.propagatePropertyToDescendantsLocked(images, key.objID, def.name, def.prop, ts)
+			s.propagatePropertyToDescendantsLocked(changes, key.objID, def.name, def.prop, ts)
+			changes.set(key.objID, key.name, true)
 		}
 	}
 	for i := range writes.entries {

@@ -205,20 +205,6 @@ func TestPropertyDefinitionMovesToDescendant(t *testing.T) {
 	}
 }
 
-// onOneBranch skips a step that would give a descendant of id a second
-// ancestor defining name: a Barn object has one slot for a name.
-func onOneBranch(id types.ObjID, name string, step movedStep) movedStep {
-	return func(tx *StoreTxn) types.ErrorCode {
-		if _, ec := tx.FindProperty(id, name); ec != types.E_NONE && tx.walkPropertyDescendants(id, false, func(_ types.ObjID, obj *Object) bool {
-			prop, held := obj.properties.lookup(name)
-			return held && !prop.defined
-		}) {
-			return types.E_INVARG
-		}
-		return step(tx)
-	}
-}
-
 // Random sequences of definition changes, refused ones included, end the same
 // in one transaction as one operation at a time.
 func TestRandomPropertyDefinitionMoves(t *testing.T) {
@@ -235,9 +221,9 @@ func TestRandomPropertyDefinitionMoves(t *testing.T) {
 				case 0, 1, 2:
 					steps = append(steps, movedDelete(id, name))
 				case 3, 4:
-					steps = append(steps, onOneBranch(id, name, movedAdd(id, name, value)))
+					steps = append(steps, movedAdd(id, name, value))
 				case 5:
-					steps = append(steps, onOneBranch(id, to, movedRename(id, name, to)))
+					steps = append(steps, movedRename(id, name, to))
 				case 6:
 					steps = append(steps, movedSet(id, name, value))
 				case 7:
