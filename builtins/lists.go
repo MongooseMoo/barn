@@ -459,14 +459,20 @@ func sortLess(a, b types.Value, natural bool) bool {
 // reverse(list) -> list
 // reverse(str) -> str
 func builtinReverse(ctx *Execution, args []types.Value) types.Result {
-	value := args[0]
+	if v, ok := reverseValue(args[0]); ok {
+		return types.Ok(v)
+	}
+	return types.Err(types.E_INVARG)
+}
+
+func reverseValue(value types.Value) (types.Value, bool) {
 	switch value.Type() {
 	case types.TYPE_LIST:
-		return types.Ok(value.Reverse())
+		return value.Reverse(), true
 	case types.TYPE_STR:
 		s := value.Str()
 		if len(s) <= 1 {
-			return types.Ok(value)
+			return value, true
 		}
 		out := make([]byte, len(s))
 		// Avoid a separate character count on short strings.
@@ -488,9 +494,9 @@ func builtinReverse(ctx *Execution, args []types.Value) types.Result {
 			}
 		}
 		// The result owns out exclusively. No writable alias survives this call.
-		return types.Ok(types.NewStr(unsafe.String(unsafe.SliceData(out), len(out))))
+		return types.NewStr(unsafe.String(unsafe.SliceData(out), len(out))), true
 	default:
-		return types.Err(types.E_INVARG)
+		return types.None, false
 	}
 }
 
@@ -947,7 +953,7 @@ func listsDescriptors() []Descriptor {
 		function("setremove", Ambient, builtinSetremove, 2, 2, 4, -1).memoized(),
 		function("is_member", Ambient, builtinIsMember, 2, 3, -1, -1, argFlag).memoized(),
 		function("sort", Ambient, builtinSort, 1, 4, 4, 4, argFlag, argFlag),
-		function("reverse", Pure, builtinReverse, 1, 1, -1),
+		function("reverse", Pure, builtinReverse, 1, 1, -1).memoized(),
 		function("unique", Pure, builtinUnique, 1, 1, 4).plainArityError().hidden().withCapability(config.BarnExtensions),
 		function("slice", Pure, builtinSlice, 1, 3, 4, -1, -1),
 		function("validate_string_lines", Pure, builtinValidateStringLines, 1, 1, 4).withCapability(config.BarnExtensions),

@@ -81,7 +81,7 @@ func (ctx *Execution) results() *resultMemo {
 // builtin call. Allow two full rotations for warming up and cap the credit
 // so a formerly hot site reacts to changing inputs.
 func (s *memoSite) hit() {
-	if s.entry.unaryValue != nil {
+	if s.entry.unaryValue != nil && s.entry.sig.ArgTypes[0] == int64(types.TYPE_FLOAT) {
 		s.debt -= min(s.debt, 1)
 	} else {
 		s.debt -= min(s.debt, 4)
@@ -165,6 +165,11 @@ func (m *resultMemo) remember(fn *builtinEntry, args []types.Value, value types.
 	if value.IsNone() || value.IsUnbound() || value.MayHoldFinalizable() {
 		return
 	}
+	// Unary operations can return the original storage without building a
+	// result. Leave those slots free and count the call toward bypass.
+	if len(args) == 1 && value.SharesStorage(args[0]) {
+		return
+	}
 	// Do not introduce GC roots for anonymous objects or WAIFs, even via
 	// an argument whose result is a scalar.
 	remaining := 16*1024 - types.ValueBytes(value)
@@ -244,18 +249,16 @@ func (site *memoSite) implementation() BuiltinFunc {
 }
 
 func (e *builtinEntry) callUnary(m *resultMemo, site *memoSite, arg types.Value) (types.Value, bool) {
-	// A native FLOAT -> FLOAT call has no quota or promotion dependency.
-	for i := range m.entries {
-		p := &m.entries[i]
-		if p.fn == e && p.argc == 1 && p.args[0] == arg {
-			site.hit()
-			return p.result, true
-		}
+	// Native unary calls do not depend on quotas or numeric promotion.
+	args := []types.Value{arg}
+	if v, ok := m.lookup(e, args); ok {
+		site.hit()
+		return v, true
 	}
 	admit := site.miss()
 	v, ok := e.unaryValue(arg)
 	if ok && admit {
-		m.put(e, []types.Value{arg}, v)
+		m.remember(e, args, v)
 	}
 	return v, ok
 }

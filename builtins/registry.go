@@ -369,7 +369,7 @@ func (c *RepeatableCall) DirectUnary() func(types.Value) (types.Value, bool) {
 // which reports that outcome.
 func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, bool) {
 	site := c.site
-	if site != nil && len(args) == 1 && site.entry.unaryValue != nil && args[0].Type() == types.TYPE_FLOAT {
+	if site != nil && len(args) == 1 && site.entry.unaryValue != nil && (args[0].Type() == types.TYPE_FLOAT || c.anyTypes) {
 		value, ok := site.entry.callUnary(ctx.memo, site, args[0])
 		if site.skip != 0 {
 			c.unary, c.site = site.entry.unaryValue, nil
@@ -381,17 +381,16 @@ func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, 
 			return types.None, false
 		}
 	}
-	var result types.Result
-	if site == nil {
-		result = c.fn(ctx, args)
-	} else {
-		result = site.implementation()(ctx, args)
-		if site.skip != 0 {
-			if len(args) == 1 {
-				c.unary = site.entry.unaryValue
-			}
-			c.site = nil
+	fn := c.fn
+	if site != nil {
+		fn = site.implementation()
+	}
+	result := fn(ctx, args)
+	if site != nil && site.skip != 0 {
+		if len(args) == 1 {
+			c.unary = site.entry.unaryValue
 		}
+		c.site = nil
 	}
 	if result.Flow != types.FlowNormal || result.Val.IsNone() || ctx.ConflictRetryRequested {
 		return types.None, false
@@ -520,7 +519,7 @@ func (s *Session) TryUnaryWithExecution(id int, ctx *taskpkg.Context, arg types.
 		(entry.determinism != Pure && ctx.ReplayTape != nil) {
 		return types.None, false
 	}
-	if execution != nil && execution.Context == ctx && execution.Session == s && arg.Type() == types.TYPE_FLOAT {
+	if entry.memoize && execution != nil && execution.Context == ctx && execution.Session == s && (arg.Type() == types.TYPE_FLOAT || entry.sig.ArgTypes[0] == argAny) {
 		if site := entry.admitMemo(execution, 1); site != nil {
 			return entry.callUnary(execution.memo, site, arg)
 		}

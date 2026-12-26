@@ -72,6 +72,51 @@ func TestBuiltinMemoDispatch(t *testing.T) {
 	}
 }
 
+func TestBuiltinMemoNativeCollections(t *testing.T) {
+	ctx := newTestExecution()
+	size, _ := ctx.Registry.GetID("value_bytes")
+	reverse, _ := ctx.Registry.GetID("reverse")
+	list := types.NewList([]types.Value{types.NewInt(1), types.NewInt(2)})
+	try := func(id int, v types.Value) (types.Value, bool) {
+		return ctx.Session.TryUnaryWithExecution(id, ctx.Context, v, ctx)
+	}
+	if got, ok := try(size, list); !ok || got.Int() != int64(types.ValueBytes(list)) || ctx.memo != nil {
+		t.Fatal("plain list size should need no result cache")
+	}
+	for _, v := range []types.Value{types.NewWaif(1, 2), types.NewAnon(3)} {
+		if _, ok := try(size, types.NewList([]types.Value{v})); ok {
+			t.Fatal("sizing must defer to the transaction")
+		}
+	}
+	got, ok := try(reverse, list)
+	if !ok || got.Get(1).Int() != 2 || got.Get(2).Int() != 1 {
+		t.Fatal("native reverse")
+	}
+	r, ok := ctx.Session.CallByNameWithExecution("reverse", ctx, []types.Value{list})
+	if !ok || !r.Val.SharesStorage(got) {
+		t.Fatal("ordinary call did not reuse native result")
+	}
+	if _, ok := try(reverse, types.NewInt(3)); ok {
+		t.Fatal("invalid argument must return to dispatch")
+	}
+	if got, ok := try(reverse, types.NewStr("aé")); !ok || got.Str() != "éa" {
+		t.Fatal("native string reversal")
+	}
+}
+
+func TestBuiltinMemoUnchangedStorage(t *testing.T) {
+	ctx := newTestExecution()
+	reverse, _ := ctx.Registry.Get("reverse")
+	for _, v := range []types.Value{types.NewStr("x"), types.NewList([]types.Value{types.NewInt(7)})} {
+		if r := reverse(ctx, []types.Value{v}); r.Val != v || ctx.memo.next != 0 {
+			t.Fatal("retained an unchanged input")
+		}
+	}
+	if r := reverse(ctx, []types.Value{types.NewStr("xyz")}); r.Val.Str() != "zyx" || ctx.memo.next != 1 {
+		t.Fatal("lost reuse when the implementation produces a new value")
+	}
+}
+
 func TestBuiltinMemoSelfComparison(t *testing.T) {
 	ctx := newTestExecution()
 	id, _ := ctx.Registry.GetID("equal")

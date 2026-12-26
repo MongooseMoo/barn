@@ -29,7 +29,8 @@ func (vm *VM) fastUnaryBuiltin(frame *StackFrame, id, pc int) bool {
 		return false
 	}
 	arg := vm.Stack[vm.SP-1]
-	if arg.Type() == types.TYPE_FLOAT {
+	switch arg.Type() {
+	case types.TYPE_FLOAT, types.TYPE_LIST, types.TYPE_STR:
 		if vm.builtinExec == nil {
 			vm.builtinExecution()
 		}
