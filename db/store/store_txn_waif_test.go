@@ -991,3 +991,26 @@ func TestWaifEntryReadSurvivesBoundaryAfterOtherEntryChanged(t *testing.T) {
 		}
 	}
 }
+
+// Another commit may change a field of a WAIF this task has not read yet. The
+// boundary accepts that, so a read after it must return the new value.
+func TestWaifFieldFirstReadAfterBoundaryIsCurrent(t *testing.T) {
+	s := atomicityFixture(t, 2)
+	for _, name := range []string{":n", ":other"} {
+		requireNone(t, "define", s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(0), 0, PropRead|PropWrite, false, true)))
+	}
+	w := types.NewWaif(0, 0)
+	requireNone(t, "seed n", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(5)))
+	requireNone(t, "seed other", s.DirectTxn().SetWaifProperty(w, "other", types.NewInt(5)))
+	tx := s.BeginSnapshot(0)
+	defer func() { tx.Release() }()
+	_, _, ec := tx.WaifProperty(w, "other")
+	requireNone(t, "read other", ec)
+	requireNone(t, "change n", s.DirectTxn().SetWaifProperty(w, "n", types.NewInt(6)))
+	next, _, ec := tx.CommitAndRenewCarryingReads()
+	requireNone(t, "boundary", ec)
+	tx = next
+	waifNumber(t, tx, w, 6)
+	requireNone(t, "write", tx.SetWaifProperty(w, "n", types.NewInt(7)))
+	requireNone(t, "commit", tx.Commit())
+}

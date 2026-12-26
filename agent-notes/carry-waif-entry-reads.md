@@ -1,4 +1,4 @@
-# Carry a WAIF entry read across the irreversible boundary at the version it validated
+# Carry WAIFs across the irreversible boundary at their current image
 
 Plan: "Run in-game test suites on both servers from the same save; fix differences"
 
@@ -22,6 +22,12 @@ read of the whole field but kept the old image, so the field's version could
 never match again. Ordinary properties already refresh theirs
 (`carryBoundaryMapKeys`). The carried image is now the current one, after
 checking it against the same dependencies.
+
+The same stale image also served fields the task had not read yet: a field
+another commit changed before the boundary read as its old value afterwards, and
+the final commit failed on it. The diagnostic run `why1` showed this for the
+SQLite handle WAIF's `txn_task`. Every carried image is refreshed now, not only
+those with entry reads (`TestWaifFieldFirstReadAfterBoundaryIsCurrent`).
 
 ## Surprises
 

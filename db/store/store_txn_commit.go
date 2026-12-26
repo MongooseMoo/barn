@@ -207,11 +207,9 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	next.carryBoundaryMapKeys(mapKeys)
 	next.waifs = tx.waifs
 	for _, image := range next.waifs {
-		if len(image.projection) == 0 {
-			continue
-		}
-		// An entry read may have validated against a later version of the
-		// field. The whole read it becomes depends on that version.
+		// Another commit may have changed a field this transaction has not
+		// read, or another entry of a map it read an entry of. Later reads
+		// must see that change and depend on its version.
 		if live, ok := image.value.WaifImageAt(next.store.waifs.domain, next.readTS); ok {
 			if _, stale := image.fieldConflict(live, true); stale == "" {
 				image.base = live
