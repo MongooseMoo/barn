@@ -98,25 +98,24 @@ func TestWaifOwnerReservationOutlivesItsRememberedWaif(t *testing.T) {
 		}
 		t.Fatal("unreachable WAIF was not collected")
 	}
-	register := func() (types.Value, types.WeakWaif) {
-		w := types.NewWaif(57, owner)
-		s.RegisterWaif(57, w)
-		return w, w.WeakWaif()
+	held := make([]types.Value, 2)
+	weaks := make([]types.WeakWaif, 2)
+	for i := range held {
+		held[i] = types.NewWaif(57, owner)
+		weaks[i] = held[i].WeakWaif()
+		s.RegisterWaif(57, held[i])
 	}
-	first, firstWeak := register()
-	second, secondWeak := register()
-	runtime.KeepAlive(first)
-	first = types.None
-	collect(firstWeak)
+	held[0] = types.None
+	collect(weaks[0])
 	if !s.waifSlotReserved(owner) {
 		t.Fatal("number was free while its owner still had a live WAIF")
 	}
-	if remembered := s.waifRegistryFor(57).owners[owner]; remembered != secondWeak {
+	if remembered := s.waifRegistryFor(57).owners[owner]; remembered != weaks[1] {
 		t.Fatal("the live WAIF was not remembered")
 	}
-	runtime.KeepAlive(second)
-	second = types.None
-	collect(secondWeak)
+	runtime.KeepAlive(held)
+	held[1] = types.None
+	collect(weaks[1])
 	if s.waifSlotReserved(owner) {
 		t.Fatal("number stayed reserved after its owner's last WAIF")
 	}
