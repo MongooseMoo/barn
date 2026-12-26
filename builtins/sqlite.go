@@ -29,6 +29,7 @@ type sqliteHandle struct {
 	id      int64
 	path    string
 	options int64 // sqlite_open's option bits (sqlite_raw.go)
+	int64s  bool  // integer parameters keep all 64 bits (SQLITE_INT64)
 	runtime *sessionRuntime
 	db      *sql.DB
 	conn    *sql.Conn
@@ -586,6 +587,7 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 		return fail(err.Error())
 	}
 	handle.db = db
+	handle.int64s = ctx.RuntimeOptions.SQLiteInt64
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 

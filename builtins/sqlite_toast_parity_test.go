@@ -181,6 +181,17 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 	if got := limit(9, -1); got != 250000 {
 		t.Errorf("LIMIT_VARIABLE_NUMBER = %d, want 250000", got)
 	}
+	limit(7, 1)
+	for _, tc := range []struct{ query, want string }{
+		{"ATTACH DATABASE ':memory:' AS a", "{}"},
+		{"ATTACH DATABASE ':memory:' AS b", `"too many attached databases - max 1"`},
+		{"ATTACH DATABASE '/nonexistent/x.db' AS b", `"too many attached databases - max 1"`},
+		{"PRAGMA database_list", `{{0, "main", ""}, {2, "a", ""}}`},
+	} {
+		if got := sqliteRunText(t, ctx, h, tc.query); got != tc.want {
+			t.Errorf("%s = %s, want %s", tc.query, got, tc.want)
+		}
+	}
 	limit(0, 3)
 	for _, tc := range []struct{ got, want string }{
 		{sqliteRunText(t, ctx, h, "SELECT 'abcdef'"), `"string or blob too big"`},
@@ -190,5 +201,17 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 		if tc.got != tc.want {
 			t.Errorf("LIMIT_LENGTH 3: got %s, want %s", tc.got, tc.want)
 		}
+	}
+}
+
+// Expected values are Mongoose's ToastStunt's.
+func TestSqliteInt64KeepsWholeIntegers(t *testing.T) {
+	ctx := sqliteWizardCtx()
+	defer sqliteCloseAllHandles(ctx)
+	ctx.RuntimeOptions.SQLiteInt64 = true
+	h := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})))
+	got := sqliteExecText(t, ctx, h, "SELECT ?, typeof(?1), ?, ?", types.NewInt(2147483648), types.NewInt(-9223372036854775807), types.NewInt(5))
+	if want := `{{2147483648, "integer", -9223372036854775807, 5}}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }

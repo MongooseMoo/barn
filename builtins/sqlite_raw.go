@@ -244,8 +244,9 @@ func sqliteQueryRows(program *sqlitePreparation, stmt uintptr, rows []types.Valu
 // sqliteBindParameter binds one sqlite_execute parameter as
 // sqlite_execute_thread_callback does (sqlite.cc:386-407): STR, INT, FLOAT
 // and OBJ ("#N" text) are bound, every other type is left unbound, which is
-// NULL. An INT keeps its low 32 bits. Bind failures are ignored, as in Toast.
-func sqliteBindParameter(tls *libc.TLS, stmt uintptr, index int32, value types.Value) {
+// NULL. An INT keeps its low 32 bits unless int64s is set. Bind failures are
+// ignored, as in Toast.
+func sqliteBindParameter(tls *libc.TLS, stmt uintptr, index int32, value types.Value, int64s bool) {
 	bindText := func(s string) {
 		text := sqliteCString(tls, s)
 		if text == 0 {
@@ -258,10 +259,14 @@ func sqliteBindParameter(tls *libc.TLS, stmt uintptr, index int32, value types.V
 	case types.TYPE_STR:
 		bindText(value.Str())
 	case types.TYPE_INT:
-		// sqlite3_bind_int takes a C int: Toast keeps only the low 32 bits
-		// of the MOO integer (sqlite.cc:394), so 2147483648 binds as
-		// -2147483648.
-		sqlite3.Xsqlite3_bind_int(tls, stmt, index, int32(value.Int()))
+		number := value.Int()
+		if !int64s {
+			// sqlite3_bind_int takes a C int: Toast keeps only the low 32 bits
+			// of the MOO integer (sqlite.cc:394), so 2147483648 binds as
+			// -2147483648.
+			number = int64(int32(number))
+		}
+		sqlite3.Xsqlite3_bind_int64(tls, stmt, index, number)
 	case types.TYPE_FLOAT:
 		sqlite3.Xsqlite3_bind_double(tls, stmt, index, value.Float())
 	case types.TYPE_OBJ:
@@ -291,7 +296,7 @@ func sqliteRawExecute(program *sqlitePreparation, params []types.Value, options 
 		return types.Result{}, false
 	}
 	for i, param := range params {
-		sqliteBindParameter(tls, stmt, int32(i+1), param)
+		sqliteBindParameter(tls, stmt, int32(i+1), param, program.handle.int64s)
 	}
 
 	program.observeStatement(stmt)
