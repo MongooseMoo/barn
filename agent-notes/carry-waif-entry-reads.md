@@ -23,6 +23,12 @@ never match again. Ordinary properties already refresh theirs
 (`carryBoundaryMapKeys`). The carried image is now the current one, after
 checking it against the same dependencies.
 
+## Surprises
+
+Master rewrote WAIF property layouts while this was open: a WAIF now drops a
+property its class does not define, so a test must define what it stores.
+The rerun `three1` on the cluster is this branch plus the replay fix on master.
+
 ## Next step
 
 Merge once CI is green.
