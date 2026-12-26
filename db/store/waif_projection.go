@@ -34,7 +34,7 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 		st = &mapKeyState{name: name, baseline: v}
 		lazySet(&image.projection, name, st)
 	}
-	if st.hasPendingBase && (base || p != nil && p.Kind.Writes()) || st.pending != nil || len(st.ops) >= 8 {
+	if st.hasPendingBase && (base || p != nil && p.Kind.Writes()) || st.pending != nil || len(st.ops) >= maxProjectionOps {
 		return types.None, false
 	}
 	if st.hasDelta && v.Type() == types.TYPE_MAP && st.hasNestedWrite() {
