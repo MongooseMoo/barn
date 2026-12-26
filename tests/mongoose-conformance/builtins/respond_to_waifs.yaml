@@ -1,0 +1,64 @@
+name: respond_to_waifs
+description: >
+  Mongoose's ToastStunt looks a waif's verb up on its class, as a verb call on
+  the waif does, and always returns the definer and names.
+requires:
+  builtins: [respond_to, new_waif, create, recycle, add_verb]
+tests:
+  - name: a_waif_answers_for_its_class
+    skip_if: "not option.RESPOND_TO_WAIFS"
+    permission: wizard
+    steps:
+      - run: |
+          base = create($nothing);
+          c = create(base);
+          add_verb(base, {player, "xd", ":look :pe*er"}, {"this", "none", "this"});
+          add_verb(c, {player, "xd", "plain"}, {"this", "none", "this"});
+          add_verb(c, {player, "r", ":hidden"}, {"this", "none", "this"});
+          add_verb(c, {player, "xd", "new"}, {"this", "none", "this"});
+          set_verb_code(c, "new", {"return new_waif();"});
+          w = c:new();
+          try
+            return {respond_to(w, "look") == {base, ":look :pe*er"}, respond_to(w, "plain"), respond_to(w, "hidden"), respond_to(w, "nothing"), respond_to(c, "look"), respond_to(c, "plain") == {c, "plain"}};
+          finally
+            recycle(c);
+            recycle(base);
+          endtry
+        expect:
+          value: [1, 0, 0, 0, 0, 1]
+
+  - name: a_waif_whose_class_is_gone_raises_e_invarg
+    skip_if: "not option.RESPOND_TO_WAIFS"
+    permission: wizard
+    steps:
+      - run: |
+          c = create($nothing);
+          add_verb(c, {player, "xd", "new"}, {"this", "none", "this"});
+          set_verb_code(c, "new", {"return new_waif();"});
+          w = c:new();
+          recycle(c);
+          return respond_to(w, "look");
+        expect:
+          error: E_INVARG
+
+  - name: an_unreadable_object_still_names_the_definer
+    skip_if: "not option.RESPOND_TO_WAIFS"
+    permission: wizard
+    steps:
+      - run: |
+          target = create($nothing);
+          target.r = 0;
+          add_verb(target, {player, "xd", "secret"}, {"this", "none", "this"});
+          other = create($nothing);
+          other.programmer = 1;
+          other.owner = other;
+          add_verb(other, {other, "xd", "probe"}, {"this", "none", "this"});
+          set_verb_code(other, "probe", {"return respond_to(@args);"});
+          try
+            return other:probe(target, "secret") == {target, "secret"};
+          finally
+            recycle(target);
+            recycle(other);
+          endtry
+        expect:
+          value: 1

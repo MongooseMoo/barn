@@ -220,6 +220,7 @@ are comments. An unknown or repeated key stops startup. There are examples in
 | `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)`, from Mongoose's ToastStunt fork |
 | `PROTECT_WAIF_SLOTS` | `0` | Don't reuse an object number while a WAIF's owner or class refers to it |
 | `SQLITE_INT64` | `0` | Pass integers to `sqlite_execute()` in full, as Mongoose's ToastStunt does; stock ToastStunt keeps only the low 32 bits |
+| `RESPOND_TO_WAIFS` | `0` | `respond_to()` accepts WAIFs and always returns the definer and names, as in Mongoose's ToastStunt; stock ToastStunt raises `E_INVARG` for a WAIF |
 | `WASM_DIRECTORY` | empty | Directory of WebAssembly builtins, same as `--wasm-dir` |
 | `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
 | `WEBSOCKET_COMPRESSION` | `0` | Compress WebSocket messages; costs about 1.2 MB per connection |

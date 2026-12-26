@@ -21,6 +21,7 @@
     "feature.tasks": true,
     "option.OUTBOUND_NETWORK": true,
     "option.PROMOTE_NUMBERS": true,
+    "option.RESPOND_TO_WAIFS": true,
     "feature.ast": true,
     "runtime.arch_bits": 64
   },
