@@ -459,7 +459,8 @@ func (c *Controller) dispatchLocked() {
 		// Under sustained contention, give one bounded periodic turn per pool
 		// width of grants to the oldest continuously eligible principal that
 		// has been bypassed for at least one width, rotating ties by its last
-		// grant and choosing its oldest eligible request.
+		// grant and choosing the oldest eligible request of the class whose
+		// turn it is.
 		var aged *principal
 		var oldest, agedLast uint64
 		if c.sequence-c.lastAged >= width {
@@ -488,6 +489,15 @@ func (c *Controller) dispatchLocked() {
 			}
 			b := c.queue[best]
 			if aged != nil {
+				// A player's own background work can use up the principal's
+				// service. Its commands still get their weighted part of these
+				// turns instead of waiting out that older backlog.
+				if q.key.Class != b.key.Class {
+					if less(p.classes[q.key.Class], p.classes[b.key.Class]) {
+						best = i
+					}
+					continue
+				}
 				// For a principal whose tasks mostly outlast a quantum, finish
 				// its already-open paused segments before starting more long
 				// transactions that would pile up open snapshots and retries.

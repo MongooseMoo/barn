@@ -336,3 +336,52 @@ func TestBypassAgedOrderSkipsAlreadyQueuedPrincipal(t *testing.T) {
 		t.Fatalf("AgedOrder = %v, want [1] (skipping already-queued principal 100)", got)
 	}
 }
+
+// TestAgedTurnRunsAPlayersInputBeforeItsOldBackground verifies that a player
+// whose own background work has run up the principal's service still gets its
+// commands run on the principal's aged turns. Taking the oldest request there
+// left #249 of the Mongoose dump, who owns two busy services, waiting over ten
+// seconds for one command.
+func TestAgedTurnRunsAPlayersInputBeforeItsOldBackground(t *testing.T) {
+	const width = 4
+	c := New(Options{Limit: width})
+	cheap := func() *Reservation {
+		t.Helper()
+		r, err := c.Acquire(t.Context(), Key{Principal: 1, Class: Input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	active := []*Reservation{cheap()}
+	r, err := c.Acquire(t.Context(), Key{Principal: 249, Class: Background})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Finish(10*time.Second, 0)
+	for len(active) < width {
+		active = append(active, cheap())
+	}
+
+	const backlog = 10
+	for range backlog {
+		c.Enqueue(Key{Principal: 249, Class: Background})
+	}
+	command := c.Enqueue(Key{Principal: 249, Class: Input})
+
+	// Another player's cheap input keeps every slot contended.
+	for grants := 1; grants <= 3*width; grants++ {
+		next := c.Enqueue(Key{Principal: 1, Class: Input})
+		active[0].Finish(time.Microsecond, 0)
+		active = active[1:]
+		select {
+		case <-command.Ready():
+			return
+		case r := <-next.Ready():
+			active = append(active, r)
+		default:
+			t.Fatalf("grant %d went to the player's old background work, not to its waiting command", grants)
+		}
+	}
+	t.Fatalf("the command was not granted in %d grants", 3*width)
+}
