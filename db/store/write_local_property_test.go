@@ -44,6 +44,7 @@ type stagedWrite struct {
 // and later reads in the transaction depend on.
 type txnRecord struct {
 	scalarReads, propertyScans, propertyShapeScans map[types.ObjID]uint64
+	existenceReads                                 map[types.ObjID]uint64
 	propertyReads                                  map[propertyReadKey]uint64
 	owned                                          map[types.ObjID]objectFacets
 	writes                                         map[propertyWriteKey]stagedWrite
@@ -57,6 +58,7 @@ func recordTxn(tx *StoreTxn) txnRecord {
 	}
 	return txnRecord{
 		scalarReads:        tx.scalarReads.cloneMap(),
+		existenceReads:     tx.existenceReads.cloneMap(),
 		propertyScans:      tx.propertyScans.cloneMap(),
 		propertyShapeScans: tx.propertyShapeScans.cloneMap(),
 		propertyReads:      tx.propertyReads.cloneMap(),
@@ -74,6 +76,8 @@ func (r txnRecord) differs(o txnRecord) string {
 	switch {
 	case !sameIDMap(r.scalarReads, o.scalarReads):
 		return "scalarReads"
+	case !sameIDMap(r.existenceReads, o.existenceReads):
+		return "existenceReads"
 	case !sameIDMap(r.propertyScans, o.propertyScans):
 		return "propertyScans"
 	case !sameIDMap(r.propertyShapeScans, o.propertyShapeScans):

@@ -53,6 +53,7 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 		}
 	case p.Escapes:
 		return types.None, false
+	case p.Kind == slotop.Discard: // the state alone shows it can be read
 	case p.Kind == slotop.AliasRead || p.Kind == slotop.Presence:
 		if v.Type() != types.TYPE_MAP {
 			return types.None, false

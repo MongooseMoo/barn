@@ -28,11 +28,13 @@ func (s *Store) BeginSnapshotAfter(prev *StoreTxn) *StoreTxn {
 
 func (tx *StoreTxn) takeStorage(prev *StoreTxn) {
 	tx.scalarReads.takeStorage(&prev.scalarReads)
+	tx.existenceReads.takeStorage(&prev.existenceReads)
 	tx.relationshipReads.takeStorage(&prev.relationshipReads)
 	tx.parentsReads.takeStorage(&prev.parentsReads)
 	tx.childrenReads.takeStorage(&prev.childrenReads)
 	tx.locationReads.takeStorage(&prev.locationReads)
 	tx.propertyReads.takeStorage(&prev.propertyReads)
+	tx.accessReads.takeStorage(&prev.accessReads)
 	tx.propertyScans.takeStorage(&prev.propertyScans)
 	tx.propertyShapeScans.takeStorage(&prev.propertyShapeScans)
 	tx.verbReads.takeStorage(&prev.verbReads)

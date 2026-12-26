@@ -99,14 +99,20 @@ func (tx *StoreTxn) markResolutionAbsence(id types.ObjID, obj *Object) {
 	}
 }
 
-// markExistenceRead records that validity depends on the same object image or
-// on there still being no valid object at this id.
+// markExistenceRead records that there is a valid object at this id, or that
+// there is none. A reader of its name, owner or flags marks a scalar read too.
 func (tx *StoreTxn) markExistenceRead(objID types.ObjID, obj *Object, exists bool) {
 	if isolationprobe.Fault("valid-reads") {
 		return
 	}
 	if exists {
-		tx.markObjectScalarRead(objID, obj)
+		if tx.readOnlyMode || tx.live() {
+			return
+		}
+		if _, read := tx.existenceReads.get(objID); !read {
+			tx.existenceReads.set(objID, obj.scalarVersion)
+			tx.resourceAccess(ConflictScalar, objID, "", false)
+		}
 		return
 	}
 	if tx.readOnlyMode || tx.live() || objID < 0 {

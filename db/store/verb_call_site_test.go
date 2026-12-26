@@ -151,7 +151,7 @@ func TestVerbCallScalarObservations(t *testing.T) {
 			t.Fatal("repeated call changed scalar answers")
 		}
 	}
-	if _, ok := tx.scalarReads.get(2); !ok {
+	if _, ok := tx.existenceReads.get(2); !ok {
 		t.Fatal("receiver omitted from validation")
 	}
 	if _, ok := tx.scalarReads.get(1); !ok {

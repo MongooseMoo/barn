@@ -70,11 +70,13 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 
 	footprint := tx.writesByObject()
 	scalarReads := cloneBoundaryReads(tx.scalarReads)
+	existenceReads := cloneBoundaryReads(tx.existenceReads)
 	relationshipReads := cloneBoundaryReads(tx.relationshipReads)
 	parentsReads := cloneBoundaryReads(tx.parentsReads)
 	childrenReads := cloneBoundaryReads(tx.childrenReads)
 	locationReads := cloneBoundaryReads(tx.locationReads)
 	propertyReads := cloneBoundaryReads(tx.propertyReads)
+	accessReads := cloneBoundaryReads(tx.accessReads)
 	propertyScans := cloneBoundaryReads(tx.propertyScans)
 	propertyShapeScans := cloneBoundaryReads(tx.propertyShapeScans)
 	verbReads := cloneBoundaryReads(tx.verbReads)
@@ -113,6 +115,7 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			live := store.liveObjectLocked(id)
 			if !validLiveObject(live) {
 				delete(scalarReads, id)
+				delete(existenceReads, id)
 				delete(relationshipReads, id)
 				delete(parentsReads, id)
 				delete(locationReads, id)
@@ -171,6 +174,16 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 				}
 			}
 		}
+		for key := range accessReads {
+			if w := footprint.get(key.objID); w != nil {
+				delete(accessReads, key)
+				if w.img != nil {
+					if prop, ok := w.img.properties.lookup(key.name); ok {
+						accessReads[key] = accessOf(prop)
+					}
+				}
+			}
+		}
 		for key := range verbReads {
 			w := footprint.get(key.objID)
 			if w == nil {
@@ -189,12 +202,14 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 
 	next.carriedReads = true
 	next.scalarReads.more = scalarReads
+	next.existenceReads.more = existenceReads
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads.more = relationshipReads
 	next.parentsReads.more = parentsReads
 	next.locationReads.more = locationReads
 	next.childrenReads.more = childrenReads
 	next.propertyReads.more = propertyReads
+	next.accessReads.more = accessReads
 	next.propertyScans.more = propertyScans
 	next.propertyShapeScans.more = propertyShapeScans
 	next.verbReads.more = verbReads

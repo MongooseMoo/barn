@@ -336,6 +336,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	}
 	next.carriedReads = true
 	next.scalarReads.carry(&tx.scalarReads)
+	next.existenceReads.carry(&tx.existenceReads)
 	next.readPlayers = tx.readPlayers
 	next.relationshipReads.carry(&tx.relationshipReads)
 	next.parentsReads.carry(&tx.parentsReads)
@@ -345,6 +346,7 @@ func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
 	for _, key := range drop {
 		next.propertyReads.remove(key)
 	}
+	next.accessReads.carry(&tx.accessReads)
 	next.propertyScans.carry(&tx.propertyScans)
 	next.propertyShapeScans.carry(&tx.propertyShapeScans)
 	next.verbReads.carry(&tx.verbReads)

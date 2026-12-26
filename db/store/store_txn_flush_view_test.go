@@ -46,6 +46,7 @@ func TestStoreTxnFlushPostReadsValidate(t *testing.T) {
 			if got, ec := tx.DefinedPropertyNames(0); ec != types.E_NONE || !slices.Equal(got, []string{"counter"}) {
 				t.Fatalf("post-flush property names = %v, %v", got, ec)
 			}
+			check("post-flush values", tx.VisitPropertyValues(0, func(types.Value) {}))
 			if _, ec := tx.FindProperty(0, "missing"); ec != types.E_PROPNF {
 				t.Fatalf("post-flush missing property = %v", ec)
 			}

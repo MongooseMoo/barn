@@ -46,6 +46,9 @@ var elleDefinitionScenarios = []elleDefinitionScenario{
 	{name: "object-absent", setup: `recycle(#O);`, read: `v=valid(#O) ? {TOKEN} | {};`, write: `recreate(#O,#-1);`},
 	{name: "verb-index-missing", read: "v=`verb_info(#O,1)[3] ! E_VERBNF => \"\"'; v=v == \"probe\" ? {TOKEN} | {};", write: `add_verb(#O,{#0,"rxd","probe"},{"this","none","none"});`},
 	{name: "dispatch-recreate", setup: `add_verb(#P,{#0,"rxd","probe"},{"this","none","none"}); recycle(#O);`, read: `v=elle_callable(#O) ? {TOKEN} | {};`, write: `recreate(#O,#P);`, coarseWrite: true},
+	// object_bytes() counts every slot, so it is the read that a property added
+	// with its value invalidates through the property scan alone.
+	{name: "object-size", read: `v=object_bytes(#O) > 1000 ? {TOKEN} | {};`, write: `add_property(#O,"p","` + strings.Repeat("x", 1000) + `",{#0,"rw"});`},
 }
 
 // Ask the task's real resolver directly. A MOO call or respond_to() checks

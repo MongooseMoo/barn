@@ -308,7 +308,7 @@ func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name 
 			}
 		}
 	}
-	prop, actualName, ec, steps := tx.walkPropertyFromSlot(objID, root, nameKey, local)
+	prop, actualName, ec, steps := tx.walkPropertyFromSlot(objID, root, nameKey, local, false)
 	if cacheable {
 		tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
 	}
@@ -327,7 +327,7 @@ func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name 
 // when not nil, is the transaction's view of objID, used instead of fetching
 // it again. key is the canonical (propertyNameKey) name.
 func (tx *StoreTxn) walkProperty(objID types.ObjID, root *Object, key string) (Property, string, types.ErrorCode, []propWalkStep) {
-	return tx.walkPropertyFromSlot(objID, root, key, nil)
+	return tx.walkPropertyFromSlot(objID, root, key, nil, false)
 }
 
 type propertySlotLookup struct {
@@ -336,7 +336,7 @@ type propertySlotLookup struct {
 }
 
 // walkPropertyFromSlot can reuse a lookup already made on the root.
-func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key string, local *propertySlotLookup) (Property, string, types.ErrorCode, []propWalkStep) {
+func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key string, local *propertySlotLookup, discard bool) (Property, string, types.ErrorCode, []propWalkStep) {
 	var sc *propScratch
 	if tx.direct {
 		sc = directPropScratch.Get().(*propScratch)
@@ -390,7 +390,9 @@ func (tx *StoreTxn) walkPropertyFromSlot(objID types.ObjID, root *Object, key st
 				id: currentID, obj: current, valid: true,
 				found: true, version: prop.version,
 			})
-			tx.markPropertyReadKey(currentID, actualName, prop)
+			if !discard || prop.clear || !tx.markPropertyAccess(currentID, actualName, prop) {
+				tx.markPropertyReadKey(currentID, actualName, prop)
+			}
 			firstFound := !haveTarget
 			if !haveTarget {
 				targetProp = prop
@@ -457,7 +459,7 @@ func (tx *StoreTxn) LocalProperty(objID types.ObjID, name string) (PropertyView,
 	}
 	actualName, prop, ok := obj.properties.find(name)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return PropertyView{}, false, types.E_NONE
 	}
 	tx.markPropertyRead(objID, actualName, prop)
@@ -469,7 +471,7 @@ func (tx *StoreTxn) DefinedPropertyNames(objID types.ObjID) ([]string, types.Err
 	if !validLiveObject(obj) {
 		return nil, types.E_INVIND
 	}
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 
 	names := make([]string, 0, len(obj.propOrder))
 	for name := range obj.definedPropertyNames {
@@ -484,7 +486,7 @@ func (tx *StoreTxn) ReadableProperties(objID, programmer types.ObjID, wizard boo
 	if ec != types.E_NONE {
 		return types.None, ec
 	}
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 	if len(obj.propOrder) == 0 {
 		return types.NewEmptyList(), types.E_NONE
 	}
@@ -517,7 +519,7 @@ func (tx *StoreTxn) TruthyPropertiesWithPrefixInAncestry(objID types.ObjID, pref
 
 	result := make(map[string]bool)
 	obj := tx.object(objID)
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 	lowerPrefix := propertyNameKey(prefix)
 	for key := range obj.properties.all() {
 		name, ok := strings.CutPrefix(key, lowerPrefix)
@@ -772,7 +774,7 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 	}
 	actualName, prop, ok := obj.properties.find(name)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.None, LocalWriteNotLocal, types.E_NONE, nil
 	}
 	tx.markPropertyReadKey(objID, actualName, prop)
@@ -807,7 +809,7 @@ func (tx *StoreTxn) SetPropertyInfoChecked(objID types.ObjID, name string, owner
 	}
 	actualName, before, ok := obj.properties.find(name)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.E_PROPNF
 	}
 	tx.markPropertyReadKey(objID, actualName, before)
@@ -849,7 +851,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 		tx.markPropertyReadKey(objID, existingName, existing)
 		return types.E_INVARG
 	}
-	tx.markPropertyScan(objID, obj)
+	tx.markPropertyShapeScan(objID, obj)
 	// A descendant defining the name would be shadowed by its own definition
 	// while propagation overwrote its children's inherited slots (Toast
 	// db_add_propdef, db_properties.cc:215).
@@ -906,7 +908,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 	}
 	actualName, prop, ok := obj.properties.find(from)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.E_PROPNF
 	}
 	tx.markPropertyReadKey(objID, actualName, prop)
@@ -920,7 +922,7 @@ func (tx *StoreTxn) RenameProperty(objID types.ObjID, from, to string) types.Err
 			tx.markPropertyReadKey(objID, existingName, existing)
 			return types.E_INVARG
 		}
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 	}
 	if strings.HasPrefix(actualName, ":") {
 		tx.reconcileClassWaifs(objID)
@@ -995,7 +997,7 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 	}
 	actualName, prop, ok := obj.properties.find(name)
 	if !ok {
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.E_NONE
 	}
 	tx.markPropertyReadKey(objID, actualName, prop)
@@ -1033,7 +1035,7 @@ func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, pr
 	if !exists {
 		// Preserve the enumeration dependency recorded by LocalProperty and
 		// ClearPropertyOverride when the receiver has no local slot.
-		tx.markPropertyScan(objID, obj)
+		tx.markPropertyShapeScan(objID, obj)
 		return types.E_NONE
 	}
 	if local.clear {

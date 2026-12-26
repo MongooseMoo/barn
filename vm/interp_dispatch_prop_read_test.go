@@ -317,10 +317,8 @@ func TestSnapshotBuiltinNameReadRecordsScalarAndChecksAbsence(t *testing.T) {
 	}
 }
 
-// A property read depends on its object staying valid: the existence read it
-// records makes a concurrent change to the object's scalar state (here its
-// name) fail the reading task's commit, even though the property itself was
-// not touched.
+// A property read depends on its object staying valid: a concurrent recycle
+// fails the reading task's commit.
 func TestPropertyReadRecordsObjectExistence(t *testing.T) {
 	for _, root := range []bool{true, false} {
 		name := map[bool]string{true: "root", false: "nested"}[root]
@@ -348,8 +346,8 @@ func TestPropertyReadRecordsObjectExistence(t *testing.T) {
 			}
 
 			other := store.BeginSnapshot(0)
-			if ec := other.SetObjectName(1, "Renamed"); ec != types.E_NONE {
-				t.Fatalf("SetObjectName: %v", ec)
+			if _, ec := other.RecycleObject(1); ec != types.E_NONE {
+				t.Fatalf("RecycleObject: %v", ec)
 			}
 			if ec := other.Commit(); ec != types.E_NONE {
 				t.Fatalf("other Commit: %v", ec)
@@ -360,7 +358,7 @@ func TestPropertyReadRecordsObjectExistence(t *testing.T) {
 				t.Fatalf("SetPropertyValue: %v", ec)
 			}
 			if ec := ctx.StoreTxn.Commit(); ec == types.E_NONE {
-				t.Fatalf("commit after #1 was renamed succeeded; the read of #1.foo lost its existence dependency")
+				t.Fatalf("commit after #1 was recycled succeeded; the read of #1.foo lost its existence dependency")
 			}
 		})
 	}
