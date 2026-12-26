@@ -143,3 +143,22 @@ func BenchmarkRespondToCanonicalName(b *testing.B) {
 		})
 	}
 }
+
+// Under RESPOND_TO_WAIFS an object the programmer cannot read still names the
+// definer, as Mongoose's bf_respond_to does; stock Toast answers 1.
+func TestRespondToNamesTheDefinerOfAnUnreadableObject(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		ctx := respondToSharingExecution(t, []string{"tell"})
+		ctx.RuntimeOptions.RespondToWaifs = fork
+		if code := ctx.StoreTxn.SetObjectFlag(3, dbstore.FlagRead, false); code != types.E_NONE {
+			t.Fatal(code)
+		}
+		want := types.NewInt(1)
+		if fork {
+			want = types.NewList2(types.NewObj(3), types.NewStr("tell"))
+		}
+		if got := admitTestBuiltin("respond_to", ctx, []types.Value{types.NewObj(3), types.NewStr("tell")}); !got.IsNormal() || !got.Val.Equal(want) {
+			t.Fatalf("fork=%v: respond_to = %v, want %v", fork, got, want)
+		}
+	}
+}

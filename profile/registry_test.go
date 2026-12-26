@@ -84,6 +84,9 @@ func TestCommittedMongooseProfilesEnablePromotion(t *testing.T) {
 			if !options.ValidIncarnation {
 				t.Fatal("ValidIncarnation = false, want true")
 			}
+			if !options.RespondToWaifs || entry.ExpectedFeatures[config.FeatureRespondToWaifs] != true {
+				t.Fatal("respond_to() does not take waifs")
+			}
 			if entry.ExpectedFeatures[config.FeatureValidIncarnation] != true {
 				t.Fatalf("expected valid incarnation feature = %#v", entry.ExpectedFeatures[config.FeatureValidIncarnation])
 			}

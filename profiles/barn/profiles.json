@@ -51,6 +51,7 @@
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
         "option.SQLITE_INT64": true,
+        "option.RESPOND_TO_WAIFS": true,
         "builtin.open_network_connection": "present"
       },
       "command_template": "./bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles/barn/mongoose-outbound-on.conf --profile-id barn-linux-mongoose-outbound-on --profile-manifest {manifest}"
@@ -72,6 +73,7 @@
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
         "option.SQLITE_INT64": true,
+        "option.RESPOND_TO_WAIFS": true,
         "builtin.open_network_connection": "present"
       },
       "command_template": "./bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles/barn/mongoose-outbound-off.conf --profile-id barn-linux-mongoose-outbound-off --profile-manifest {manifest}"
@@ -127,6 +129,7 @@
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
         "option.SQLITE_INT64": true,
+        "option.RESPOND_TO_WAIFS": true,
         "builtin.open_network_connection": "present"
       },
       "command_template": ".\\bin\\barn.exe serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles\\barn\\mongoose-outbound-on.conf --profile-id barn-windows-mongoose-outbound-on --profile-manifest {manifest}"
@@ -148,6 +151,7 @@
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
         "option.SQLITE_INT64": true,
+        "option.RESPOND_TO_WAIFS": true,
         "builtin.open_network_connection": "present"
       },
       "command_template": ".\\bin\\barn.exe serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles\\barn\\mongoose-outbound-off.conf --profile-id barn-windows-mongoose-outbound-off --profile-manifest {manifest}"

@@ -79,7 +79,9 @@ func unparsePrepSpec(prepStr string) string {
 }
 
 // builtinRespondTo returns the defining object and verb descriptor when
-// readable, 1 for a hidden match, and 0 when no executable verb matches.
+// readable, 1 for a hidden match, and 0 when no executable verb matches. Under
+// RESPOND_TO_WAIFS a waif answers for its class's ":" verbs and no match is
+// hidden (Mongoose fork bf_respond_to, verbs.cc).
 func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	objID, ok := objectArg(args[0])
 	if !ok {
@@ -91,6 +93,16 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	name := nameVal.Str()
+	fork := ctx.RuntimeOptions.RespondToWaifs
+	if fork && args[0].Type() == types.TYPE_WAIF {
+		class, errCode := readTxn(ctx).WaifClass(args[0])
+		if errCode != types.E_NONE {
+			return types.Err(errCode)
+		}
+		objID, name = class, ":"+name
+	}
+
 	if errCode := objectExistsForRead(ctx, objID); errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
@@ -98,16 +110,20 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	// Try to find the verb that would actually answer obj:verb() — a
 	// non-executable same-named verb does not shadow an executable one
 	// defined further up the ancestry chain.
-	verb, definingObj, err := findCallableVerbForRead(ctx, objID, nameVal.Str())
+	verb, definingObj, err := findCallableVerbForRead(ctx, objID, name)
 	if err != nil {
 		return types.Ok(types.NewInt(0))
 	}
 
-	// Toast exposes the defining object and canonical verb name only when the
+	// Stock Toast exposes the defining object and canonical verb name only when the
 	// effective programmer can read the target object. Keep this check on the
 	// transaction-aware path so staged ownership and flag changes are visible.
-	objReadable, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
-	if errCode == types.E_NONE && objReadable {
+	readable := fork
+	if !readable {
+		allowed, errCode := objectAllowsForRead(ctx, objID, dbstore.FlagRead)
+		readable = errCode == types.E_NONE && allowed
+	}
+	if readable {
 		// verb_info(@respond_to(o, name)) uses the same descriptor identity
 		// as verbs(o). Interning or rejoining the aliases loses that identity.
 		return types.Ok(types.NewList2(types.NewObj(definingObj), types.NewStr(verb.NamesString)))

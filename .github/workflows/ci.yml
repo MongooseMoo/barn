@@ -390,12 +390,13 @@ jobs:
             --moo-suite-path=builtins/delete_property_numbered_receiver.yaml \
             --junitxml="${{ github.workspace }}/notifications-results.xml" -q
 
-          # Behaviour of the Mongoose Toast fork; its build enables numeric promotion, unlike the stock oracle above.
+          # Behaviour of the Mongoose Toast fork, under the options the live game runs with.
           uv run --project moo-conformance-tests --frozen moo-conformance \
             --candidate-root="${{ github.workspace }}" \
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/coverage.yaml \
-            --server-command "${{ github.workspace }}/scripts/managed-conformance-barn.sh --fixture-launch ${{ github.workspace }}/bin/barn ${{ github.workspace }}/profiles/barn/outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --promote-numbers --profile-id=barn-linux-testdb-outbound-on-promote-numbers --profile-manifest={manifest}" \
+            --moo-suite-path=builtins/respond_to_waifs.yaml \
+            --server-command "${{ github.workspace }}/scripts/managed-conformance-barn.sh --fixture-launch ${{ github.workspace }}/bin/barn ${{ github.workspace }}/profiles/barn/mongoose-outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-fork --profile-manifest={manifest}" \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \
             --moo-host=127.0.0.1 \
