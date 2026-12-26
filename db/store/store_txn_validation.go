@@ -216,6 +216,29 @@ func (tx *StoreTxn) validateLocationReadsLocked(first *types.ErrorCode) {
 	}
 }
 
+// holdsReadValue reports whether live, a slot rewritten since the transaction
+// read key at version, still holds what was read: a flag set again, or changed
+// and put back. A clear slot's version also stands for what the walk above it
+// finds, so its value alone proves nothing. The comparison is limited to values
+// that are compared in constant time.
+func (tx *StoreTxn) holdsReadValue(key propertyReadKey, version uint64, live Property) bool {
+	if live.clear {
+		return false
+	}
+	switch live.value.Type() {
+	case types.TYPE_INT, types.TYPE_FLOAT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_BOOL:
+	default:
+		return false
+	}
+	var read Property
+	if write := tx.propertyWrites[propertyWriteKey(key)]; write != nil && write.hasOrig {
+		read = write.orig
+	} else if obj := tx.objects.value(key.objID); obj != nil {
+		read, _ = obj.properties.lookup(key.name)
+	}
+	return read.version == version && samePropertySlot(read, live)
+}
+
 func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 	for key, version := range tx.propertyReads.all {
 		if isolationprobe.Fault("mocc-skip-locked-validation") && tx.commitControl != nil && tx.commitControl.Retry != nil {
@@ -241,7 +264,7 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 			c.Missing, errCode = true, types.E_INVIND
 		} else if prop, ok := live.properties.lookup(key.name); !ok {
 			c.Missing = true
-		} else if prop.version != version {
+		} else if prop.version != version && !tx.holdsReadValue(key, version, prop) {
 			c.Live = prop.version
 			liveProp, livePresent = prop, true
 		} else {
@@ -264,7 +287,9 @@ func (tx *StoreTxn) validatePropertyReadsLocked(first *types.ErrorCode) {
 		} else if prop, ok := live.properties.lookup(key.name); !ok {
 			c.Missing = true
 			tx.noteConflict(first, types.E_INVARG, c)
-		} else if !read.holds(prop) {
+		} else if !read.holds(prop) || prop.value.MayHoldFinalizable() && tx.propertyWrites[propertyWriteKey(key)] != nil {
+			// An overwrite never saw the reference now in the slot, so nothing
+			// would release it.
 			c.Live = prop.version
 			tx.noteConflict(first, types.E_INVARG, c)
 		}

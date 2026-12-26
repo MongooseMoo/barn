@@ -157,7 +157,7 @@ func extendReadThrough(word *atomic.Uint64, ts uint64) {
 func (tx *StoreTxn) tryEarlierCut() bool {
 	// A suspension publishes continuation state. Only an unobserved
 	// finish can be ordered at an earlier object snapshot.
-	if tx.propertyReads.len() <= len(tx.propertyWrites) || len(tx.propertyWrites) == 0 ||
+	if tx.propertyReads.len()+tx.accessReads.len() <= len(tx.propertyWrites) || len(tx.propertyWrites) == 0 ||
 		tx.staged != nil || len(tx.mapKeys) != 0 || len(tx.waifs) != 0 ||
 		((tx.taskReads.have || tx.taskWrites.have) && (!tx.ownSliceEnd() || tx.taskWrites.first.Status != TaskRowFinished)) ||
 		tx.externalRead || tx.gateExempt || !tx.singleSnapshot() {

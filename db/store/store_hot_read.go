@@ -502,6 +502,10 @@ func (tx *StoreTxn) restagePropertyValue(key propertyWriteKey, write *propertyWr
 	rkey := propertyReadKey(key)
 	_, whole := tx.propertyReads.get(rkey)
 	st := tx.mapKeys[rkey]
+	if _, overwritten := tx.accessReads.get(rkey); overwritten && st == nil && !whole {
+		_, outcome, _, _ := tx.WriteLocalProperty(key.objID, write.name, write.prop.value, func(PropertyView) error { return nil })
+		return outcome == LocalWriteDone
+	}
 	if st == nil || len(st.written) == 0 || whole {
 		return tx.SetPropertyValue(key.objID, write.name, write.prop.value) == types.E_NONE
 	}

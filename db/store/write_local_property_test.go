@@ -68,6 +68,21 @@ func recordTxn(tx *StoreTxn) txnRecord {
 	}
 }
 
+// recordTxn, with an overwrite's narrower read (markOverwrite) counted as the
+// ordinary read SetPropertyValue marks.
+func recordOverwrites(tx *StoreTxn) txnRecord {
+	r := recordTxn(tx)
+	for key, read := range tx.accessReads.all {
+		if _, ok := r.propertyReads[key]; !ok {
+			if r.propertyReads == nil {
+				r.propertyReads = make(map[propertyReadKey]uint64)
+			}
+			r.propertyReads[key] = read.version
+		}
+	}
+	return r
+}
+
 func sameIDMap[K comparable, V comparable](a, b map[K]V) bool {
 	return len(a) == len(b) && (len(a) == 0 || maps.Equal(a, b))
 }
@@ -100,8 +115,8 @@ func (r txnRecord) differs(o txnRecord) string {
 	return ""
 }
 
-// WriteLocalProperty records exactly the reads and writes, and returns exactly
-// the outcome, of the ObjectExists, LocalProperty, check, SetPropertyValue
+// WriteLocalProperty records the reads and writes, an overwrite's as an access
+// (TestOverwritePair in package vm), and returns exactly the outcome, of the ObjectExists, LocalProperty, check, SetPropertyValue
 // sequence it replaces, in every case the VM can reach: a staged write, a
 // same-value elision, a repeat write in one transaction, a clear inherited
 // slot, a name the object does not hold, a refused write (whose read must
@@ -176,7 +191,7 @@ func TestWriteLocalPropertyMatchesStepwiseWrite(t *testing.T) {
 					results = append(results, prev.String()+" "+string(rune('0'+outcome))+" "+types.NewErr(ec).String()+" "+errString(err))
 				}
 				got, _ := tx.PropertyValue(parent, "aliases")
-				return results, recordTxn(tx), got
+				return results, recordOverwrites(tx), got
 			}
 			wantResults, want, wantValue := run(writeLocalPropertyBySteps)
 			gotResults, got, gotValue := run((*StoreTxn).WriteLocalProperty)
