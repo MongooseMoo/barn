@@ -17,6 +17,9 @@ class ParsePin(unittest.TestCase):
         pin = df.parse_pin(text)
         self.assertIsNotNone(pin)
         self.assertTrue(df.valid_pin(pin), pin)
+        sound = df.parse_pin(text, "SOUND_DB")
+        self.assertIsNotNone(sound)
+        self.assertTrue(df.valid_pin(sound, df.SOUND_NAME), sound)
 
     def test_env_lines(self):
         text = f"env:\n  FIXTURE: {PATH}\n  FIXTURE_SHA256: {SHA}\n  SOUND_DB: /x\n"
@@ -77,6 +80,22 @@ class Sync(unittest.TestCase):
             with mock.patch.object(df, "pins", return_value={(PATH, df.local_sha256(local)): "master"}):
                 self.assertEqual(df.sync(copy=True), 1)
         self.assertEqual(filled, ["cluster", "two"])
+
+    def test_the_sound_catalog_goes_only_to_the_cluster(self):
+        name = "sound.sqlite.2026-11-09T2239"
+        filled = []
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(df, "LOCAL_DIR", pathlib.Path(directory)), \
+                mock.patch.object(df, "hylozoist_missing", side_effect=AssertionError), \
+                mock.patch.object(df, "guest_missing", side_effect=AssertionError), \
+                mock.patch.object(df, "cluster_missing", return_value=True), \
+                mock.patch.object(df, "fill_cluster", side_effect=lambda *_: filled.append("cluster")):
+            local = pathlib.Path(directory) / name
+            local.write_bytes(b"sounds")
+            pin = (f"{df.FIXTURE_DIR}/{name}", df.local_sha256(local))
+            with mock.patch.object(df, "pins", return_value={pin: "master"}):
+                self.assertEqual(df.sync(copy=True), 0)
+        self.assertEqual(filled, ["cluster"])
 
 
 if __name__ == "__main__":

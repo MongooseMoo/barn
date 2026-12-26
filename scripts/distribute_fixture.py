@@ -1,7 +1,8 @@
 """Put the pinned Mongoose fixture on every CI host that reads it.
 
 FIXTURE/FIXTURE_SHA256 in .github/workflows/goodput-series.yml name a dump on
-the workstation's C: drive. The workstation runners read it there; the
+the workstation's C: drive, and SOUND_DB/SOUND_DB_SHA256 the sound catalog.
+The workstation runners read them there; the
 checkpoint comparison (toast-reads-mongoose-checkpoint.yml) also runs on hosts
 that need their own copy at the same path:
 
@@ -9,9 +10,10 @@ that need their own copy at the same path:
     root:runner 0440 in /var/lib/barn-fixtures, symlinked at the pin path;
   * barn-compute (fuzzing), the same way: it reads the world exporter from it;
   * hylozoist (pull requests): the same path on its C: drive, read by its WSL;
-  * the server cluster (fuzzing): root:barnrunner 0440 in
-    /opt/cluster/barn-fixtures, which every server shares and the fuzz runners
-    see at the pin path.
+  * the server cluster (fuzzing and goodput): root:barnrunner 0440 in
+    /opt/cluster/barn-fixtures, which every server shares and the fuzz and
+    goodput runners see at the pin path. Only the cluster gets the sound
+    catalog: goodput is what reads it.
 
 `sync` reads the pin on master and on the head of every open pull request from
 this repository and copies each pinned dump a host lacks, from the workstation
@@ -43,6 +45,7 @@ PIN_FILE = ".github/workflows/goodput-series.yml"
 FIXTURE_DIR = "/mnt/c/Users/Q/projects/mongoose/db"
 LOCAL_DIR = pathlib.Path("C:/Users/Q/projects/mongoose/db")
 FIXTURE_NAME = re.compile(r"mongoose\.db\.new\.\d{4}-\d{2}-\d{2}T\d{4}")
+SOUND_NAME = re.compile(r"sound\.sqlite\.\d{4}-\d{2}-\d{2}T\d{4}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 MONGOOSE_HOST = "root@mongoose.world"
@@ -87,24 +90,25 @@ def reason(error):
     return stderr.strip() or str(error)
 
 
-def parse_pin(text):
-    """The (path, sha256) a goodput-series.yml pins, or None when it names none."""
+def parse_pin(text, key="FIXTURE"):
+    """The (path, sha256) a goodput-series.yml pins under key, or None when it names none."""
     values = {}
     for line in text.splitlines():
-        match = re.fullmatch(r"\s+(FIXTURE|FIXTURE_SHA256):\s+(\S+)\s*", line)
+        match = re.fullmatch(rf"\s+({key}|{key}_SHA256):\s+(\S+)\s*", line)
         if match:
             values[match.group(1)] = match.group(2)
-    if "FIXTURE" not in values or "FIXTURE_SHA256" not in values:
+    if key not in values or f"{key}_SHA256" not in values:
         return None
-    return values["FIXTURE"], values["FIXTURE_SHA256"]
+    return values[key], values[f"{key}_SHA256"]
 
 
-def valid_pin(pin):
-    """Only a Mongoose dump in the fixture directory with a well-formed checksum
-    is ever copied: a pull request cannot make this upload any other file."""
+def valid_pin(pin, name_form=FIXTURE_NAME):
+    """Only a Mongoose dump or sound catalog in the fixture directory with a
+    well-formed checksum is ever copied: a pull request cannot make this upload
+    any other file."""
     path, sha = pin
     directory, _, name = path.rpartition("/")
-    return directory == FIXTURE_DIR and FIXTURE_NAME.fullmatch(name) and SHA256.fullmatch(sha)
+    return directory == FIXTURE_DIR and name_form.fullmatch(name) and SHA256.fullmatch(sha)
 
 
 def pin_refs(pulls):
@@ -128,13 +132,15 @@ def pins():
     pulls = json.loads(gh(f"repos/{REPO}/pulls?state=open&per_page=100"))
     found = {}
     for ref in pin_refs(pulls):
-        pin = parse_pin(gh(f"repos/{REPO}/contents/{PIN_FILE}?ref={ref}", raw=True))
-        if pin is None:
-            log(f"{ref}: {PIN_FILE} names no fixture")
-        elif not valid_pin(pin):
-            log(f"{ref}: pin {pin[0]} {pin[1]} is not a fixture this copies; skipped")
-        else:
-            found.setdefault(pin, ref)
+        text = gh(f"repos/{REPO}/contents/{PIN_FILE}?ref={ref}", raw=True)
+        for key, name_form in (("FIXTURE", FIXTURE_NAME), ("SOUND_DB", SOUND_NAME)):
+            pin = parse_pin(text, key)
+            if pin is None:
+                log(f"{ref}: {PIN_FILE} names no {key}")
+            elif not valid_pin(pin, name_form):
+                log(f"{ref}: {key} pin {pin[0]} {pin[1]} is not a file this copies; skipped")
+            else:
+                found.setdefault(pin, ref)
     return found
 
 
@@ -265,9 +271,11 @@ def sync(copy):
         steps = []
         # Hylozoist first: it runs a pull request's comparison, which comes
         # before the merge queue's on the guests.
-        hosts = [("hylozoist", hylozoist_missing, fill_hylozoist), ("cluster", cluster_missing, fill_cluster)]
-        hosts += [(guest, functools.partial(guest_missing, guest), functools.partial(fill_guest, guest))
-                  for guest in GUESTS]
+        hosts = [("cluster", cluster_missing, fill_cluster)]
+        if not SOUND_NAME.fullmatch(name):
+            hosts.insert(0, ("hylozoist", hylozoist_missing, fill_hylozoist))
+            hosts += [(guest, functools.partial(guest_missing, guest), functools.partial(fill_guest, guest))
+                      for guest in GUESTS]
         unreachable = False
         for label, missing, fill in hosts:
             # A host that is off keeps none of the others from their copy.
