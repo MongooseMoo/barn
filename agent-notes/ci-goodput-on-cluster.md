@@ -29,6 +29,8 @@ Plan: "We have an entire server cluster with seven massive servers. We can use f
 - First full series on node7 (run 51874368641): samples took 251 to 329 s, so five take about 24 of the 90 minutes. Samples 1 to 4 passed; sample 5 failed on a starved command, which is Barn's scheduler (PR 2621), not the runner.
 - Samples 2 to 5 started at a load of about 7 left by the sample before. The limit is now 2 instead of 8. A load of 7 falls below 2 in about 75 seconds.
 
+- PR 2621 (scheduler) merged 2026-12-26 03:19 UTC. PR 2624 (Goodput's placement step) is in the merge queue.
+
 ## Next step
 
-When PR 2621 is merged, push this branch, so that its Goodput run on `cluster-goodput-1` includes that fix. Merge when it passes.
+When PR 2624 is merged, push this branch, so that its Goodput run on `cluster-goodput-1` includes both fixes. Tell the session "iDRAC password reset" when the run starts. Merge when it passes.
