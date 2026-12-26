@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -455,6 +456,22 @@ func benchmarkRegisterLoop(b *testing.B, name, source string) {
 			}
 		}
 	})
+}
+
+// Profile the same result-consuming workloads as bench_differ in the VM.
+func BenchmarkBuiltinMemoVM(b *testing.B) {
+	data, err := os.ReadFile("../experiments/builtin-memo/corpus.txt")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var workloads []struct{ name, code string }
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, source, ok := strings.Cut(strings.TrimSpace(line), ": ")
+		if ok && !strings.HasPrefix(name, "#") {
+			workloads = append(workloads, struct{ name, code string }{name, strings.TrimPrefix(source, "set_thread_mode(0); ")})
+		}
+	}
+	runVMBench(b, workloads)
 }
 
 func BenchmarkRegisterBitwise(b *testing.B) {

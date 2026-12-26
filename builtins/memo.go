@@ -123,6 +123,25 @@ func (m *resultMemo) checkOptions(ctx *Execution) {
 }
 
 func (m *resultMemo) lookup(fn *builtinEntry, args []types.Value) (types.Value, bool) {
+	// Check all shared values before walking any collection. Two large lists
+	// can share a long prefix even when the next slot is an exact hit.
+next:
+	for i := range m.entries {
+		e := &m.entries[i]
+		if e.fn != fn || e.argc != len(args) {
+			continue
+		}
+		for j, v := range args {
+			if v != e.args[j] {
+				continue next
+			}
+		}
+		return e.result, true
+	}
+	return m.lookupContents(fn, args)
+}
+
+func (m *resultMemo) lookupContents(fn *builtinEntry, args []types.Value) (types.Value, bool) {
 next:
 	for i := range m.entries {
 		e := &m.entries[i]
@@ -175,11 +194,7 @@ func (e *builtinEntry) implementation(ctx *Execution, argc int) BuiltinFunc {
 	if site == nil {
 		return e.fn
 	}
-	// Bind once so ReadyBuiltin can return the admitted call directly.
-	if site.cached == nil {
-		site.cached = site.callMemo
-	}
-	return site.cached
+	return site.implementation()
 }
 
 func (e *builtinEntry) admitMemo(ctx *Execution, argc int) *memoSite {
@@ -197,27 +212,35 @@ func (e *builtinEntry) admitMemo(ctx *Execution, argc int) *memoSite {
 	return site
 }
 
-func (site *memoSite) callMemo(ctx *Execution, args []types.Value) types.Result {
+// Bind the body itself once. Returning a method value would put a wrapper
+// copying the full Result between ReadyBuiltin and every hit.
+func (site *memoSite) implementation() BuiltinFunc {
+	if site.cached != nil {
+		return site.cached
+	}
 	e := site.entry
-	// strictEqual already caches successful self-comparisons on the list.
-	// Let that proof handle reuse, and let this site learn to call directly.
-	// Never infer equality from shared storage (a list can contain NaN).
-	if e.nativeEqual && args[0].Type() == types.TYPE_LIST && args[0].SharesStorage(args[1]) {
-		site.miss()
-		return e.fn(ctx, args)
+	site.cached = func(ctx *Execution, args []types.Value) types.Result {
+		// strictEqual already caches successful self-comparisons on the list.
+		// Let that proof handle reuse, and let this site learn to call directly.
+		// Never infer equality from shared storage (a list can contain NaN).
+		if e.nativeEqual && args[0].Type() == types.TYPE_LIST && args[0].SharesStorage(args[1]) {
+			site.miss()
+			return e.fn(ctx, args)
+		}
+		m := ctx.memo
+		m.checkOptions(ctx)
+		if v, ok := m.lookup(e, args); ok {
+			site.hit()
+			return types.Ok(v)
+		}
+		admit := site.miss()
+		result := e.fn(ctx, args)
+		if admit && result.Flow == types.FlowNormal && !ctx.ConflictRetryRequested {
+			m.remember(e, args, result.Val)
+		}
+		return result
 	}
-	m := ctx.memo
-	m.checkOptions(ctx)
-	if v, ok := m.lookup(e, args); ok {
-		site.hit()
-		return types.Ok(v)
-	}
-	admit := site.miss()
-	result := e.fn(ctx, args)
-	if admit && result.Flow == types.FlowNormal && !ctx.ConflictRetryRequested {
-		m.remember(e, args, result.Val)
-	}
-	return result
+	return site.cached
 }
 
 func (e *builtinEntry) callUnary(m *resultMemo, site *memoSite, arg types.Value) (types.Value, bool) {

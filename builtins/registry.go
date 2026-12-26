@@ -385,7 +385,7 @@ func (c *RepeatableCall) Call(ctx *Execution, args []types.Value) (types.Value, 
 	if site == nil {
 		result = c.fn(ctx, args)
 	} else {
-		result = site.callMemo(ctx, args)
+		result = site.implementation()(ctx, args)
 		if site.skip != 0 {
 			if len(args) == 1 {
 				c.unary = site.entry.unaryValue

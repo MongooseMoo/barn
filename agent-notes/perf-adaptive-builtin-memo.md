@@ -84,6 +84,18 @@ and 190. Bind the selected implementation once per site and use the same
 admission helper for batch, unary and ordinary calls. Focused VM and
 builtin tests passed with that change.
 
+The single lookup still copied a full Result twice through the generated
+method value wrapper. Cycling reverse measured 34.73 vs 31.68 ms with the
+previous cache. Removing the wrapper gave 33.75 vs 31.83 ms, slower in all
+eight paired runs. Returning values via a second API took 31.84 vs
+28.32 ms and was discarded. In a VM profile of the same reverse workload
+lookup accounted for 0.90 s of 11.82 s, including 0.34 s of Value.Identical.
+Probe all four slots for shared storage before walking collections, and
+bind the cache body once without the wrapper. Alternating eight samples
+of 17 calls to the workload per binary produced 31.32 ms vs 30.63 ms
+(p = 0.721). Four pairs were faster and four slower. All 12 VM benchmark
+workloads ran successfully, along with the targeted VM and builtin tests.
+
 # Next step
-Recheck reverse and the original and varied workloads with one site lookup.
+Compare the final build against Toast and the previous builds.
 Follow PR 2627 through CI and the merge queue.
