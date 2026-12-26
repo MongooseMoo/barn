@@ -126,15 +126,16 @@ func containsWaifVisited(tx *dbstore.StoreTxn, val types.Value, waif types.Value
 			*visited = make(map[types.WaifIdentity]struct{})
 		}
 		(*visited)[id] = struct{}{}
-		properties, ec := tx.WaifProperties(val)
-		if ec != types.E_NONE {
-			return false, ec
+		var found bool
+		var inner types.ErrorCode
+		ec := tx.VisitWaifReferences(val, func(held types.Value) bool {
+			found, inner = containsWaifVisited(tx, held, waif, visited)
+			return !found && inner == types.E_NONE
+		})
+		if ec == types.E_NONE {
+			ec = inner
 		}
-		for _, property := range properties {
-			if found, ec := containsWaifVisited(tx, property, waif, visited); found || ec != types.E_NONE {
-				return found, ec
-			}
-		}
+		return found, ec
 	case types.TYPE_LIST:
 		for _, element := range val.Elements() {
 			if found, ec := containsWaifVisited(tx, element, waif, visited); found || ec != types.E_NONE {

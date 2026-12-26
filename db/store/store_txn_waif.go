@@ -17,6 +17,7 @@ type waifTxnImage struct {
 	projection      map[string]*mapKeyState
 	whole           bool
 	readAll         bool // observe every field without publishing a structural replacement
+	readRefs        bool // observe the values that can hold another WAIF
 	hasQuotaCeiling bool
 	quotaCeiling    int
 	quotaOverflow   []string
@@ -396,20 +397,28 @@ func (image *waifTxnImage) observe(name string) {
 	}
 }
 
-// WaifProperties supplies a detached property map for recursive value walks.
-func (tx *StoreTxn) WaifProperties(value types.Value) (map[string]types.Value, types.ErrorCode) {
+// VisitWaifReferences visits the values of a WAIF that can hold another WAIF,
+// until visit returns false. The task then depends on those references alone:
+// an update that leaves every one of them in place does not make it stale.
+func (tx *StoreTxn) VisitWaifReferences(value types.Value, visit func(types.Value) bool) types.ErrorCode {
 	if tx == nil || tx.store == nil {
-		return nil, types.E_INVARG
+		return types.E_INVARG
 	}
 	image, ec := tx.waifImage(value)
 	if ec != types.E_NONE {
-		return nil, ec
+		return ec
 	}
-	image.whole = true
-	if image.staged != nil {
-		return maps.Clone(image.staged), types.E_NONE
+	image.readRefs = true
+	if image.staged == nil {
+		image.base.VisitReferences(visit)
+		return types.E_NONE
 	}
-	return image.base.Properties(), types.E_NONE
+	for _, held := range image.staged {
+		if held.MayHoldFinalizable() && !visit(held) {
+			break
+		}
+	}
+	return types.E_NONE
 }
 
 type quotaCollectionEntry struct {
@@ -1107,6 +1116,9 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 	}
 	if image.whole || image.readAll {
 		return "", "whole-image"
+	}
+	if image.readRefs && !image.base.SameReferences(live) {
+		return "", "references-changed"
 	}
 	if image.hasQuotaCeiling {
 		liveBytes, ok := live.ShallowBytes(image.quotaOverflow)
