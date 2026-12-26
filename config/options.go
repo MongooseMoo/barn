@@ -8,6 +8,7 @@ const (
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
+	FeatureSQLiteInt64           = "option.SQLITE_INT64"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -21,6 +22,9 @@ type Options struct {
 	ValidIncarnation bool
 	// Mongoose reserves numbers still referenced by a WAIF owner or class.
 	ProtectWaifSlots bool
+	// SQLiteInt64 binds an integer sqlite_execute() parameter with all its 64
+	// bits, as Mongoose's ToastStunt does. Stock Toast keeps the low 32.
+	SQLiteInt64 bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -108,6 +112,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
+		FeatureSQLiteInt64:      o.SQLiteInt64,
 	}
 }
 

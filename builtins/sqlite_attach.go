@@ -3,6 +3,8 @@
 package builtins
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unsafe"
@@ -21,6 +23,14 @@ var sqliteAttachmentOperations sync.Map // sqlite3* -> *sqlitePreparation
 // sqliteAttachmentPath resolves the filename value SQLite computed from the
 // ATTACH expression, including bound parameters, before it can open the file.
 func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
+	// SQLite checks the limit after this function returns, so a path that
+	// cannot be opened would hide it. main and temp do not count.
+	db := sqlite3.Xsqlite3_context_db_handle(tls, ctx)
+	limit := sqlite3.Xsqlite3_limit(tls, db, sqlite3.SQLITE_LIMIT_ATTACHED, -1)
+	if (*(**sqlite3.Tsqlite3)(unsafe.Pointer(&db))).FnDb >= limit+2 {
+		sqliteResultError(tls, ctx, fmt.Sprintf("too many attached databases - max %d", limit))
+		return
+	}
 	arg := sqliteCWords(argv, 1)[0]
 	if sqlite3.Xsqlite3_value_type(tls, arg) == sqlite3.SQLITE_NULL {
 		sqlite3.Xsqlite3_result_null(tls, ctx)
@@ -34,13 +44,13 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	path := string(sqliteCBytes(text, int(sqlite3.Xsqlite3_value_bytes(tls, arg))))
 	message := ""
 	if path != "" && path != ":memory:" {
-		operation, active := sqliteAttachmentOperations.Load(sqlite3.Xsqlite3_context_db_handle(tls, ctx))
+		operation, active := sqliteAttachmentOperations.Load(db)
 		switch {
 		case !active:
 			message = "SQLite attachment has no active confinement check"
 		default:
 			prep := operation.(*sqlitePreparation)
-			confined, ec := prepareConfinedSQLitePath(path)
+			confined, ec := prepareConfinedSQLitePath(sqlitePathInFiles(path))
 			switch {
 			case ec != types.E_NONE:
 				message = ec.String() + ": invalid SQLite attachment path"
@@ -54,13 +64,7 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 		}
 	}
 	if message != "" {
-		p := sqliteCString(tls, message)
-		if p == 0 {
-			sqlite3.Xsqlite3_result_error_nomem(tls, ctx)
-			return
-		}
-		defer sqlite3.Xsqlite3_free(tls, p)
-		sqlite3.Xsqlite3_result_error(tls, ctx, p, int32(len(message)))
+		sqliteResultError(tls, ctx, message)
 		return
 	}
 	p := sqliteCString(tls, path)
@@ -70,6 +74,37 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	}
 	defer sqlite3.Xsqlite3_free(tls, p)
 	sqlite3.Xsqlite3_result_text(tls, ctx, p, int32(len(path)), sqlite3.SQLITE_TRANSIENT)
+}
+
+// sqlitePathInFiles makes an absolute path under files/, such as PRAGMA
+// database_list returns, relative to files/. Any other path is unchanged, and
+// is confined to files/ by the caller.
+func sqlitePathInFiles(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	root, err := filepath.Abs("files")
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err != nil || !pathWithinRoot(root, path) {
+		return path
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+func sqliteResultError(tls *libc.TLS, ctx uintptr, message string) {
+	p := sqliteCString(tls, message)
+	if p == 0 {
+		sqlite3.Xsqlite3_result_error_nomem(tls, ctx)
+		return
+	}
+	defer sqlite3.Xsqlite3_free(tls, p)
+	sqlite3.Xsqlite3_result_error(tls, ctx, p, int32(len(message)))
 }
 
 func (p *sqlitePreparation) step(stmt uintptr) int32 {

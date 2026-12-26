@@ -219,6 +219,7 @@ are comments. An unknown or repeated key stops startup. There are examples in
 | `PROMOTE_NUMBERS` | `0` | Allow arithmetic that mixes integers and floats |
 | `VALID_INCARNATION` | `0` | Two-argument `valid(object, incarnation)`, from Mongoose's ToastStunt fork |
 | `PROTECT_WAIF_SLOTS` | `0` | Don't reuse an object number while a WAIF's owner or class refers to it |
+| `SQLITE_INT64` | `0` | Pass integers to `sqlite_execute()` in full, as Mongoose's ToastStunt does; stock ToastStunt keeps only the low 32 bits |
 | `WASM_DIRECTORY` | empty | Directory of WebAssembly builtins, same as `--wasm-dir` |
 | `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
 | `WEBSOCKET_COMPRESSION` | `0` | Compress WebSocket messages; costs about 1.2 MB per connection |
