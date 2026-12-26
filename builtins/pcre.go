@@ -282,13 +282,14 @@ func (s *pcreSearch) find(re *pcrePattern, text string, start int) ([]int, int) 
 		s.text, s.subject = text, []byte(text)
 		s.loc = make([]int, len(s.data.Ovector()))
 	}
-	limits := pcreMatchContext
+	var rc int
 	if re.startsIndependent {
-		limits = pcreQuickContext
-	}
-	rc := pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, limits)
-	if rc == pcre2.PCRE2_ERROR_MATCHLIMIT && re.startsIndependent {
-		rc = s.findByStart(re, start)
+		rc = pcre2.Match(re.code, s.subject, uint64(start), 0, s.data, pcreQuickContext)
+		if rc == pcre2.PCRE2_ERROR_MATCHLIMIT {
+			rc = s.findByStart(re, start)
+		}
+	} else {
+		rc = pcreMatchBy(s.deadline, re.code, s.subject, start, 0, s.data)
 	}
 	if rc < 0 {
 		return nil, rc

@@ -23,6 +23,40 @@ var pcreQuickContext = func() *pcre2.MatchContext {
 	return ctx
 }()
 
+// One start can backtrack for many seconds before it reaches the full match
+// limit, so pcreMatchBy raises the limit in steps and checks the deadline
+// between them. A limit only stops a search: a search that ends under a lower
+// limit gives the same result under the full one, so only the time changes.
+var pcreSteppedContexts = func() []*pcre2.MatchContext {
+	var steps []*pcre2.MatchContext
+	for limit := uint32(4 * pcreQuickLimit); limit < pcreFullLimit; limit *= 4 {
+		ctx := pcreMatchContext.Copy()
+		ctx.SetMatchLimit(limit)
+		steps = append(steps, ctx)
+	}
+	return append(steps, pcreMatchContext)
+}()
+
+// pcreMatchBy is pcre2.Match under the full limits, stopped between limit
+// steps once deadline passes. It returns PCRE2_ERROR_NOMATCH when stopped;
+// callers check the deadline after every search. A zero deadline searches
+// under the full limits at once.
+func pcreMatchBy(deadline time.Time, code *pcre2.Code, subject []byte, start int, options uint32, data *pcre2.MatchData) int {
+	if deadline.IsZero() {
+		return pcre2.Match(code, subject, uint64(start), options, data, pcreMatchContext)
+	}
+	for _, ctx := range pcreSteppedContexts {
+		rc := pcre2.Match(code, subject, uint64(start), options, data, ctx)
+		if rc != pcre2.PCRE2_ERROR_MATCHLIMIT || ctx == pcreMatchContext {
+			return rc
+		}
+		if time.Until(deadline) <= 0 {
+			return pcre2.PCRE2_ERROR_NOMATCH
+		}
+	}
+	panic("unreachable")
+}
+
 // pcreStarts finds where a pattern could match. Each start it skips is one
 // where PCRE2 cannot match; a start it returns may still fail, because
 // lookaround is dropped from the Go form. Captures always come from PCRE2.
@@ -162,7 +196,7 @@ func (s *pcreSearch) findByStart(re *pcrePattern, start int) int {
 			}
 		}
 		// The first search checked the subject's UTF-8.
-		rc := pcre2.Match(re.code, s.subject, uint64(start), pcre2.PCRE2_ANCHORED|pcre2.PCRE2_NO_UTF_CHECK, s.data, pcreMatchContext)
+		rc := pcreMatchBy(s.deadline, re.code, s.subject, start, pcre2.PCRE2_ANCHORED|pcre2.PCRE2_NO_UTF_CHECK, s.data)
 		if rc != pcre2.PCRE2_ERROR_NOMATCH {
 			return rc
 		}
