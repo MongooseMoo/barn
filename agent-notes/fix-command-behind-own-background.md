@@ -9,7 +9,7 @@ Plan: "let's trace down the goodput failure"
 - [x] Reproduce it: `sbatch own.sh` on node2. Done when #249's command times out. | Evidence: "player=#249 say -> timeout", completed per player min=7 max=1230. Node7 failed the same way twice.
 - [x] Write a failing test: `go test ./internal/admission -run TestAgedTurnRuns`. Done when it fails on master. | Evidence: "grant 5 went to the player's old background work, not to its waiting command".
 - [x] Fix `dispatchLocked`: `go test ./internal/admission`. Done when all pass. | Evidence: ok.
-- [ ] Compare old and new: `sbatch sched.sh 3` on the cluster. Done when the new one has no timed-out command and #249 completes far more commands.
+- [x] Compare old and new: `sbatch sched.sh 3` on the cluster. Done when the new one has no timed-out command and #249 completes far more commands. | Evidence: 6 samples of the fix on head1, node2 and node3, none with a timed-out command, 283 to 439 commands/s, slowest player 29 to 170 commands; master 4 samples, 2 with a timeout, 153 to 201/s, slowest player 2 to 25.
 - [ ] Open and merge the pull request: `gh pr create --repo MongooseMoo/barn`. Done when it is merged.
 
 ## Cause
@@ -39,4 +39,4 @@ Plan: "let's trace down the goodput failure"
 
 ## Next step
 
-Read `pair-simple-head1.txt` and `pair-simple-node3.txt` (Slurm 898, 902). If they are clean too, open the pull request.
+Open the pull request, fix whatever its checks find, merge it, then rerun Goodput on node7 for PR 2611.
