@@ -67,11 +67,12 @@ type mapKeyState struct {
 	sizeLimit int
 }
 
-// A nested write preserves concurrent sibling entries. A later whole-entry
-// read or same-value assignment must not classify those siblings as ours.
-func (st *mapKeyState) hasNestedWrite() bool {
-	for _, op := range st.ops {
-		if op.plan.Kind == slotop.NestedSet {
+// nestedInto reports whether the transaction wrote inside the entry at key.
+// Such a write keeps the siblings other transactions put there, so the entry as
+// this transaction sees it is only partly its own.
+func (st *mapKeyState) nestedInto(key types.Value) bool {
+	for i := range st.ops {
+		if op := &st.ops[i]; op.plan.Kind == slotop.NestedSet && types.MapKeysEqual(op.arg, key) {
 			return true
 		}
 	}
@@ -117,7 +118,7 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (st
 		}
 	}
 	st := tx.mapKeys[rkey]
-	if st != nil && (st.pending != nil || st.hasDelta && (forWrite && len(st.ops) >= maxProjectionOps || st.hasNestedWrite())) {
+	if st != nil && (st.pending != nil || st.hasDelta && forWrite && len(st.ops) >= maxProjectionOps) {
 		return "", Property{}, false
 	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged && (st == nil || !st.hasDelta && len(st.written) == 0) {
@@ -191,6 +192,11 @@ func (tx *StoreTxn) ObserveMapKey(objID types.ObjID, name string, captured, key 
 func (st *mapKeyState) observe(captured, key types.Value) {
 	if isolationprobe.Fault("map-key-capture") && st.wrote(key) {
 		return // restore the pre-fix classification after index side effects
+	}
+	if st.nestedInto(key) {
+		// The replay of our own writes on an unchanged original entry yields
+		// what captured holds, so the original is the dependency.
+		captured = st.baseline
 	}
 	for _, r := range st.reads {
 		if !r.presenceOnly && types.MapKeysEqual(r.key, key) {

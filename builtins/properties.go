@@ -55,7 +55,7 @@ func builtinPropertyInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PROPNF)
 	}
 
-	prop, err := txn.FindLiveProperty(objID, nameVal.Str())
+	prop, _, err := txn.FindLivePropertyWithClearState(objID, nameVal.Str())
 	if err == types.E_INVIND {
 		return types.Err(types.E_INVARG)
 	}

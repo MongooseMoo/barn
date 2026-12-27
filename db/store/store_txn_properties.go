@@ -196,17 +196,55 @@ func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int)
 	return prop.View(actualName), types.E_NONE
 }
 
-// FindLivePropertyWithClearState resolves the property's value and permissions
-// while checking the clear state of the receiver's slot in the same object image.
+// FindLivePropertyWithClearState resolves the property's owner and permissions
+// and the clear state of the receiver's slot in one object image. It depends on
+// those, not on the property's value, so the view it returns holds none.
 func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
-	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	if obj.anonymous {
+		prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+		if ec != types.E_NONE {
+			return PropertyView{}, false, ec
+		}
+		return clearStateView(obj, key, prop)
+	}
+	key, first, ok := obj.properties.find(name)
+	if !ok {
+		key = propertyNameKey(name)
+	}
+	// Follow single parents to the slot that holds the value. Anything else is
+	// left to the general walk, which makes the same marks again.
+	id, from, prop := objID, obj, first
+	for ; ok; prop, ok = from.properties.lookup(key) {
+		if !prop.clear {
+			if !tx.markPropertyAccess(id, key, prop) {
+				tx.markPropertyReadKey(id, key, prop)
+			}
+			view := first.View(key)
+			view.Value = types.None
+			return view, !first.defined && first.clear, types.E_NONE
+		}
+		tx.markPropertyReadKey(id, key, prop)
+		if len(from.parents) != 1 {
+			break
+		}
+		id = from.parents[0]
+		if from = tx.object(id); !validLiveObject(from) {
+			break
+		}
+	}
+	prop, key, ec, _ = tx.walkPropertyFromSlot(objID, obj, key, nil, true)
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
+	return clearStateView(obj, key, prop)
+}
+
+func clearStateView(obj *Object, key string, prop Property) (PropertyView, bool, types.ErrorCode) {
+	prop.value = types.None
 	// Resolution has already marked the receiver's slot or the missing shape.
 	local, exists := obj.properties.lookup(key)
 	return prop.View(key), !exists || (!local.defined && local.clear), types.E_NONE

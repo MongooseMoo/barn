@@ -592,6 +592,9 @@ func (c *lowerer) compileExprStmt(n *ir.ExprStmt) error {
 	}
 
 	plan := c.planDiscarded(n.Expr)
+	if b, ok := n.Expr.(*ir.BinaryExpr); ok {
+		c.planCondition(b)
+	}
 	// Compile expression
 	if err := c.compileNode(n.Expr); err != nil {
 		return err

@@ -21,6 +21,10 @@ type projection struct {
 
 func (op projection) predicate(v types.Value) (bool, bool) {
 	switch op.plan.Kind {
+	case slotop.Truth:
+		return v.Truthy(), true
+	case slotop.Type:
+		return true, true // validation refuses any value of another type
 	case slotop.Compare:
 		if v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT {
 			return op.plan.Compare.Test(v.Int(), op.arg.Int()), true
@@ -40,12 +44,17 @@ func (op projection) predicate(v types.Value) (bool, bool) {
 	return false, false
 }
 
+// leaf finds v[arg][second]. A read of it raises E_RANGE whether the entry or
+// the whole inner map is missing, so to a read those are one answer.
 func (op projection) leaf(v types.Value) (types.Value, bool, bool) {
 	if v.Type() != types.TYPE_MAP {
 		return types.None, false, false
 	}
 	inner, exists := v.MapGet(op.arg)
-	if !exists || inner.Type() != types.TYPE_MAP {
+	if !exists {
+		return types.None, false, op.plan.Kind == slotop.NestedRead
+	}
+	if inner.Type() != types.TYPE_MAP {
 		return types.None, false, false
 	}
 	val, present := inner.MapGet(op.second)
@@ -115,16 +124,13 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= maxProjectionOps) {
 		return PropertyView{}, false
 	}
-	if st != nil && p.Kind == slotop.AliasSet && st.hasNestedWrite() {
-		return PropertyView{}, false
-	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rk)]; staged && (st == nil || !st.hasDelta) {
 		if st == nil || p.Kind != slotop.Delete || !st.promoteKeys(prop.value) {
 			return PropertyView{}, false
 		}
 	}
 	if p.Kind == slotop.Presence || p.Kind == slotop.AliasRead {
-		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasNestedWrite() {
+		if prop.value.Type() != types.TYPE_MAP {
 			return PropertyView{}, false
 		}
 		st = tx.mapKeyStateFor(id, key, prop)
@@ -148,10 +154,21 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	}
 	if p.Kind.Writes() {
 		st.pending = &op
-	} else {
+	} else if !st.asked(op) {
 		st.ops = append(st.ops, op)
 	}
 	return prop.View(key), true
+}
+
+// asked reports whether op repeats a question already queued since the last
+// update of the slot, as a flag tested in a loop does.
+func (st *mapKeyState) asked(op projection) bool {
+	for i := len(st.ops) - 1; i >= 0 && !st.ops[i].plan.Kind.Writes(); i-- {
+		if q := &st.ops[i]; q.plan.Kind == op.plan.Kind && q.plan.Compare == op.plan.Compare && q.arg.Identical(op.arg) && q.second.Identical(op.second) {
+			return true
+		}
+	}
+	return false
 }
 
 func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, value types.Value, limit int, check func(PropertyView) error) (types.Value, bool, error) {
@@ -231,11 +248,14 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 // cancelEntryEdits handles entry assignments and deletions whose net result is
 // the slot's original map, so that nothing is staged for it. Publishing nothing
 // is right while every entry they touched still holds its original value: the
-// edits become reads of those entries. It reports false, changing nothing, when
-// another kind of operation is in the replay.
+// edits, and the reads inside entries, become reads of those entries. It
+// reports false, changing nothing, when another kind of operation is in the
+// replay.
 func (st *mapKeyState) cancelEntryEdits() bool {
 	for _, op := range st.ops {
-		if op.plan.Kind != slotop.AliasSet && op.plan.Kind != slotop.Delete {
+		switch op.plan.Kind {
+		case slotop.AliasSet, slotop.Delete, slotop.NestedSet, slotop.NestedRead:
+		default:
 			return false
 		}
 	}

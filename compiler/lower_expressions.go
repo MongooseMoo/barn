@@ -50,6 +50,10 @@ func (c *lowerer) compileUnary(n *ir.UnaryExpr) error {
 		}
 	}
 
+	if n.Operator == ir.UnaryNot {
+		c.planCondition(n)
+	}
+
 	// Compile operand
 	if err := c.compileNode(n.Operand); err != nil {
 		return err
@@ -79,6 +83,7 @@ func (c *lowerer) compileBinary(n *ir.BinaryExpr) error {
 	if n.Operator == ir.BinaryOr {
 		return c.compileShortCircuitOr(n)
 	}
+	c.planComparison(n)
 
 	// Compile left operand
 	if err := c.compileNode(n.Left); err != nil {
