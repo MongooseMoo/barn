@@ -77,7 +77,15 @@ func (c *lowerer) planNestedRead(n *ir.IndexExpr) {
 	}
 	c.plan(p, slotop.Plan{Kind: slotop.NestedRead}, i.Index, n.Index)
 }
+
+// planPresence plans the property read of maphaskey(x.p, k, c) or typeof(x.p).
 func (c *lowerer) planPresence(n *ir.BuiltinCallExpr, id int) {
+	if len(n.Args) == 1 && canonicalIdentifier(n.Name) == "TYPEOF" {
+		if p, ok := n.Args[0].(*ir.PropertyExpr); ok {
+			c.plan(p, slotop.Plan{Kind: slotop.Type, Builtin: id + 1})
+		}
+		return
+	}
 	if len(n.Args) != 3 || canonicalIdentifier(n.Name) != "MAPHASKEY" {
 		return
 	}

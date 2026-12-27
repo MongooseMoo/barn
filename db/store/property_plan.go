@@ -23,6 +23,8 @@ func (op projection) predicate(v types.Value) (bool, bool) {
 	switch op.plan.Kind {
 	case slotop.Truth:
 		return v.Truthy(), true
+	case slotop.Type:
+		return true, true // validation refuses any value of another type
 	case slotop.Compare:
 		if v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT {
 			return op.plan.Compare.Test(v.Int(), op.arg.Int()), true
