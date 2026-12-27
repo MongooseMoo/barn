@@ -284,6 +284,9 @@ func (tx *StoreTxn) markPropertyAccess(objID types.ObjID, key string, prop Prope
 	if _, read := tx.propertyReads.get(rkey); read {
 		return true
 	}
+	if st := tx.mapKeys[rkey]; st != nil {
+		return true // its validation covers all but the value
+	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rkey)]; staged {
 		return false
 	}

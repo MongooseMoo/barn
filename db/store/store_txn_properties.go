@@ -196,17 +196,25 @@ func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int)
 	return prop.View(actualName), types.E_NONE
 }
 
-// FindLivePropertyWithClearState resolves the property's value and permissions
-// while checking the clear state of the receiver's slot in the same object image.
+// FindLivePropertyWithClearState resolves the property's owner and permissions
+// and the clear state of the receiver's slot in one object image. It depends on
+// those, not on the property's value, so the view it returns holds none.
 func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
-	prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+	var prop Property
+	var key string
+	if obj.anonymous {
+		prop, key, ec = tx.findPropertyFrom(objID, obj, name)
+	} else {
+		prop, key, ec, _ = tx.walkPropertyFromSlot(objID, obj, propertyNameKey(name), nil, true)
+	}
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
+	prop.value = types.None
 	// Resolution has already marked the receiver's slot or the missing shape.
 	local, exists := obj.properties.lookup(key)
 	return prop.View(key), !exists || (!local.defined && local.clear), types.E_NONE
