@@ -42,12 +42,17 @@ func (op projection) predicate(v types.Value) (bool, bool) {
 	return false, false
 }
 
+// leaf finds v[arg][second]. A read of it raises E_RANGE whether the entry or
+// the whole inner map is missing, so to a read those are one answer.
 func (op projection) leaf(v types.Value) (types.Value, bool, bool) {
 	if v.Type() != types.TYPE_MAP {
 		return types.None, false, false
 	}
 	inner, exists := v.MapGet(op.arg)
-	if !exists || inner.Type() != types.TYPE_MAP {
+	if !exists {
+		return types.None, false, op.plan.Kind == slotop.NestedRead
+	}
+	if inner.Type() != types.TYPE_MAP {
 		return types.None, false, false
 	}
 	val, present := inner.MapGet(op.second)
