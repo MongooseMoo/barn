@@ -327,7 +327,9 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	frame := vm.takeFrame()
 	frame.Program = prog
 	if borrowedArgs {
-		if mode == runningCall && indexedArguments(prog, args) {
+		// Protected builtins borrow arguments too. Their wrappers execute
+		// in this same VM, so the direct args[i] read has the same lifetime.
+		if mode != steppedCall && indexedArguments(prog, args) {
 			args = vm.keepArguments(frame, args)
 		} else {
 			args, argsList = vm.ownCallArgs(frame, args)

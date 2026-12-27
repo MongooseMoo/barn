@@ -24,6 +24,7 @@ func loopVM(t *testing.T, body, source string) (*VM, *bytecode.Program) {
 		name, code string
 	}{
 		{0, "calc", "return args[1]+7;"}, {1, "calc", body}, {1, "score", "return args[1]*3+args[2];"},
+		{0, "bf_abs", "n=args[1]; return {n,args};"},
 	} {
 		if _, ec := store.AddVerb(v.id, dbstore.NewVerb([]string{v.name}, 0, dbstore.VerbDebug|dbstore.VerbExecute, dbstore.VerbArgs{}, []string{v.code})); ec != types.E_NONE {
 			t.Fatal(ec)
@@ -68,6 +69,43 @@ func TestVerbLoopParity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProtectedIndexedArguments(t *testing.T) {
+	for _, stepped := range []bool{false, true} {
+		m, program := loopVM(t, "return 0;", "return abs(-7);")
+		m.beginProgram(program)
+		m.Context.ThisObj = 1
+		m.Context.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"abs": true}}
+		for bytecode.OpCode(program.Code[m.CurrentFrame().IP]) != bytecode.OP_CALL_BUILTIN {
+			if err := m.Step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if stepped {
+			if err := m.Step(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			m.CurrentFrame().IP++
+			if err := m.executeCallBuiltin(int(m.FetchByte())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f := m.CurrentFrame()
+		if f.Verb != "bf_abs" || !f.argsOnStack {
+			t.Fatalf("expected deferred protected wrapper, got %q", f.Verb)
+		}
+		slot := f.Program.BuiltinSlots.Args - 1
+		if f.Locals[slot].IsUnbound() == stepped {
+			t.Fatalf("stepped=%v, args=%v", stepped, f.Locals[slot])
+		}
+		saved := f.copyLocals()[slot]
+		result := m.ExecuteLoop()
+		if result.Flow != types.FlowReturn || result.Val.String() != "{-7, {-7}}" || saved.String() != "{-7}" {
+			t.Fatalf("stepped=%v: result=%+v saved=%v", stepped, result, saved)
+		}
 	}
 }
 

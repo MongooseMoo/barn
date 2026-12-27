@@ -1678,12 +1678,22 @@ func (vm *VM) Step() error {
 	vm.chargeTicks(ticks)
 	vm.syncContextTicks()
 
-	return vm.execute(op, zeroTickPrefix)
+	return vm.executeStep(op, zeroTickPrefix)
 }
 
 // Execute dispatches an opcode
 func (vm *VM) Execute(op bytecode.OpCode) error {
-	return vm.execute(op, false)
+	return vm.executeStep(op, false)
+}
+
+// A protected builtin can push a wrapper with a deferred argument list.
+// Publish that list before handing the activation to a single-step caller.
+func (vm *VM) executeStep(op bytecode.OpCode, zeroTickPrefix bool) error {
+	err := vm.execute(op, zeroTickPrefix)
+	if frame := vm.CurrentFrame(); frame != nil {
+		frame.materializeArgs()
+	}
+	return err
 }
 
 func (vm *VM) execute(op bytecode.OpCode, zeroTickPrefix bool) error {
