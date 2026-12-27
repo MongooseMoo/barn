@@ -163,11 +163,14 @@ type txnMeta struct {
 	propMemoHits     []propMemoHit
 	newReads         []propertyReadKey
 	conflicts        []ReadConflict
-	conflictLabel    ConflictLabel
-	readClocks       map[propertyReadKey]uint64
-	replayReads      *ReplayReads
-	valueSizes       types.ValueSizer
-	quotaSizes       map[types.CollectionSizeKey]*quotaCollectionEntry
+	// heldVersions are the versions at which validation found a read slot still
+	// holding what was read (holdsReadValue).
+	heldVersions  map[propertyReadKey]uint64
+	conflictLabel ConflictLabel
+	readClocks    map[propertyReadKey]uint64
+	replayReads   *ReplayReads
+	valueSizes    types.ValueSizer
+	quotaSizes    map[types.CollectionSizeKey]*quotaCollectionEntry
 	// WAIF class resolutions belong to this snapshot and are rebuilt after
 	// renewing. The dependency read sets are carried and validated separately.
 	waifClasses map[types.ObjID]*types.WaifLayout

@@ -120,8 +120,9 @@ func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, b
 	}
 	if existing := tx.propertyWrites[key]; existing != nil {
 		if existing.hasOrig && samePropertySlot(existing.orig, prop) {
-			// Net no-op for this slot: the read mark recorded by the caller keeps
-			// the dependency on orig; nothing to publish.
+			// Net no-op for this slot: nothing to publish, and the result now
+			// depends on orig.
+			tx.markRestored(key, existing.orig)
 			delete(tx.propertyWrites, key)
 			tx.clearLastPropWrite()
 			if tx.store != nil {
@@ -662,6 +663,33 @@ func (tx *StoreTxn) writeLocalSlot(objID types.ObjID, obj *Object, actualName st
 	return obj, pw
 }
 
+// markOverwrite records what replacing prop's value with value depends on: that
+// the slot is still there with the same owner, permissions and definition. The
+// value replaced is not read, so two tasks that only set one slot both commit,
+// in either order. It reports false when the write needs an ordinary read mark:
+// an unchanged value is not written at all, so the result depends on it; a
+// keyed read or edit of the slot relies on the mark; and a replaced reference
+// to a WAIF or anonymous object has to be released by the task that saw it.
+func (tx *StoreTxn) markOverwrite(objID types.ObjID, key string, prop Property, value types.Value) bool {
+	if prop.clear || prop.value.MayHoldFinalizable() || value.MayHoldFinalizable() || prop.value.Identical(value) ||
+		tx.mapKeys[propertyReadKey{objID: objID, name: key}] != nil {
+		return false
+	}
+	return tx.markPropertyAccess(objID, key, prop)
+}
+
+// markRestored records a read of orig, the value this transaction's writes to
+// key have put back: with no write left to publish, the slot must still hold it.
+func (tx *StoreTxn) markRestored(key propertyWriteKey, orig Property) {
+	rkey := propertyReadKey(key)
+	if _, overwritten := tx.accessReads.get(rkey); !overwritten {
+		return
+	}
+	if _, read := tx.propertyReads.get(rkey); !read {
+		tx.propertyReads.set(rkey, orig.version)
+	}
+}
+
 func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite) {
 	if tx.live() || tx.diag != nil || tx.trackNewReads {
 		return
@@ -730,7 +758,9 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if def != nil {
 		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
 	} else if pw.hasOrig && samePropertySlot(pw.orig, *prop) {
-		delete(tx.propertyWrites, propertyWriteKey{objID: lp.objID, name: lp.key})
+		key := propertyWriteKey{objID: lp.objID, name: lp.key}
+		tx.markRestored(key, pw.orig)
+		delete(tx.propertyWrites, key)
 		tx.clearLastPropWrite()
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
@@ -766,9 +796,10 @@ const (
 // WriteLocalProperty is the assignment objID.name = value for a slot objID
 // holds: ObjectExists(objID), then LocalProperty(objID, name), then, when the
 // slot is there and check(slot) returns nil, SetPropertyValue(objID, name,
-// value), recording exactly the reads those calls record. A task transaction
-// fetches objID, finds the slot and marks its read once for all three. prev is
-// the value the slot held, on LocalWriteDone.
+// value). check sees the slot's owner and permissions; it must not depend on
+// the value. A task transaction fetches objID and finds the slot once for all
+// three, and an overwrite records no read of the value it replaces
+// (markOverwrite). prev is the value the slot held, on LocalWriteDone.
 func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value types.Value, check func(PropertyView) error) (prev types.Value, outcome LocalWriteOutcome, ec types.ErrorCode, err error) {
 	if tx.direct {
 		if ec := tx.ObjectExists(objID); ec != types.E_NONE {
@@ -815,7 +846,9 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		tx.markPropertyShapeScan(objID, obj)
 		return types.None, LocalWriteNotLocal, types.E_NONE, nil
 	}
-	tx.markPropertyReadKey(objID, actualName, prop)
+	if obj.anonymous || !tx.markOverwrite(objID, actualName, prop, value) {
+		tx.markPropertyReadKey(objID, actualName, prop)
+	}
 	if err := check(prop.View(actualName)); err != nil {
 		return types.None, LocalWriteRefused, types.E_NONE, err
 	}

@@ -76,6 +76,14 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 	childrenReads := cloneBoundaryReads(tx.childrenReads)
 	locationReads := cloneBoundaryReads(tx.locationReads)
 	propertyReads := cloneBoundaryReads(tx.propertyReads)
+	if tx.meta != nil {
+		// The renewed transaction sees these slots as validation found them.
+		for key, version := range tx.meta.heldVersions {
+			if _, read := propertyReads[key]; read {
+				propertyReads[key] = version
+			}
+		}
+	}
 	accessReads := cloneBoundaryReads(tx.accessReads)
 	propertyScans := cloneBoundaryReads(tx.propertyScans)
 	propertyShapeScans := cloneBoundaryReads(tx.propertyShapeScans)
@@ -178,7 +186,11 @@ func (tx *StoreTxn) CommitAndRenewCarryingReads() (next *StoreTxn, publishedWrit
 			if w := footprint.get(key.objID); w != nil {
 				delete(accessReads, key)
 				if w.img != nil {
-					if prop, ok := w.img.properties.lookup(key.name); ok {
+					if prop, ok := w.img.properties.lookup(key.name); ok && prop.clear {
+						// This commit cleared the slot, so what it shows is now
+						// inherited: an ordinary read.
+						lazySet(&propertyReads, key, prop.version)
+					} else if ok {
 						accessReads[key] = accessOf(prop)
 					}
 				}

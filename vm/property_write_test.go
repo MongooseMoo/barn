@@ -3,6 +3,7 @@ package vm
 import (
 	"testing"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -128,44 +129,56 @@ func TestPropertyWriteOwnerAndRefusal(t *testing.T) {
 	}
 }
 
-// A refused write still depends on the slot it was refused on: a concurrent
-// change to the slot's value fails the task's commit.
-func TestRefusedPropertyWriteKeepsReadDependency(t *testing.T) {
-	store := propertyReadTestStore(t)
+// A refused write depends on the permissions it was refused by, and not on the
+// value in the slot: only a concurrent change to the former fails the commit.
+func TestRefusedPropertyWriteDependsOnPermissions(t *testing.T) {
 	registry := BuildVMRegistry()
 	prog, diagnostics := registry.Compiler().CompileMOO([]string{`try #0.foo = 1; except (E_PERM) endtry`})
 	if len(diagnostics) > 0 {
 		t.Fatalf("CompileMOO: %v", diagnostics[0])
 	}
-	ctx := task.NewContext()
-	ctx.Programmer = 1
-	ctx.Store = store
-	ctx.StoreTxn = store.BeginSnapshot(0)
-	defer func() { ctx.StoreTxn.Release() }()
-	machine := NewVM(store, newTestSession(registry))
-	machine.Context = ctx
-	machine.Task = task.NewState(1, 0, 30000, 1)
-	if result := machine.Run(prog); result.Flow == types.FlowException {
-		t.Fatalf("program raised %s", result.Error)
-	}
+	writable := dbstore.PropRead | dbstore.PropWrite
+	for _, c := range []struct {
+		name   string
+		change func(*dbstore.StoreTxn) types.ErrorCode
+		lose   bool
+	}{
+		{"value", func(tx *dbstore.StoreTxn) types.ErrorCode { return tx.SetPropertyValue(0, "foo", types.NewInt(43)) }, false},
+		{"permissions", func(tx *dbstore.StoreTxn) types.ErrorCode { return tx.SetPropertyInfo(0, "foo", nil, &writable) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := propertyReadTestStore(t)
+			ctx := task.NewContext()
+			ctx.Programmer = 1
+			ctx.Store = store
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer func() { ctx.StoreTxn.Release() }()
+			machine := NewVM(store, newTestSession(registry))
+			machine.Context = ctx
+			machine.Task = task.NewState(1, 0, 30000, 1)
+			if result := machine.Run(prog); result.Flow == types.FlowException {
+				t.Fatalf("program raised %s", result.Error)
+			}
 
-	other := store.BeginSnapshot(0)
-	if errCode := other.SetPropertyValue(0, "foo", types.NewInt(43)); errCode != types.E_NONE {
-		t.Fatalf("SetPropertyValue: %v", errCode)
-	}
-	if errCode := other.Commit(); errCode != types.E_NONE {
-		t.Fatalf("other Commit: %v", errCode)
-	}
-	other.Release()
+			other := store.BeginSnapshot(0)
+			defer other.Release()
+			if errCode := c.change(other); errCode != types.E_NONE {
+				t.Fatalf("change: %v", errCode)
+			}
+			if errCode := other.Commit(); errCode != types.E_NONE {
+				t.Fatalf("other Commit: %v", errCode)
+			}
 
-	// Stage a write elsewhere so the commit validates its reads.
-	if errCode := ctx.StoreTxn.SetPropertyValue(1, "secret", types.NewInt(1)); errCode != types.E_NONE {
-		t.Fatalf("SetPropertyValue #1.secret: %v", errCode)
-	}
-	if errCode := ctx.StoreTxn.Commit(); errCode == types.E_NONE {
-		t.Fatalf("Commit succeeded after the refused slot changed; want a validation failure")
-	}
-	if got, _ := store.DirectTxn().PropertyValue(1, "secret"); got.Identical(types.NewInt(1)) {
-		t.Fatalf("failed commit published #1.secret")
+			// Stage a write elsewhere so the commit validates its reads.
+			if errCode := ctx.StoreTxn.SetPropertyValue(1, "secret", types.NewInt(1)); errCode != types.E_NONE {
+				t.Fatalf("SetPropertyValue #1.secret: %v", errCode)
+			}
+			if errCode := ctx.StoreTxn.Commit(); c.lose != (errCode != types.E_NONE) {
+				t.Fatalf("Commit = %v, want a validation failure: %v", errCode, c.lose)
+			}
+			if got, _ := store.DirectTxn().PropertyValue(1, "secret"); c.lose == got.Identical(types.NewInt(1)) {
+				t.Fatalf("#1.secret = %v after commit, lost: %v", got, c.lose)
+			}
+		})
 	}
 }

@@ -19,12 +19,17 @@ func (st *stubSite) fn() (ConflictSite, int64) { return st.site, st.ticks }
 // the write staged at site.
 func commitAs(t *testing.T, s *Store, root ConflictLabel, site ConflictSite, objID types.ObjID, name string, value int64) {
 	t.Helper()
+	commitValueAs(t, s, root, site, objID, name, types.NewInt(value))
+}
+
+func commitValueAs(t *testing.T, s *Store, root ConflictLabel, site ConflictSite, objID types.ObjID, name string, value types.Value) {
+	t.Helper()
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	tx.SetConflictLabel(root.Obj, root.Verb)
 	stub := &stubSite{site: site}
 	tx.SetConflictSiteFunc(stub.fn)
-	if ec := tx.SetPropertyValue(objID, name, types.NewInt(value)); ec != types.E_NONE {
+	if ec := tx.SetPropertyValue(objID, name, value); ec != types.E_NONE {
 		t.Fatalf("SetPropertyValue #%d.%s: %v", objID, name, ec)
 	}
 	if ec := tx.Commit(); ec != types.E_NONE {
@@ -33,11 +38,15 @@ func commitAs(t *testing.T, s *Store, root ConflictLabel, site ConflictSite, obj
 }
 
 // One loser reads #a.p and #a.q. #a.p is rewritten to a new value; #a.q is
-// rewritten twice, ending on the value the loser read. The census names, per
+// rewritten twice, ending on the value the loser read; it is a string, which
+// validation does not compare (holdsReadValue). The census names, per
 // key, the first rewriter and its site, the loser's read site and ticks, and
 // whether the value the loser read had really changed.
 func TestConflictDiagNamesWriterReaderAndUnchangedValue(t *testing.T) {
 	s, a, b := conflictFixture(t)
+	if ec := s.DirectTxn().SetPropertyValue(a, "q", types.NewStr("was")); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
 	s.SetConflictCensusTracking(true)
 
 	loser := s.BeginSnapshot(0)
@@ -54,8 +63,8 @@ func TestConflictDiagNamesWriterReaderAndUnchangedValue(t *testing.T) {
 	commitAs(t, s, pWriter, pSite, a, "p", 5)
 	qFirst := ConflictLabel{Obj: b, Verb: "q_root1"}
 	qFirstSite := ConflictSite{Obj: b, Verb: "q_writer1", Line: 4}
-	commitAs(t, s, qFirst, qFirstSite, a, "q", 1)
-	commitAs(t, s, ConflictLabel{Obj: b, Verb: "q_root2"}, ConflictSite{Obj: b, Verb: "q_writer2", Line: 9}, a, "q", 0)
+	commitValueAs(t, s, qFirst, qFirstSite, a, "q", types.NewStr("other"))
+	commitValueAs(t, s, ConflictLabel{Obj: b, Verb: "q_root2"}, ConflictSite{Obj: b, Verb: "q_writer2", Line: 9}, a, "q", types.NewStr("was"))
 
 	stub.site.Line, stub.ticks = 12, 50
 	loseCommit(t, loser, b, "p")
