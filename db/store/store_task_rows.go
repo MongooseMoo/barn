@@ -42,6 +42,9 @@ type TaskRow struct {
 	Version uint64
 	// CoverageSession is the recording selected by resume(), or zero.
 	CoverageSession uint64
+	// ownerOnly marks a read that told the reader only that the task is live
+	// and who owns it (ReadTaskOwner).
+	ownerOnly bool
 }
 
 // Live reports whether the row names a task kill_task() and resume() can find.
@@ -297,6 +300,20 @@ func (tx *StoreTxn) ReadOwnTaskRow(id int64) (TaskRow, bool) {
 	return tx.readTaskRow(id, true)
 }
 
+// ReadTaskOwner returns the owner of task id if it is live. Unlike ReadTaskRow
+// it depends on nothing else, so the task may suspend, wake and run on without
+// the caller losing its work.
+func (tx *StoreTxn) ReadTaskOwner(id int64) (types.ObjID, bool) {
+	_, staged := tx.taskWrites.get(id)
+	_, marked := tx.taskReads.get(id)
+	row, _ := tx.readTaskRow(id, false)
+	if !staged && !marked && !tx.live() && row.Live() {
+		row.ownerOnly = true
+		tx.taskReads.set(id, row)
+	}
+	return row.Owner, row.Live()
+}
+
 func (tx *StoreTxn) readTaskRow(id int64, own bool) (TaskRow, bool) {
 	if row, staged := tx.taskWrites.get(id); staged {
 		return row, row.Status != TaskRowFinished
@@ -305,6 +322,11 @@ func (tx *StoreTxn) readTaskRow(id int64, own bool) (TaskRow, bool) {
 		return tx.store.taskRow(id, own)
 	}
 	if row, marked := tx.taskReads.get(id); marked {
+		if row.ownerOnly {
+			// This read returns the whole row, so it depends on all of it.
+			row.ownerOnly = false
+			tx.taskReads.set(id, row)
+		}
 		return row, row.Status != TaskRowFinished
 	}
 	row, ok := tx.store.taskRow(id, own)
@@ -387,7 +409,18 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 // validateTaskReadsLocked checks every task-row read under its shard lock.
 func (tx *StoreTxn) validateTaskReadsLocked(first *types.ErrorCode) {
 	for id, read := range tx.taskReads.all {
-		if row := tx.store.tasks.shard(id).rows[id]; row.Version != read.Version {
+		shard := tx.store.tasks.shard(id)
+		if row := shard.rows[id]; row.Version != read.Version {
+			if read.ownerOnly && row.Live() && row.Owner == read.Owner {
+				// The reader now also saw this version's task alive, so that
+				// task's finish cannot be ordered before it
+				// (unobservedRowLocked).
+				if !row.observed {
+					row.observed = true
+					shard.rows[id] = row
+				}
+				continue
+			}
 			tx.noteConflict(first, types.E_INVARG, ReadConflict{Kind: ConflictTask, ObjID: types.ObjNothing,
 				Name: strconv.FormatInt(id, 10), Read: read.Version, Live: row.Version, Missing: row.Version == 0})
 		}
