@@ -1345,8 +1345,11 @@ dispatch:
 					slot := ip % len(properties)
 					if propertyMask&(1<<slot) != 0 && properties[slot].hit(vm, cur, ip) {
 						ip += 2
+						continue
 					}
-					continue
+					// The receiver and property PC are already in place. Retrying
+					// the same site in fkGetProp cannot turn this miss into a hit.
+					goto generic
 				}
 				if op != bytecode.OP_CALL_VERB {
 					continue

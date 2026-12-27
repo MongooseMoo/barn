@@ -146,15 +146,20 @@ func TestStaticPropertySiteSeesPrivateValueChanges(t *testing.T) {
 func BenchmarkStaticPropertySite(b *testing.B) {
 	store := propertyReadTestStore(b)
 	setTestWizardFlag(store, testWizardProgrammer, true)
+	if ec := store.DirectTxn().SetPropertyValue(1, "foo", types.NewInt(43)); ec != types.E_NONE {
+		b.Fatal(ec)
+	}
 	for _, workload := range []struct {
-		name, expression string
-		want             int64
+		name, source string
+		want         int64
 	}{
-		{"same_site", "#1.foo", 42 * 20000},
-		{"mixed_sites", "#1.foo + #0.foo", 84 * 20000},
+		{"same_site", "sum=0; for i in [1..20000] sum=sum+#1.foo; endfor return sum;", 43 * 20000},
+		{"mixed_sites", "sum=0; for i in [1..20000] sum=sum+#1.foo+#0.foo; endfor return sum;", 85 * 20000},
+		{"stable_local", "sum=0; o=#0; i=0; while(i<20000) sum=sum+o.foo; i=i+1; endwhile return sum;", 42 * 20000},
+		{"alternating_local", "sum=0; i=0; while(i<20000) if(i%2) o=#0; else o=#1; endif sum=sum+o.foo; i=i+1; endwhile return sum;", 85 * 10000},
 	} {
 		b.Run(workload.name, func(b *testing.B) {
-			program, registry := compileBench(b, "sum = 0; for i in [1..20000]; sum = sum + "+workload.expression+"; endfor; return sum;")
+			program, registry := compileBench(b, workload.source)
 			session := newTestSession(registry)
 			b.ReportAllocs()
 			for b.Loop() {
