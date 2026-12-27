@@ -115,6 +115,27 @@ func TestFindLivePropertyOnTheDirectTransaction(t *testing.T) {
 	}
 }
 
+func TestDirectLivePropertyAfterRename(t *testing.T) {
+	tx := findLiveFixture(t).DirectTxn()
+	check := func(name, key, value string) {
+		t.Helper()
+		view, ec := tx.FindLivePropertyAt(2, name, 1)
+		if ec != types.E_NONE || view.Name != key || view.Value.Str() != value ||
+			view.Owner != 0 || view.Perms != PropRead {
+			t.Fatalf("%q returned %+v, %v", name, view, ec)
+		}
+	}
+	check("OwN", "own", "own")
+	check("DESC", "desc", "desc")
+	if ec := tx.RenameProperty(2, "own", "renamed"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if _, ec := tx.FindLivePropertyAt(2, "own", 1); ec != types.E_PROPNF {
+		t.Fatalf("old property after rename: %v", ec)
+	}
+	check("RENAMED", "renamed", "own")
+}
+
 func TestFindLivePropertyRenewingMatchesObjectExistsThenRenewing(t *testing.T) {
 	for _, tc := range findLiveCases {
 		s := findLiveFixture(t)
