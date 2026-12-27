@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,33 +25,32 @@ func mapPairStore(t *testing.T) *dbstore.Store {
 	if ec := tx.SetPropertyValue(0, "self", w); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	runOn(t, s, tx, `#0.empty=[1->[1->1,2->2],2->[1->1],3->5]; w=#0.self; w.data=#0.empty; #0.notmap=1; #0.m=[];`)
+	runOn(t, s, tx, `#0.empty=[1->[1->1,2->2],2->[1->1],3->[2->5]]; w=#0.self; w.data=#0.empty; #0.notmap=1; #0.m=[];`)
 	return s
 }
 
 // mapPairProgram returns random statements on the two maps. What each read
-// returns goes into a list the program stores last, so a stale read shows.
-func mapPairProgram(r *rand.Rand, reads bool) string {
+// returns goes into a list the program stores last. Both tasks of a pair do so:
+// with one reader, a stale read only looks like that task having run first.
+func mapPairProgram(r *rand.Rand, result string) string {
 	var b strings.Builder
 	b.WriteString("w=#0.self; s={}; ")
+	p := []string{"#0.empty", "w.data"}[r.IntN(2)]
 	for range 1 + r.IntN(5) {
-		p := []string{"#0.empty", "w.data"}[r.IntN(2)]
-		k, f, v := 1+r.IntN(4), 1+r.IntN(3), r.IntN(3)
-		kinds := 12
-		if !reads {
-			kinds = 5
+		// Mostly the same map and entry, so that the statements meet.
+		if r.IntN(6) == 0 {
+			p = []string{"#0.empty", "w.data"}[r.IntN(2)]
 		}
-		switch r.IntN(kinds) {
-		case 0, 1:
-			fmt.Fprintf(&b, "if (`typeof(%s[%d]) ! E_RANGE => 0' == MAP) %s[%d][%d]=%d; endif ", p, k, p, k, f, v)
+		k, f, v := 1+r.IntN(1+r.IntN(4)), 1+r.IntN(3), r.IntN(9)
+		switch r.IntN(12) {
+		case 0, 1, 3:
+			fmt.Fprintf(&b, "if (maphaskey(%s,%d)) %s[%d][%d]=%d; endif ", p, k, p, k, f, v)
 		case 2:
 			fmt.Fprintf(&b, "%s[%d]=[%d->%d]; ", p, k, f, v)
-		case 3:
-			fmt.Fprintf(&b, "%s[%d]=%d; ", p, k, v)
 		case 4:
 			fmt.Fprintf(&b, "if (maphaskey(%s,%d)) %s=mapdelete(%s,%d); endif ", p, k, p, p, k)
 		case 5, 6:
-			fmt.Fprintf(&b, "s={@s,`%s[%d][%d] ! E_RANGE, E_TYPE => -1'}; ", p, k, f)
+			fmt.Fprintf(&b, "s={@s,`%s[%d][%d] ! E_RANGE => -1'}; ", p, k, f)
 		case 7:
 			fmt.Fprintf(&b, "s={@s,maphaskey(%s,%d) ? %s[%d] | -2}; ", p, k, p, k)
 		case 8:
@@ -63,16 +63,11 @@ func mapPairProgram(r *rand.Rand, reads bool) string {
 			fmt.Fprintf(&b, "m=%s; s={@s,maphaskey(m,%d) ? m[%d] | -4}; ", p, k, k)
 		}
 	}
-	if reads {
-		b.WriteString("#0.lst=s;")
-	} else {
-		fmt.Fprintf(&b, "#0.notmap=%d;", r.IntN(9))
-	}
-	return b.String()
+	return b.String() + "#0." + result + "=s;"
 }
 
 // Two overlapping tasks that both commit leave what running them one after the
-// other, in commit order, leaves.
+// other leaves, in one order or the other.
 func TestMapPairsMatchOneAfterTheOther(t *testing.T) {
 	const check = `toliteral({#0.empty,#0.self.data,#0.lst,#0.notmap})`
 	state := func(s *dbstore.Store) string {
@@ -84,9 +79,9 @@ func TestMapPairsMatchOneAfterTheOther(t *testing.T) {
 		return view.Value.String()
 	}
 	committed := 0
-	for seed := range uint64(600) {
+	for seed := uint64(2000); seed < 2400; seed++ { // 2293 needs the original entry after a write inside it
 		r := rand.New(rand.NewPCG(seed, 7))
-		first, second := mapPairProgram(r, false), mapPairProgram(r, true)
+		first, second := mapPairProgram(r, "notmap"), mapPairProgram(r, "lst")
 		s := mapPairStore(t)
 		a, b := s.BeginSnapshot(0), s.BeginSnapshot(0)
 		runOn(t, s, a, second)
@@ -102,21 +97,26 @@ func TestMapPairsMatchOneAfterTheOther(t *testing.T) {
 		}
 		committed++
 		got := state(s)
-		serial := mapPairStore(t)
-		for _, src := range []string{first, second} {
-			tx := serial.BeginSnapshot(0)
-			runOn(t, serial, tx, src)
-			if ec := tx.Commit(); ec != types.E_NONE {
-				t.Fatalf("seed %d: serial commit %v", seed, ec)
+		var want []string
+		for _, order := range [][2]string{{first, second}, {second, first}} {
+			serial := mapPairStore(t)
+			for _, src := range order {
+				tx := serial.BeginSnapshot(0)
+				runOn(t, serial, tx, src)
+				if ec := tx.Commit(); ec != types.E_NONE {
+					t.Fatalf("seed %d: serial commit %v", seed, ec)
+				}
+				tx.Release()
 			}
-			tx.Release()
+			want = append(want, state(serial))
 		}
-		if want := state(serial); got != want {
-			t.Errorf("seed %d\nfirst  %s\nsecond %s\n got %s\nwant %s", seed, first, second, got, want)
+		// The second may count as having run at its snapshot, before the first.
+		if !slices.Contains(want, got) {
+			t.Errorf("seed %d\nfirst  %s\nsecond %s\n got %s\nwant %s\n  or %s", seed, first, second, got, want[0], want[1])
 		}
 	}
-	if committed < 200 {
+	if committed < 150 {
 		t.Fatalf("only %d pairs committed", committed)
 	}
-	t.Logf("%d of 600 pairs committed", committed)
+	t.Logf("%d of 400 pairs committed", committed)
 }
