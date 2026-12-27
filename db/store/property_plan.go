@@ -21,6 +21,8 @@ type projection struct {
 
 func (op projection) predicate(v types.Value) (bool, bool) {
 	switch op.plan.Kind {
+	case slotop.Truth:
+		return v.Truthy(), true
 	case slotop.Compare:
 		if v.Type() == types.TYPE_INT && op.arg.Type() == types.TYPE_INT {
 			return op.plan.Compare.Test(v.Int(), op.arg.Int()), true
@@ -148,10 +150,21 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	}
 	if p.Kind.Writes() {
 		st.pending = &op
-	} else {
+	} else if !st.asked(op) {
 		st.ops = append(st.ops, op)
 	}
 	return prop.View(key), true
+}
+
+// asked reports whether op repeats a question already queued since the last
+// update of the slot, as a flag tested in a loop does.
+func (st *mapKeyState) asked(op projection) bool {
+	for i := len(st.ops) - 1; i >= 0 && !st.ops[i].plan.Kind.Writes(); i-- {
+		if q := &st.ops[i]; q.plan.Kind == op.plan.Kind && q.plan.Compare == op.plan.Compare && q.arg.Identical(op.arg) && q.second.Identical(op.second) {
+			return true
+		}
+	}
+	return false
 }
 
 func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, value types.Value, limit int, check func(PropertyView) error) (types.Value, bool, error) {

@@ -85,9 +85,19 @@ func (c *lowerer) planPresence(n *ir.BuiltinCallExpr, id int) {
 		c.plan(p, slotop.Plan{Kind: slotop.Presence, Builtin: id + 1}, n.Args[1:]...)
 	}
 }
+
+// planCondition plans the property reads of e, of which only the truth is used.
 func (c *lowerer) planCondition(e ir.Expr) {
-	if u, ok := e.(*ir.UnaryExpr); ok && u.Operator == ir.UnaryNot {
+	for {
+		u, ok := e.(*ir.UnaryExpr)
+		if !ok || u.Operator != ir.UnaryNot {
+			break
+		}
 		e = u.Operand
+	}
+	if p, ok := e.(*ir.PropertyExpr); ok {
+		c.plan(p, slotop.Plan{Kind: slotop.Truth})
+		return
 	}
 	b, ok := e.(*ir.BinaryExpr)
 	if !ok {
@@ -104,6 +114,12 @@ func (c *lowerer) planCondition(e ir.Expr) {
 		}
 		return
 	}
+	c.planComparison(b)
+}
+
+// planComparison plans a comparison of a property. Its value is 0 or 1, so it
+// depends on the answer alone wherever it stands.
+func (c *lowerer) planComparison(b *ir.BinaryExpr) {
 	hint := slotop.Plan{Kind: slotop.Compare}
 	switch b.Operator {
 	case ir.BinaryEqual:

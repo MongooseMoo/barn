@@ -23,6 +23,7 @@ const (
 	Member
 	Compare
 	Length
+	Truth   // whether x.p is true
 	Discard // the statement x.p; only shows that x.p can be read
 )
 

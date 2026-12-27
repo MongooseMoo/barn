@@ -76,7 +76,7 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 		}
 		if p.Kind.Writes() {
 			st.pending = &op
-		} else {
+		} else if !st.asked(op) {
 			st.ops = append(st.ops, op)
 		}
 	}
