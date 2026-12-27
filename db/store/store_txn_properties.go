@@ -204,16 +204,46 @@ func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name strin
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
-	var prop Property
-	var key string
 	if obj.anonymous {
-		prop, key, ec = tx.findPropertyFrom(objID, obj, name)
-	} else {
-		prop, key, ec, _ = tx.walkPropertyFromSlot(objID, obj, propertyNameKey(name), nil, true)
+		prop, key, ec := tx.findPropertyFrom(objID, obj, name)
+		if ec != types.E_NONE {
+			return PropertyView{}, false, ec
+		}
+		return clearStateView(obj, key, prop)
 	}
+	key, first, ok := obj.properties.find(name)
+	if !ok {
+		key = propertyNameKey(name)
+	}
+	// Follow single parents to the slot that holds the value. Anything else is
+	// left to the general walk, which makes the same marks again.
+	id, from, prop := objID, obj, first
+	for ; ok; prop, ok = from.properties.lookup(key) {
+		if !prop.clear {
+			if !tx.markPropertyAccess(id, key, prop) {
+				tx.markPropertyReadKey(id, key, prop)
+			}
+			view := first.View(key)
+			view.Value = types.None
+			return view, !first.defined && first.clear, types.E_NONE
+		}
+		tx.markPropertyReadKey(id, key, prop)
+		if len(from.parents) != 1 {
+			break
+		}
+		id = from.parents[0]
+		if from = tx.object(id); !validLiveObject(from) {
+			break
+		}
+	}
+	prop, key, ec, _ = tx.walkPropertyFromSlot(objID, obj, key, nil, true)
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
+	return clearStateView(obj, key, prop)
+}
+
+func clearStateView(obj *Object, key string, prop Property) (PropertyView, bool, types.ErrorCode) {
 	prop.value = types.None
 	// Resolution has already marked the receiver's slot or the missing shape.
 	local, exists := obj.properties.lookup(key)

@@ -281,6 +281,9 @@ func (tx *StoreTxn) markPropertyAccess(objID types.ObjID, key string, prop Prope
 		return false
 	}
 	rkey := propertyReadKey{objID: objID, name: key}
+	if _, read := tx.accessReads.get(rkey); read {
+		return true
+	}
 	if _, read := tx.propertyReads.get(rkey); read {
 		return true
 	}
@@ -295,9 +298,7 @@ func (tx *StoreTxn) markPropertyAccess(objID types.ObjID, key string, prop Prope
 			return false
 		}
 	}
-	if _, read := tx.accessReads.get(rkey); !read {
-		tx.accessReads.set(rkey, accessOf(prop))
-	}
+	tx.accessReads.set(rkey, accessOf(prop))
 	return true
 }
 
