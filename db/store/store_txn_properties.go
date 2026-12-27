@@ -268,7 +268,10 @@ func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name st
 func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name string, preferMemo bool, site int) (Property, string, types.ErrorCode) {
 	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
 	var local *propertySlotLookup
-	if ownedRoot && (!preferMemo || tx.live()) {
+	// A direct read already has the current receiver from the existence
+	// check. Resolve a non-clear slot there without borrowing walk scratch.
+	// A clear or missing slot still follows the ordinary ancestry walk.
+	if (tx.direct && root != nil) || (ownedRoot && (!preferMemo || tx.live())) {
 		if root == nil {
 			root = tx.object(objID)
 		}
