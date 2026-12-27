@@ -37,9 +37,6 @@ func (tx *StoreTxn) ProjectWaif(w types.Value, name string, p *slotop.Plan, a, b
 	if st.hasPendingBase && (base || p != nil && p.Kind.Writes()) || st.pending != nil || len(st.ops) >= maxProjectionOps {
 		return types.None, false
 	}
-	if st.hasDelta && v.Type() == types.TYPE_MAP && st.hasNestedWrite() {
-		return types.None, false
-	}
 	switch {
 	case p == nil:
 		if v.Type() != types.TYPE_MAP {

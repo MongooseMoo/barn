@@ -124,16 +124,13 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if st != nil && (st.pending != nil && p.Kind.Writes() || st.hasPendingBase || len(st.ops) >= maxProjectionOps) {
 		return PropertyView{}, false
 	}
-	if st != nil && p.Kind == slotop.AliasSet && st.hasNestedWrite() {
-		return PropertyView{}, false
-	}
 	if _, staged := tx.propertyWrites[propertyWriteKey(rk)]; staged && (st == nil || !st.hasDelta) {
 		if st == nil || p.Kind != slotop.Delete || !st.promoteKeys(prop.value) {
 			return PropertyView{}, false
 		}
 	}
 	if p.Kind == slotop.Presence || p.Kind == slotop.AliasRead {
-		if prop.value.Type() != types.TYPE_MAP || st != nil && st.hasNestedWrite() {
+		if prop.value.Type() != types.TYPE_MAP {
 			return PropertyView{}, false
 		}
 		st = tx.mapKeyStateFor(id, key, prop)

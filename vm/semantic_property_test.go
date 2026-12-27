@@ -152,6 +152,22 @@ func TestSemanticPropertyPair(t *testing.T) {
 		{"waif-typeof-changed", "w=#0.self; #0.m[8]=typeof(w.count);", "w=#0.self; w.count=8.0;", "", true},
 		{"index-miss", "#0.m[8]=`#0.m[77] ! E_RANGE => 0';", "#0.m[9]=1;", "#0.m[8]==0", false},
 		{"index-miss-added", "#0.m[8]=`#0.m[77] ! E_RANGE => 0';", "#0.m[77]=1;", "", true},
+		{"nested-set-other-row", "#0.empty[1][2]=6; #0.m[8]=maphaskey(#0.empty,3) ? #0.empty[3] | 0;", "#0.empty[5]=[1 -> 1];", "#0.empty[1][2]==6 && maphaskey(#0.empty,5) && #0.m[8]==0", false},
+		{"nested-set-other-row-changed", "#0.empty[1][2]=6; #0.m[8]=maphaskey(#0.empty,3) ? #0.empty[3] | 0;", "#0.empty[3]=[1 -> 1];", "", true},
+		{"nested-set-sibling-read", "#0.empty[1][2]=6; #0.m[8]=`#0.empty[1][7] ! E_RANGE => 0';", "#0.empty[1][3]=6;", "#0.empty[1][3]==6 && #0.empty[1][2]==6 && #0.m[8]==0", false},
+		{"nested-set-sibling-read-changed", "#0.empty[1][2]=6; #0.m[8]=`#0.empty[1][7] ! E_RANGE => 0';", "#0.empty[1][7]=6;", "", true},
+		{"nested-set-own-read", "#0.empty[1][2]=6; #0.m[8]=#0.empty[1][2];", "#0.empty[1][2]=9;", "#0.empty[1][2]==6 && #0.m[8]==6", false},
+		{"nested-set-row-read", "#0.empty[1][2]=6; #0.m[8]=#0.empty[1];", "#0.empty[1][3]=9;", "", true},
+		{"nested-set-presence", "#0.empty[1][2]=6; #0.m[8]=maphaskey(#0.empty,1);", "#0.empty[1][3]=9;", "#0.empty[1][3]==9 && #0.empty[1][2]==6 && #0.m[8]==1", false},
+		{"nested-set-then-row-set", "#0.empty[1][2]=6; #0.empty[4]=[1 -> 1];", "#0.empty[1][3]=9;", "#0.empty[1][3]==9 && #0.empty[1][2]==6 && #0.empty[4][1]==1", false},
+		{"waif-nested-set-other-row", "w=#0.self; w.other[1][2]=6; #0.m[8]=maphaskey(w.other,3) ? w.other[3] | 0;", "w=#0.self; w.other[5]=[1 -> 1];", "#0.self.other[1][2]==6 && maphaskey(#0.self.other,5) && #0.m[8]==0", false},
+		{"waif-nested-set-other-row-changed", "w=#0.self; w.other[1][2]=6; #0.m[8]=maphaskey(w.other,3) ? w.other[3] | 0;", "w=#0.self; w.other[3]=[1 -> 1];", "", true},
+		{"waif-nested-set-sibling-read", "w=#0.self; w.other[1][2]=6; #0.m[8]=`w.other[1][7] ! E_RANGE => 0';", "w=#0.self; w.other[1][3]=6;", "#0.self.other[1][3]==6 && #0.self.other[1][2]==6 && #0.m[8]==0", false},
+		{"waif-nested-set-sibling-read-changed", "w=#0.self; w.other[1][2]=6; #0.m[8]=`w.other[1][7] ! E_RANGE => 0';", "w=#0.self; w.other[1][7]=6;", "", true},
+		{"waif-nested-set-own-read", "w=#0.self; w.other[1][2]=6; #0.m[8]=w.other[1][2];", "w=#0.self; w.other[1][2]=9;", "#0.self.other[1][2]==6 && #0.m[8]==6", false},
+		{"waif-nested-set-row-read", "w=#0.self; w.other[1][2]=6; #0.m[8]=w.other[1];", "w=#0.self; w.other[1][3]=9;", "", true},
+		{"waif-nested-set-presence", "w=#0.self; w.other[1][2]=6; #0.m[8]=maphaskey(w.other,1);", "w=#0.self; w.other[1][3]=9;", "#0.self.other[1][3]==9 && #0.self.other[1][2]==6 && #0.m[8]==1", false},
+		{"waif-nested-set-then-row-set", "w=#0.self; w.other[1][2]=6; w.other[4]=[1 -> 1];", "w=#0.self; w.other[1][3]=9;", "#0.self.other[1][3]==9 && #0.self.other[1][2]==6 && #0.self.other[4][1]==1", false},
 		{"bound", "if (#0.notmap>=3) #0.notmap=#0.notmap-3; endif", "#0.notmap=#0.notmap-1;", "#0.notmap==1", false},
 		{"flip", "if (#0.notmap>=3) #0.notmap=#0.notmap-3; endif", "#0.notmap=2;", "", true},
 		{"setadd", "#0.lst=setadd(#0.lst,3);", "#0.lst=setadd(#0.lst,4);", "equal(#0.lst,{1,2,4,3})", false},
@@ -218,7 +234,7 @@ func TestSemanticPropertyPair(t *testing.T) {
 			if len(c.name) >= 4 && c.name[:4] == "waif" {
 				w := types.NewWaif(0, 0)
 				tx := s.DirectTxn()
-				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}, {types.NewInt(3), types.NewInt(7)}}), "other": types.NewMap(nil), "count": types.NewInt(0), "level": types.NewFloat(0), "items": types.NewList(nil)} {
+				for field, val := range map[string]types.Value{"data": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewInt(5)}, {types.NewInt(3), types.NewInt(7)}}), "other": types.NewMap([][2]types.Value{{types.NewInt(1), types.NewMap([][2]types.Value{{types.NewInt(2), types.NewInt(4)}})}}), "count": types.NewInt(0), "level": types.NewFloat(0), "items": types.NewList(nil)} {
 					if ec := tx.DefineProperty(0, ":"+field, dbstore.NewProperty(val, 0, dbstore.PropRead|dbstore.PropWrite, false, true)); ec != types.E_NONE {
 						t.Fatal(ec)
 					}
