@@ -71,20 +71,13 @@ func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
 	count := ticks / iterationTicks
 	switch {
 	case sum.IsInt() && (useCursor || rhs.IsInt()):
-		total := sum.Int()
-		if useCursor {
-			for ; count > 0 && cursor <= bound; count-- {
-				total += cursor
-				cursor++
-			}
-		} else {
-			addend := rhs.Int()
-			for ; count > 0 && cursor <= bound; count-- {
-				total += addend
-				cursor++
-			}
+		// The inclusive range can be wider than MaxInt64. Compare its
+		// unsigned distance to the tick budget before adding one.
+		if distance := uint64(bound) - uint64(start); distance < uint64(count) {
+			count = int64(distance) + 1
 		}
-		sum = types.NewInt(total)
+		sum = types.NewInt(sum.Int() + rangeAddDelta(start, count, rhs, useCursor))
+		cursor += count
 	case sum.Type() == types.TYPE_FLOAT && !useCursor && rhs.Type() == types.TYPE_FLOAT:
 		total, addend := sum.Float(), rhs.Float()
 		for ; count > 0 && cursor <= bound; count-- {
@@ -107,6 +100,16 @@ func (vm *VM) fastRangeAdd(frame *StackFrame, code []byte, ip int) bool {
 	frame.Locals[next] = types.NewInt(cursor)
 	vm.Ticks += (cursor - start) * iterationTicks
 	return true
+}
+
+// Both executors stop before the next checkpoint, so count <= 1023.
+// Only the triangular term needs exact arithmetic before division.
+// Multiplication and addition wrap just like repeated MOO integer sums.
+func rangeAddDelta(start, count int64, rhs types.Value, useCursor bool) int64 {
+	if useCursor {
+		return count*start + count*(count-1)/2
+	}
+	return count * rhs.Int()
 }
 
 func validScalarRangePrelude(code []byte, ip int, next, end, visible byte) bool {
