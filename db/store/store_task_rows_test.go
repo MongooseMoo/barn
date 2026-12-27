@@ -384,3 +384,81 @@ func TestTaskRowEnumerationCoversNewRowsAcrossShards(t *testing.T) {
 		}
 	}
 }
+
+// A task that only learned who owns a live task keeps its work while that task
+// suspends, wakes and runs on, and loses it when the task ends, is killed or
+// changes hands.
+func TestTaskOwnerRead(t *testing.T) {
+	read := func(tx *StoreTxn) { tx.ReadTaskOwner(7) }
+	for _, tc := range []struct {
+		name string
+		read func(*StoreTxn)
+		next TaskRow
+		lose bool
+	}{
+		{"suspended", read, TaskRow{Owner: 3, Status: TaskRowSuspended}, false},
+		{"resumed", read, TaskRow{Owner: 3, Status: TaskRowQueued, By: 8}, false},
+		{"finished", read, TaskRow{Owner: 3, Status: TaskRowFinished}, true},
+		{"killed", read, TaskRow{Owner: 3, Status: TaskRowKilled}, true},
+		{"other owner", read, TaskRow{Owner: 4, Status: TaskRowSuspended}, true},
+		{"then whole row", func(tx *StoreTxn) { tx.ReadTaskOwner(7); tx.ReadTaskRow(7) }, TaskRow{Owner: 3, Status: TaskRowSuspended}, true},
+		{"after whole row", func(tx *StoreTxn) { tx.ReadTaskRow(7); tx.ReadTaskOwner(7) }, TaskRow{Owner: 3, Status: TaskRowSuspended}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := taskRowStore(t)
+			store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowRunning})
+			tx := store.BeginSnapshot(0)
+			defer tx.Release()
+			if owner, live := tx.ReadTaskOwner(99); live {
+				t.Fatalf("missing task owned by %v", owner)
+			}
+			tc.read(tx)
+			mustSet(t, tx, 0, "scratch", 2)
+			store.DirectTxn().StageTaskRow(7, tc.next)
+			ec := tx.Commit()
+			if tc.lose && (ec != types.E_INVARG || !tx.ValidationFailed()) || !tc.lose && ec != types.E_NONE {
+				t.Fatalf("Commit = %v, want lost %v", ec, tc.lose)
+			}
+		})
+	}
+	t.Run("missing then started", func(t *testing.T) {
+		store := taskRowStore(t)
+		tx := store.BeginSnapshot(0)
+		defer tx.Release()
+		tx.ReadTaskOwner(7)
+		mustSet(t, tx, 0, "scratch", 2)
+		store.PutTaskRow(7, TaskRow{Owner: 3, Status: TaskRowRunning})
+		if ec := tx.Commit(); ec != types.E_INVARG {
+			t.Fatalf("Commit = %v, want a loss: the task exists now", ec)
+		}
+	})
+}
+
+// A reader that committed knowing a task was live orders that task's finish
+// after itself, whichever row of the task it saw last.
+func TestTaskOwnerReadFencesFinish(t *testing.T) {
+	for _, reads := range []bool{false, true} {
+		s := atomicityFixture(t, 2)
+		s.PutTaskRow(7, TaskRow{Status: TaskRowRunning})
+		reader := s.BeginSnapshot(0)
+		defer reader.Release()
+		if reads {
+			reader.ReadTaskOwner(7)
+		}
+		// The task suspends and starts its next slice.
+		s.DirectTxn().StageTaskRow(7, TaskRow{Status: TaskRowSuspended, By: 7})
+		finisher := s.BeginSnapshot(0)
+		defer finisher.Release()
+		finisher.ReadOwnTaskRow(7)
+		if _, ec := finisher.PropertyValue(0, "n"); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		mustSet(t, finisher, 1, "n", 1)
+		finisher.StageTaskRow(7, TaskRow{By: 7, Status: TaskRowFinished})
+		mustSet(t, reader, 0, "n", 2)
+		requireNone(t, "reader", reader.Commit())
+		if ec := finisher.Commit(); (ec != types.E_NONE) != reads {
+			t.Fatalf("finish after a reader (read %v) = %v", reads, ec)
+		}
+	}
+}

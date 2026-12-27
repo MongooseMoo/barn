@@ -138,12 +138,19 @@ func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
 	if ctx.TaskID == taskID {
 		return types.Result{Flow: types.FlowException, Val: types.None, Unreported: true}
 	}
-	row, ok := liveTaskRow(ctx, taskID)
+	if ctx.Context == nil || ctx.StoreTxn == nil {
+		return types.Err(types.E_INVARG)
+	}
+	owner, ok := ctx.StoreTxn.ReadTaskOwner(taskID)
 	if !ok {
 		return types.Err(types.E_INVARG)
 	}
-	if row.Owner != ctx.Programmer && !ctx.IsWizard() {
+	if owner != ctx.Programmer && !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
+	}
+	row, ok := liveTaskRow(ctx, taskID)
+	if !ok {
+		return types.Err(types.E_INVARG)
 	}
 	row.Status, row.Value, row.By = dbstore.TaskRowKilled, types.None, ctx.TaskID
 	row.CoverageSession = 0
