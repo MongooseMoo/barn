@@ -192,6 +192,7 @@ func TestDispatchFastPathParity(t *testing.T) {
 func BenchmarkDispatchCommonOpcodes(b *testing.B) {
 	runVMBench(b, []struct{ name, code string }{
 		{"int_loop", `x = 0; for i in [1..20000]; x = x + i; endfor; return x;`},
+		{"literals", `i=0; while(i<20000) a=-10; b=0; c=143; d=144; e=-11; i=i+1; endwhile return a+b+c+d+e;`},
 		{"scalar_ops", `x = 0; for i in [1..20000]; x = x + (i != 1) + (i <= 8000) + (i >= 16000) + !i + -i; endfor; return x;`},
 		{"compiled_typeof", `x = 0; for i in [1..20000]; x = x + typeof(i); endfor; return x;`},
 		{"length_and_toint", `x = 0; for i in [1..20000]; x = x + length("abc") + toint(i); endfor; return x;`},

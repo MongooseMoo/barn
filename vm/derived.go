@@ -359,11 +359,20 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
 	registry := vm.Builtins.Registry()
 	if l.pc != pc || l.program != frame.Program || l.registry != registry {
+		// The ordinary iteration at a clock checkpoint ends here. Keep
+		// a scalar sum on the same path as the initial batch.
+		if vm.fastRangeAdd(frame, frame.Program.Code, pc) {
+			return
+		}
 		l.derive(vm, frame, pc)
 	}
-	if l.ticks == 0 {
-		return
+	if l.ticks != 0 {
+		l.runBatch(vm, frame, pc)
 	}
+}
+
+// Keep the register file off the stack for cached declines.
+func (l *registerLoop) runBatch(vm *VM, frame *StackFrame, pc int) {
 	budget := min(vm.TickLimit-vm.Ticks-1, 1023-(vm.Ticks&1023))
 	locals := frame.Locals
 	first, last := locals[l.next], locals[l.end]

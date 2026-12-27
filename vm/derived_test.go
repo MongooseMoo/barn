@@ -66,6 +66,17 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		name, source string
 		quota        bool
 	}{
+		{"while less", "i = -10; while (i < 1500) i = i + 1; endwhile return i;", false},
+		{"while mixed", "i = 0; while (i < 1500.0) i = i + 1; endwhile return i;", false},
+		{"while float", "i = 0.0; while (i < 1500.0) i = i + 1.0; endwhile return i;", false},
+		{"while comparison stored", "i=0; while (ok = i < 1500) i=i+1; endwhile return {ok,i};", false},
+		{"alternating local read", "s=0; i=0; while(i<1500) if(i%2) o=#0; else o=#1; endif s=s+length(o.name); i=i+1; endwhile return s;", false},
+		{"range crosses zero", "x=7; for i in [-1000..1500] x=x+i; endfor return {x,i};", false},
+		{"range constant overflow", "x=7; k=9223372036854775807; for i in [1..1025] x=x+k; endfor return {x,i,k};", false},
+		{"repeated scalar site", "for k in ({1, 0.5, 2}) x=k; for i in [1..1500] x=x+k; endfor endfor return {x,i,k};", false},
+		{"nested scalar sites", "x=0; for i in [1..4] for j in [1..1200] x=x+j; endfor endfor return {x,i,j};", false},
+		{"cursor on left", "x=1; for i in [-1000..1100] x=i+x; endfor return {x,i};", false},
+		{"integer with float addend", "x=0; try for i in [1..1500] x=x+0.5; endfor except e (ANY) return {e[1],i,x}; endtry return x;", false},
 		{"integer expressions", "x = 1; for i in [1..1500] y = x; x = (x * 3 + i) % 101; endfor return {x,y,i};", false},
 		{"branch register pressure", "c=0; for i in [1..100] if(i%2) c=" + strings.Repeat("i+(", 17) + "i" + strings.Repeat(")", 17) + "; endif c=c" + strings.Repeat("+1", 14) + "; endfor return c;", false},
 		{"branch count", "c=0; for i in [1..1500] if(i%2==0) c=c+1; endif endfor return c;", false},
@@ -139,9 +150,9 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				t.Fatal(diags)
 			}
 			type checkpoint struct {
-				ip, sp int
-				ticks  int64
-				locals string
+				ip, sp        int
+				ticks         int64
+				locals, stack string
 			}
 			run := func(canonical bool, limit int64) (types.Result, int64, []checkpoint) {
 				store := propertyReadTestStore(t)
@@ -161,7 +172,7 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				var checkpoints []checkpoint
 				m.Preempt = func(vm *VM) {
 					f := vm.CurrentFrame()
-					checkpoints = append(checkpoints, checkpoint{f.IP, vm.SP, vm.Ticks, types.NewList(f.Locals).String()})
+					checkpoints = append(checkpoints, checkpoint{f.IP, vm.SP, vm.Ticks, types.NewList(f.Locals).String(), types.NewList(vm.Stack[:vm.SP]).String()})
 				}
 				m.TickLimit = limit
 				result := m.Run(p)
@@ -177,7 +188,7 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 				}
 				if tc.quota && limit == 100000 {
 					requireError(t, got, types.E_QUOTA)
-				} else if tc.name == "invalid comparison" && limit == 100000 {
+				} else if (tc.name == "invalid comparison" || tc.name == "while mixed") && limit == 100000 {
 					requireError(t, got, types.E_TYPE)
 				} else if limit == 100000 && tc.name != "zero divisor" && tc.name != "set error" && got.Flow != types.FlowReturn {
 					t.Fatalf("expected successful execution, got %v", got.Error)
