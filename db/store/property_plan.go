@@ -248,11 +248,14 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 // cancelEntryEdits handles entry assignments and deletions whose net result is
 // the slot's original map, so that nothing is staged for it. Publishing nothing
 // is right while every entry they touched still holds its original value: the
-// edits become reads of those entries. It reports false, changing nothing, when
-// another kind of operation is in the replay.
+// edits, and the reads inside entries, become reads of those entries. It
+// reports false, changing nothing, when another kind of operation is in the
+// replay.
 func (st *mapKeyState) cancelEntryEdits() bool {
 	for _, op := range st.ops {
-		if op.plan.Kind != slotop.AliasSet && op.plan.Kind != slotop.Delete {
+		switch op.plan.Kind {
+		case slotop.AliasSet, slotop.Delete, slotop.NestedSet, slotop.NestedRead:
+		default:
 			return false
 		}
 	}
