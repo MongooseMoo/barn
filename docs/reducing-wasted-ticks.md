@@ -73,6 +73,13 @@ another verb, `:get()`, or naming the property at run time with `this.(name)`.
 and do not merge, including maps held in a variable. Add the form there when
 unsure.
 
+Barn follows at most 64 changes *inside* entries (`this.table[a][b] = value`) and
+other narrow questions on one property in one task. After that the task depends
+on the whole property. Replacing whole entries (`this.table[a] = row`) has no
+such limit, so a task that fills a table should do that. Changing Mongoose's
+fixture index from the second form to the first doubled the share of lost work
+it had a part in.
+
 ToastStunt copies a map on every write, so one large map written entry by entry
 is slow there. While a game still runs on ToastStunt, split the map into parts
 and time the change there too.
@@ -101,14 +108,17 @@ and time the change there too.
 
 4. Repeat at least six times from the same file and take the average. Single
    runs of one save have ranged from 39% to 48%. To compare two versions, take
-   turns between them on the same machine.
+   turns between them on the same machine. Six runs of each could not settle a
+   difference of two points; twenty could.
+5. Compare the uncaught errors of the two versions (`barn_logs --group`). A
+   change that makes tasks fail also makes them waste less.
 
 The script prints the wasted share, the useful ticks a second, how much was lost
 for one reason and for several, and the patterns with their places.
 `barn_logs --contention after.json` adds which task lost to which, and at what
 line. [Workload diagnostics](workload-diagnostics.md) explains every field.
 
-Three things make a measurement wrong:
+Four things make a measurement wrong:
 
 - **The clock.** A save is older than the moment it is run, so everything that
   came due in between is late and runs at once. Use a save a few minutes old, or
@@ -116,4 +126,6 @@ Three things make a measurement wrong:
 - **Less work done.** Waste also falls when the game simply does less. Compare
   the useful ticks a second, and the `CommittedTicks` in `Verbs` of the verb
   that was changed.
+- **A full census.** The script says `INCOMPLETE` when Barn had no room left to
+  record every reason. The totals still hold; the list of places does not.
 - **A busy machine.** Other work on the machine changes which tasks overlap.

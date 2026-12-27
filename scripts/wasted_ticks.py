@@ -44,6 +44,10 @@ def report(before, after, places=5):
     lines.append(f"Lost for one reason only: {100 * lost('Sole') / total:.0f}% of wasted ticks")
     lines.append(f"Lost for several reasons at once: {100 * lost('Shared') / total:.0f}% of wasted ticks")
 
+    dropped = after["Contention"].get("DroppedEdges", 0) - before["Contention"].get("DroppedEdges", 0)
+    if dropped:
+        lines.append(f"INCOMPLETE: the census was full and left out {dropped} reasons, so the places below are not all of them.")
+
     patterns = collections.defaultdict(collections.Counter)
     for (kind, reason, resource, where), n in (edges(after) - edges(before)).items():
         patterns[kind, reason][resource, where] += n

@@ -34,6 +34,12 @@ class WastedTicksTest(unittest.TestCase):
         self.assertIn("Lost for several reasons at once: 75%", out)
         self.assertIn("property value-changed: 7.0 million, places: 1", out)
 
+    def test_says_when_reasons_were_left_out(self):
+        after = census(20, 25_000_000, 9_000_000, 2_000_000, 7_000_000, [])
+        self.assertNotIn("INCOMPLETE", wasted_ticks.report(self.before, after))
+        after["Contention"]["DroppedEdges"] = 12
+        self.assertIn("INCOMPLETE: the census was full and left out 12 reasons", wasted_ticks.report(self.before, after))
+
     def test_refuses_captures_out_of_order(self):
         with self.assertRaises(SystemExit):
             wasted_ticks.report(self.before, self.before)
