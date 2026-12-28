@@ -147,7 +147,7 @@ func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
 	if err != nil {
 		return state, err
 	}
-	err = checkpoint.Capture(s.store, queued, suspended, s.connManager.CheckpointConnections())
+	err = checkpoint.Capture(s.store, queued, suspended, s.connManager.CheckpointConnections(), s.runtime.PendingFinalizations()...)
 	if err == nil {
 		err = checkpoint.Serialize()
 	}

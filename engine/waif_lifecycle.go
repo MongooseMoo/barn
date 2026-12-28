@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
@@ -432,12 +434,26 @@ func (s *Runtime) deferredFinalizationRoots(waifBatch []finalization.PendingWaif
 	if len(waifBatch) == 0 && len(anonBatch) == 0 {
 		return nil
 	}
+	direct := s.deferredFinalizationCandidates(waifBatch, anonBatch, s.store.CommittedAnonymousReachability)
+	return vm.CanonicalizePendingFinalizationValues(s.store, direct)
+}
+
+// deferredFinalizationCandidates returns what a batch would finalize, except
+// the anonymous objects reachable returns. It is called only if one is needed.
+func (s *Runtime) deferredFinalizationCandidates(waifBatch []finalization.PendingWaif, anonBatch []vm.AnonGCRequest, reachable func() map[types.ObjID]struct{}) vm.DirectFinalizationRoots {
 	direct := vm.DirectFinalizationRoots{AnonRefs: make(map[types.ObjID]struct{})}
 	waifs := types.NewWaifSet(nil)
-	for _, entry := range waifBatch {
-		waifs.Add(entry.Waif)
-		for _, waif := range entry.DirectRoots.Waifs {
+	// One whose :recycle has begun is not recycled again after a reload
+	// (Toast server.cc write_values_pending_finalization).
+	add := func(waif types.Value) {
+		if !waif.WaifRecycleBegun() {
 			waifs.Add(waif)
+		}
+	}
+	for _, entry := range waifBatch {
+		add(entry.Waif)
+		for _, waif := range entry.DirectRoots.Waifs {
+			add(waif)
 		}
 		for id := range entry.DirectRoots.AnonRefs {
 			direct.AnonRefs[id] = struct{}{}
@@ -459,11 +475,34 @@ func (s *Runtime) deferredFinalizationRoots(waifBatch []finalization.PendingWaif
 		}
 	}
 	if hasFloor {
-		for _, id := range s.store.AnonymousRecycleCandidates(s.store.CommittedAnonymousReachability(), floor) {
+		for _, id := range s.store.AnonymousRecycleCandidates(reachable(), floor) {
 			direct.AnonRefs[id] = struct{}{}
 		}
 	}
-	return vm.CanonicalizePendingFinalizationValues(s.store, direct)
+	return direct
+}
+
+// PendingFinalizations returns the values whose :recycle verbs a running
+// server may still have to run, and leaves them queued. Call it within the
+// checkpoint barrier, which no sweep overlaps. Deciding which are garbage walks
+// every value holding a WAIF or an anonymous object, too long for the barrier,
+// so live ones are among them and the checkpoint drops those once it is over.
+func (s *Runtime) PendingFinalizations() []types.Value {
+	s.lifecycle.Mu.Lock()
+	waifs := slices.Clone(s.lifecycle.PendingWaifs)
+	anons := slices.Clone(s.lifecycle.PendingAnonGC)
+	s.lifecycle.Mu.Unlock()
+	for i := range anons {
+		// A checkpoint does not save a suspended task's own ledger
+		// (task.VMSnapshot), so its requests count here too.
+		anons[i].TaskOwned = false
+	}
+	direct := s.deferredFinalizationCandidates(waifs, anons, func() map[types.ObjID]struct{} { return nil })
+	values := direct.Waifs
+	for _, id := range slices.Sorted(maps.Keys(direct.AnonRefs)) {
+		values = append(values, types.NewAnon(id))
+	}
+	return values
 }
 
 // AdoptPendingFinalizations transfers values loaded from the database into the

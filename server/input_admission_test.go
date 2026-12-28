@@ -34,11 +34,11 @@ type checkpointProbe struct {
 	beforePublish   func() error
 }
 
-func (p *checkpointProbe) Capture(store *dbstore.Store, queued, suspended []task.Snapshot, connections []dbformat.ActiveConnection) error {
+func (p *checkpointProbe) Capture(store *dbstore.Store, queued, suspended []task.Snapshot, connections []dbformat.ActiveConnection, pending ...types.Value) error {
 	if p.beforeCapture != nil {
 		p.beforeCapture()
 	}
-	return p.Checkpoint.Capture(store, queued, suspended, connections)
+	return p.Checkpoint.Capture(store, queued, suspended, connections, pending...)
 }
 
 func (p *checkpointProbe) Serialize() error {

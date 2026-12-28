@@ -95,7 +95,8 @@ func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
 }
 
 // Capture freezes a consistent world and task view for later serialization.
-func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTasks []task.Snapshot, activeConnections []ActiveConnection) error {
+// deferred are the runtime's candidates for finalization (store.CaptureCheckpoint).
+func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTasks []task.Snapshot, activeConnections []ActiveConnection, deferred ...types.Value) error {
 	if c.closed || c.captureStarted {
 		return fmt.Errorf("checkpoint is closed or capture already started")
 	}
@@ -120,7 +121,7 @@ func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTas
 	}
 	roots := taskSnapshotRoots(queuedTasks, suspendedTasks)
 	c.view = &checkpointView{
-		store:       objectStore.CaptureCheckpoint(roots),
+		store:       objectStore.CaptureCheckpoint(roots, deferred...),
 		state:       persistedState{queued: queuedTasks, suspended: suspendedTasks},
 		connections: activeConnections,
 	}
