@@ -173,7 +173,8 @@ func (shard *waifRegistryShard) sweepLocked(visit func(types.ObjID, types.Value)
 	shard.sweepAt = max(minWaifRegistrySweep, 2*live)
 }
 
-func (s *Store) waifSlotReserved(id types.ObjID) bool {
+// WaifSlotReserved reports whether a live WAIF has id as its class or owner.
+func (s *Store) WaifSlotReserved(id types.ObjID) bool {
 	if id > types.ObjID(s.waifSlotMax.Load()) {
 		return false
 	}
