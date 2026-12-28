@@ -88,7 +88,9 @@ func newParityVM(t *testing.T) (*VM, func(string) *bytecode.Program) {
 	ctx.TicksRemaining = 1 << 40
 	m := NewVM(store, newTestSession(registry))
 	m.Context = ctx
-	m.Task = task.NewState(1, types.ObjID(0), ctx.TicksRemaining, 1)
+	// Parity programs (including the 1M-iteration benchmark workloads) must
+	// finish under -race on a loaded runner, so neither budget is a limit.
+	m.Task = task.NewState(1, types.ObjID(0), ctx.TicksRemaining, 3600)
 	m.TickLimit = 1 << 40
 	return m, compile
 }
