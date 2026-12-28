@@ -19,7 +19,8 @@ type Task struct {
 	machine    *vm.VM
 	catalog    *TaskManager
 	// rowFinished lets settlement skip the fallback removal after a
-	// successful finish publication. The execution lease can end later.
+	// successful finish publication, and keeps the task out of queued_tasks()
+	// from then on. The execution lease can end later.
 	rowFinished atomic.Bool
 	// Set and consumed under the task's execution lease. No gate or
 	// reservation survives a suspension.
