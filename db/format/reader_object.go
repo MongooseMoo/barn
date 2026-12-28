@@ -199,42 +199,11 @@ func (database *Database) readObjectCommon(r *bufio.Reader, hasLastMove bool, sl
 
 	// Read verb metadata
 	for i := 0; i < verbCount; i++ {
-		// Verb name
-		name, err := readDBString(r)
+		verb, err := readVerbMetadata(r)
 		if err != nil {
 			return nil, err
 		}
-
-		// Owner
-		owner, err := readObjID(r)
-		if err != nil {
-			return nil, err
-		}
-
-		// Perms (includes argspec encoding)
-		perms, err := readInt(r)
-		if err != nil {
-			return nil, err
-		}
-
-		// Extract dobj and iobj from perms
-		dobj := (perms >> 4) & 0x3
-		iobj := (perms >> 6) & 0x3
-
-		// Prep value
-		prep, err := readInt(r)
-		if err != nil {
-			return nil, err
-		}
-
-		// Convert to argspec strings
-		argSpec := store.VerbArgs{
-			This: argSpecFromCode(dobj),
-			Prep: prepFromCode(prep),
-			That: argSpecFromCode(iobj),
-		}
-
-		obj.AppendVerb(store.NewVerbWithNamesString(name, owner, store.VerbPerms(perms&0xF), argSpec, nil))
+		obj.AppendVerb(verb)
 	}
 
 	propDefs, err := database.readPropDefs(r, objID)
@@ -447,4 +416,31 @@ func (database *Database) readPropDefs(r *bufio.Reader, objID types.ObjID) ([]st
 		propDefs = append(propDefs, name)
 	}
 	return propDefs, nil
+}
+
+// readVerbMetadata reads what writeVerbMetadata wrote.
+func readVerbMetadata(r *bufio.Reader) (store.Verb, error) {
+	name, err := readDBString(r)
+	if err != nil {
+		return store.Verb{}, err
+	}
+	owner, err := readObjID(r)
+	if err != nil {
+		return store.Verb{}, err
+	}
+	// Perms hold the direct and indirect object specs in their higher bits.
+	perms, err := readInt(r)
+	if err != nil {
+		return store.Verb{}, err
+	}
+	prep, err := readInt(r)
+	if err != nil {
+		return store.Verb{}, err
+	}
+	argSpec := store.VerbArgs{
+		This: argSpecFromCode((perms >> 4) & 0x3),
+		Prep: prepFromCode(prep),
+		That: argSpecFromCode((perms >> 6) & 0x3),
+	}
+	return store.NewVerbWithNamesString(name, owner, store.VerbPerms(perms&0xF), argSpec, nil), nil
 }

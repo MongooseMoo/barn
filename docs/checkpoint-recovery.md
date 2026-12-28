@@ -99,3 +99,70 @@ recovery and reads requiring a lock return an unsupported-operation error.
 Other programs must use Barn's locking protocol to coordinate with active
 operations. Use one spelling for the output path, and keep the containing
 directory under the publisher's control. Saved files must stay immutable.
+
+## Commit log
+
+A checkpoint alone loses everything since the last one. With `COMMIT_LOG = 1`
+Barn also saves every change to a log between checkpoints. It is off by default;
+the settings are in the README's option table.
+
+After a crash the world is every commit up to one moment and nothing after it.
+Objects, WAIFs, anonymous objects and queued tasks come from the same moment.
+Barn writes and syncs the log every `COMMIT_LOG_INTERVAL_MS`, so a crash
+loses about that much and the time of one write. A task does not wait for the
+log, and what it printed may be about a change that is lost.
+
+### Files
+
+The log is a directory of numbered SQLite files, by default the database path
+with `.commitlog` added. Each checkpoint starts a new file. A file names the
+checkpoint it follows by the SHA-256 digest of its database, and each group of
+changes carries a checksum over itself and all before it. When a checkpoint is
+published, the files it covers are deleted.
+
+Barn writes a checkpoint at start-up before it runs any task or accepts any
+connection, because the log needs one to follow. A final checkpoint at a clean
+shutdown deletes the log.
+
+### Starting
+
+Start Barn the way it is always started: finish or restore the checkpoint, rename
+it to the input name, start. Barn then applies the log, whether or not
+`COMMIT_LOG` is still on. Do not move, rename or delete the log directory.
+If Barn died while publishing a checkpoint, the log fits whichever of the two
+checkpoints recovery keeps.
+
+Barn refuses to start when
+
+- the log is damaged before its end. `COMMIT_LOG_IGNORE_DAMAGE = 1` starts with
+  the changes before the damage. Once its first checkpoint is published, the files
+  are set aside as `.unused.sqlite`;
+- the log follows a newer checkpoint than the input. Use that checkpoint. To go
+  back to an older database on purpose, move the log directory away.
+
+An unfinished group at the end is what a crash leaves behind, not damage.
+A log that follows neither the input nor its `.new` is set aside with a warning.
+
+### While running
+
+If a write or sync fails, or a change is missing from the log, Barn logs an error,
+stops saving changes and asks for a checkpoint. The checkpoint starts a new log.
+It does not try the write again: after a failed sync the system may have dropped
+the data. If that checkpoint fails too, Barn asks again every 30 seconds.
+
+Barn warns when the oldest unsaved change is older than
+`COMMIT_LOG_WARN_BEHIND_MS`. While a disk is slow, unsaved changes stay in memory.
+
+After an upgrade, changes are saved again once the new process has written its
+first checkpoint.
+
+### What comes back differently
+
+- A task that had started and not suspended is lost, as in a checkpoint. What it
+  committed before a fork, suspension or outside call is kept.
+- A task that was waiting for an outside call such as `curl()` continues with
+  `E_INTRPT` from that call. The call is not made again.
+- Suspended and forked tasks keep their start times. Tasks due in the same second
+  can run in another order.
+- `#0:user_disconnected` runs for the players who were connected.
+- A value whose last use ended just before the crash can miss its `:recycle` call.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/MongooseMoo/barn/internal/changecheck"
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/internal/parallel"
 	"github.com/MongooseMoo/barn/internal/publication"
@@ -56,6 +57,8 @@ type paddedRWMutex struct {
 // shared-cache-line contention across parallel readers.
 type shardedRWMutex struct {
 	shards [rwLockShardCount]paddedRWMutex
+	// beforeUnlock, when set, ends every exclusive hold. The lock guards it.
+	beforeUnlock func()
 }
 
 func (m *shardedRWMutex) RLock()                 { m.shards[0].mu.RLock() }
@@ -96,6 +99,9 @@ func (m *shardedRWMutex) TryLock() bool {
 }
 
 func (m *shardedRWMutex) Unlock() {
+	if m.beforeUnlock != nil {
+		m.beforeUnlock()
+	}
 	for i := len(m.shards) - 1; i >= 0; i-- {
 		m.shards[i].mu.Unlock()
 	}
@@ -475,6 +481,12 @@ type Store struct {
 	// owners holds every id an object, verb or property slot was ever given as
 	// its owner (ownerIDs).
 	owners ownerIDs
+
+	// recorder is told of every change to saved state (change_record.go). held
+	// is what the holder of mu.Lock has changed so far, nil without a recorder.
+	recorder atomic.Pointer[func(*Change)]
+	held     *heldChange
+	checker  *changeChecker // nil unless built with the changecheck tag
 }
 
 func NewStore() *Store {
@@ -489,6 +501,9 @@ func NewStore() *Store {
 	s.ids.max.Store(-1)
 	s.ids.highWater.Store(-1)
 	s.ids.anonHighWater.Store(int64(AnonymousIdentityBase) - 1)
+	if changecheck.Enabled {
+		s.startChangeCheck()
+	}
 	return s
 }
 
@@ -574,9 +589,17 @@ func (s *Store) slotFor(id types.ObjID) *objectSlot {
 	return s.dir.getOrCreate(id)
 }
 
-// publishLocked publishes obj into id's slot, creating the slot if needed.
-// Shared publishers hold playersMu for membership changes.
+// publishLocked publishes obj into id's slot for a holder of store.mu.Lock,
+// which may go on editing obj until it releases the lock.
 func (s *Store) publishLocked(id types.ObjID, obj *Object) {
+	s.noteObjectChanged(id)
+	s.installImage(id, obj)
+}
+
+// installImage puts obj into id's slot, creating the slot if needed. Shared
+// publishers hold playersMu for membership changes. The caller records the
+// change.
+func (s *Store) installImage(id types.ObjID, obj *Object) {
 	if id >= AnonymousIdentityBase && obj != nil && obj.anonymous {
 		if slot := s.anonObjects.slot(id); slot != nil {
 			slot.ptr.Store(obj)
@@ -609,6 +632,9 @@ func (s *Store) bumpClock() uint64 {
 	}
 	s.lastGap.Store(ts)
 	s.clock.Store(ts)
+	if s.held != nil {
+		s.held.steps++
+	}
 	return ts
 }
 
@@ -1007,6 +1033,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	stampObjectAll(obj, ts)
 	s.owners.noteObject(obj)
 	s.anonObjects.insert(obj)
+	s.noteObjectChanged(obj.id)
 	casMaxID(&s.ids.anonHighWater, obj.id)
 	return nil
 }
@@ -1015,6 +1042,9 @@ func (s *Store) AddAnonymous(obj *Object) error {
 // object, but max_object() and the next create() must stay above it, as Toast
 // keeps recycled slots in num_objects across a restart.
 func (s *Store) AddRecycledSlot(id types.ObjID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noteMaxObjectChanged()
 	casMaxID(&s.ids.highWater, id)
 	casMaxID(&s.ids.max, id)
 }

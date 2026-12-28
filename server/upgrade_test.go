@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/internal/listener"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/turnover"
@@ -26,7 +27,15 @@ import (
 const (
 	successorEnv    = "BARN_TEST_SUCCESSOR"     // the directory with the socket
 	successorDieEnv = "BARN_TEST_SUCCESSOR_DIE" // where the new process gives up
+	successorLogEnv = "BARN_TEST_SUCCESSOR_LOG" // set if both processes have COMMIT_LOG on
 )
+
+func upgradeOptions() config.Options {
+	options := config.DefaultOptions()
+	options.CommitLog.Enabled = os.Getenv(successorLogEnv) != ""
+	options.CommitLog.IntervalMS = 5
+	return options
+}
 
 // TestUpgradeSuccessor is the new process of the tests below.
 func TestUpgradeSuccessor(t *testing.T) {
@@ -36,9 +45,16 @@ func TestUpgradeSuccessor(t *testing.T) {
 	}
 	die := os.Getenv(successorDieEnv)
 	link := newUpgradeLink(dialUnix(t, dir), turnover.NewLink(dialUnix(t, dir)))
-	s, err := NewServer(filepath.Join(dir, "world.db.new"), listener.DefaultSpecs(0), 0)
+	path, options := filepath.Join(dir, "world.db.new"), upgradeOptions()
+	if options.CommitLog.Enabled {
+		path = filepath.Join(dir, "world.db") // both processes have one log
+	}
+	s, err := NewServerWithOptions(path, listener.DefaultSpecs(0), 0, options)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if options.CommitLog.Enabled {
+		s.predecessor = link
 	}
 	if err := s.receiveWorld(link); err != nil {
 		t.Fatal(err)
@@ -69,8 +85,12 @@ func TestUpgradeSuccessor(t *testing.T) {
 	s.runtime.ReleaseStartupFinalization()
 	s.input.Start()
 	start()
+	if err := s.saveFirst(); err != nil {
+		t.Fatal(err)
+	}
 	s.connManager.StartAccepting()
 	_, _ = io.Copy(io.Discard, os.Stdin) // until the test is over
+	s.stopCommitLog()
 	stopServer(t, s)
 }
 
@@ -163,6 +183,9 @@ func startUpgradeServer(t *testing.T) *upgradeServer {
 		{Protocol: listener.ProtocolWebSocket, Interface: "127.0.0.1"},
 		{Protocol: listener.ProtocolWebSocket, Interface: "127.0.0.1", Path: "/telnet", WebSocketTelnet: true},
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveFirst(); err != nil {
 		t.Fatal(err)
 	}
 	s.input.Start()
@@ -359,6 +382,57 @@ func TestUpgradeKeepsEveryConnection(t *testing.T) {
 		}
 		c.expect(t, "new")
 	}
+}
+
+// After an upgrade a crash loses nothing that was logged by either process.
+func TestUpgradeKeepsTheCommitLog(t *testing.T) {
+	t.Setenv(successorLogEnv, "1")
+	u := startUpgradeServer(t)
+	path := filepath.Join(u.dir, "world.db")
+	c := u.login(t, "tcp", 2)
+	recovered := func(want int64) {
+		t.Helper()
+		if err := c.send("bump"); err != nil {
+			t.Fatal(err)
+		}
+		c.expect(t, fmt.Sprint(want))
+		// Only copies during which no file changed are what a crash leaves.
+		files := func() (list string) {
+			names, _ := filepath.Glob(path + ".*")
+			logs, _ := filepath.Glob(filepath.Join(path+".commitlog", "*"))
+			for _, name := range append(names, logs...) {
+				if info, err := os.Stat(name); err == nil {
+					list += fmt.Sprintln(name, info.Size(), info.ModTime().UnixNano())
+				}
+			}
+			return list
+		}
+		var got types.Value
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			crashed := filepath.Join(t.TempDir(), "crashed.db")
+			before := files()
+			if tryCrashCopy(path, crashed) != nil || files() != before {
+				continue
+			}
+			s := loggedServer(t, crashed, false)
+			got, _ = s.store.DirectTxn().PropertyValue(0, "count")
+			stopLoggedServer(s)
+			if got.Int() == want {
+				return
+			}
+		}
+		t.Fatalf("recovered count %v, want %d", got, want)
+	}
+	recovered(1)
+	if err := u.upgrade(t, "after loading"); err == nil {
+		t.Fatal("the upgrade succeeded")
+	}
+	recovered(2)
+	if err := u.upgrade(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	stopServer(t, u.Server)
+	recovered(3)
 }
 
 func TestUpgradeThatFailsLeavesTheOldServerRunning(t *testing.T) {

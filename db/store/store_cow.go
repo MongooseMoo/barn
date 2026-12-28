@@ -81,6 +81,9 @@ type writeSet struct {
 	// no staged write of its own (commitImages.own). Its ids are disjoint from
 	// the entries'.
 	joined map[types.ObjID]joinedImage
+	// change is what publishStagedLocked published, for its caller to deliver
+	// (recordPublished). It is nil without a recorder.
+	change *Change
 }
 
 type joinedImage struct {
@@ -465,7 +468,8 @@ func (c commitImages) own(obj *Object, dropsRef bool) *Object {
 // WAIF images, at ts. It advances the visible cut past earlier complete
 // publications and invalidates the memos the commit changed. The caller holds
 // store.mu.Lock, or store.mu.RLock and commitMu, and has validated and
-// preflighted writes.
+// preflighted writes, and then delivers the change left in writes
+// (recordPublished).
 //
 // A define, definition delete or rename changes the definer's image. A snapshot
 // txn staged each inheriting descendant's slot as its own write when it walked
@@ -561,6 +565,10 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		ts = tx.publishValues(writes, ts, parallel)
 	}
 	trimNumberedHistory := s.publishObjectImages(writes, ts)
+	if s.recording() {
+		writes.change = &Change{Clock: ts, Steps: 1}
+		s.recordObjects(writes.change, writes)
+	}
 	if tx.diag != nil {
 		tx.notePublishedObjects(writes, ts)
 	}
@@ -569,13 +577,14 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	// publication that changes a WAIF's references advances types.WaifGraphEpoch
 	// itself; it leaves the WAIFs that object properties hold, which
 	// waifRoots.epoch tracks, alone.
-	tx.moveUnstagedWaifValuesLocked(ts)
+	tx.moveUnstagedWaifValuesLocked(writes.change, ts)
 	for _, image := range tx.waifs {
 		if image.staged != nil {
 			if tx.diag != nil {
 				tx.notePublishedWAIF(image, ts)
 			}
 			s.recordWaifPublication(image, ts)
+			writes.change.recordWaif(image)
 		}
 	}
 	tx.visitCreatedWaifs(func(w types.Value) { s.RegisterWaif(w.Class(), w) })
@@ -747,7 +756,7 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 		w := &writes.entries[i]
 		if w.old != nil || w.created != nil {
 			record(w.old)
-			s.publishLocked(w.id, w.img)
+			s.installImage(w.id, w.img)
 			if w.publication != nil {
 				s.dir.slot(w.id).pending.Store(nil)
 			}
@@ -755,7 +764,7 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	}
 	for id, joined := range writes.joined {
 		record(s.liveObjectLocked(id))
-		s.publishLocked(id, joined.img)
+		s.installImage(id, joined.img)
 	}
 	if census {
 		return true

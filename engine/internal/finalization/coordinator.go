@@ -105,6 +105,7 @@ type Coordinator struct {
 	PendingShutdownRoots        []types.Value
 	PendingWaifs                []PendingWaif
 	PendingAnonGC               []vm.AnonGCRequest
+	Batch                       uint64 // numbers the two queues' current contents (store.FinalizationChange)
 	LastGCSweep                 time.Time
 	LastGCCost                  time.Duration
 	PendingSince                time.Time

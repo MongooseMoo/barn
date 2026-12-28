@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine/internal/finalization"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -98,6 +99,7 @@ func (s *Runtime) deferPendingWaifs(ctx *task.Context, pending []types.Value, ow
 		}
 		return
 	}
+	s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, Waifs: pending, AnonymousFrom: types.ObjNothing})
 	for _, waif := range pending {
 		var owner *task.State
 		if ownVM != nil {
@@ -143,6 +145,7 @@ func (s *Runtime) deferAnonGC(ctx *task.Context, minID types.ObjID, ownVM *vm.VM
 		}
 		return
 	}
+	s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: minID})
 	s.lifecycle.PendingAnonGC = append(s.lifecycle.PendingAnonGC, vm.AnonGCRequest{
 		Ctx: s.gcRecycleContext(ctx), MinID: minID, OwnRefs: ownRefs, TaskOwned: ownVM == nil, Task: owner,
 	})
@@ -315,6 +318,8 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
 	s.lifecycle.PendingAnonGC = nil
+	batch := s.lifecycle.Batch
+	s.lifecycle.Batch++
 	s.lifecycle.DeferredGCPending.Store(false)
 	s.lifecycle.PendingSince = time.Time{}
 	s.lifecycle.RetryAfter = time.Time{}
@@ -333,6 +338,11 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		s.lifecycle.Mu.Lock()
 		s.lifecycle.LastGCCost = cost
 		s.lifecycle.GCRunning = false
+		// A shutdown keeps what is left of the batch and settles it when it
+		// has saved that (publishShutdown).
+		if !s.ShutdownRequested() {
+			s.store.RecordFinalization(dbstore.FinalizationChange{Batch: batch, Settled: true, AnonymousFrom: types.ObjNothing})
+		}
 		s.wakeDeferredGCMaintenanceLocked()
 		publish := s.canPublishShutdownLocked()
 		if publish {
@@ -393,6 +403,9 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 			if !quiescent {
 				s.lifecycle.Mu.Lock()
 				s.lifecycle.PendingAnonGC = append(anonBatch, s.lifecycle.PendingAnonGC...)
+				for _, request := range anonBatch {
+					s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: request.MinID})
+				}
 				s.noteDeferredGCQueuedLocked()
 				s.lifecycle.Mu.Unlock()
 				return
@@ -524,6 +537,7 @@ func (s *Runtime) AdoptPendingFinalizations(values []types.Value) {
 		})
 	}
 	s.lifecycle.Mu.Lock()
+	s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, Waifs: waifs.Values, AnonymousFrom: types.ObjNothing})
 	for _, waif := range waifs.Values {
 		ctx := task.NewContext()
 		ctx.Player = waif.Owner()
@@ -534,6 +548,7 @@ func (s *Runtime) AdoptPendingFinalizations(values []types.Value) {
 		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
 	}
 	for id := range anons {
+		s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: id})
 		ctx := task.NewContext()
 		ctx.Store = s.store
 		ctx.StoreTxn = s.store.DirectTxn()

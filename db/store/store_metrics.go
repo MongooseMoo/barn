@@ -247,6 +247,7 @@ func (s *Store) dropEmptyTopSlot() (max, highWater types.ObjID, dropped bool) {
 		return top, s.highWater(), false
 	}
 	s.ids.max.Store(int64(top - 1))
+	s.noteMaxObjectChanged()
 	return top - 1, top - 1, true
 }
 
@@ -314,5 +315,6 @@ func (s *Store) resetMaxObject() (max, highWater types.ObjID) {
 	clear(s.ids.returned)
 	s.ids.highWater.Store(int64(maxAny))
 	s.ids.max.Store(int64(maxNonAnon))
+	s.noteMaxObjectChanged()
 	return maxNonAnon, maxAny
 }

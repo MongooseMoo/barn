@@ -47,6 +47,9 @@ type Writer struct {
 	// run is set while this writer encodes part of the objects section, whose
 	// WAIFs are left for the writer that puts the runs together.
 	run *objectRun
+	// log is set while this writer writes a commit log, where a WAIF is a
+	// number and its properties are written apart.
+	log *LogEncoder
 	// reuse is set when the objects section may copy text from the last
 	// checkpoint, and remembers this one's.
 	reuse             *textReuse
@@ -304,6 +307,9 @@ func (w *Writer) writeNestedValue(v types.Value, depth int) error {
 		if err := w.writeInt(TypeAnon); err != nil {
 			return err
 		}
+		if w.log != nil {
+			return w.writeInt64(int64(logAnonymousNumber(v.Obj())))
+		}
 		return w.writeObjID(v.Obj())
 
 	case types.TYPE_STR:
@@ -397,6 +403,9 @@ func (w *Writer) writeMapContents(m types.Value, depth int) error {
 // writeWaif writes a waif value
 // First write of a waif is a definition ("c N"), subsequent writes are references ("r N")
 func (w *Writer) writeWaif(waif types.Value, depth int) error {
+	if w.log != nil {
+		return w.log.writeWaifNumber(waif)
+	}
 	if w.run != nil {
 		w.run.leaveWaif(w.w, waif, depth)
 		return nil

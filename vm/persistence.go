@@ -20,7 +20,20 @@ func (vm *VM) PersistenceVMSnapshot() *task.VMSnapshot {
 	if vm == nil || !vm.yielded {
 		return nil
 	}
+	return vm.frameSnapshot()
+}
 
+// CallSnapshot is PersistenceVMSnapshot of a VM inside a builtin call. A VM
+// restored from it goes on as if that builtin had suspended the task.
+func (vm *VM) CallSnapshot() *task.VMSnapshot {
+	snapshot := vm.frameSnapshot()
+	// A suspending builtin leaves room for the value the task wakes with.
+	top := &snapshot.Frames[len(snapshot.Frames)-1]
+	top.Stack = append(top.Stack, types.NewInt(0))
+	return snapshot
+}
+
+func (vm *VM) frameSnapshot() *task.VMSnapshot {
 	snapshot := &task.VMSnapshot{
 		MaxStackDepth: vm.MaxStackDepth,
 		Frames:        make([]task.VMFrameSnapshot, 0, len(vm.Frames)),

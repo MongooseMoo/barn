@@ -107,7 +107,11 @@ func (s *Server) handOver(ctx context.Context, take func(state handover, listene
 			for _, record := range listeners {
 				state.Listeners = append(state.Listeners, listenerState{record.spec, record.primary})
 			}
-			return take(state, listeners, connections)
+			if err := take(state, listeners, connections); err != nil {
+				return err
+			}
+			s.stopCommitLog() // the other server has its own
+			return nil
 		})
 		if !errors.Is(err, errInputBusy) {
 			taken = err == nil
@@ -147,12 +151,16 @@ func (s *Server) saveForHandover(connections []*Connection) (handover, error) {
 	if err != nil {
 		return state, err
 	}
+	rotation, err := s.rotateLog()
+	if err != nil {
+		return state, errors.Join(err, checkpoint.Close())
+	}
 	err = checkpoint.Capture(s.store, queued, suspended, s.connManager.CheckpointConnections(), s.runtime.PendingFinalizations()...)
 	if err == nil {
 		err = checkpoint.Serialize()
 	}
 	if err == nil {
-		err = checkpoint.Publish()
+		err = s.publishLogged(checkpoint, rotation)
 	}
 	return state, errors.Join(err, checkpoint.Close())
 }

@@ -1264,6 +1264,7 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 
 	cm.mu.Lock()
 	delete(cm.connections, conn.ID)
+	cm.recordConnectionLocked(conn, true)
 	replacementActive := false
 	if mapped := cm.playerConns[player]; mapped == conn {
 		delete(cm.playerConns, player)

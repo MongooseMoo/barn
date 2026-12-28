@@ -224,6 +224,12 @@ are comments. An unknown or repeated key stops startup. There are examples in
 | `WASM_DIRECTORY` | empty | Directory of WebAssembly builtins, same as `--wasm-dir` |
 | `SQLITE_CACHE_KIB` | `262144` | Page cache for each `sqlite_open()` handle |
 | `WEBSOCKET_COMPRESSION` | `0` | Compress WebSocket messages; costs about 1.2 MB per connection |
+| `COMMIT_LOG` | `0` | Save every change between checkpoints, so a crash loses about a second instead of everything since the last one |
+| `COMMIT_LOG_INTERVAL_MS` | `100` | How often the log is written and synced |
+| `COMMIT_LOG_WARN_BEHIND_MS` | `1000` | Log a warning when the oldest unsaved change is older than this |
+| `COMMIT_LOG_CHECKPOINT_MIB` | `1024` | Ask for a checkpoint when a log file reaches this size; the checkpoint starts a new file |
+| `COMMIT_LOG_DIRECTORY` | the database path with `.commitlog` added | Where the log files go; never share it between databases |
+| `COMMIT_LOG_IGNORE_DAMAGE` | `0` | Start from a damaged log anyway, keeping only the changes before the damage |
 | `CONFLICT_CENSUS` | `0` | Record which tasks made each other rerun; costs time and memory |
 | `ADMISSION_LIMIT` | `GOMAXPROCS` | How many tasks run at once |
 | `ADMISSION_PRINCIPAL_LIMIT` | same as the limit | How many of those one player may hold |

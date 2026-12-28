@@ -138,6 +138,19 @@ func (r SnapshotValueRewriter) Rewrite(value types.Value) types.Value {
 	return rewritten
 }
 
+// AnonymousIdentities returns the running identity of each saved anonymous
+// object by the number it is saved under.
+func (r SnapshotValueRewriter) AnonymousIdentities() map[types.ObjID]types.ObjID {
+	if r.plan == nil {
+		return nil
+	}
+	identities := make(map[types.ObjID]types.ObjID, len(r.plan.order))
+	for _, saved := range r.plan.order {
+		identities[saved.serialID] = saved.identity
+	}
+	return identities
+}
+
 func (s *Store) Snapshot() Snapshot {
 	snapshot, _ := s.SnapshotWithRoots(nil)
 	return snapshot

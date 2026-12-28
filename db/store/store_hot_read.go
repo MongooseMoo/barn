@@ -297,7 +297,7 @@ func debugHotRead(outcome string, key propertyReadKey) {
 func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 	return !tx.direct && !tx.gateExempt && !tx.liveMutated && !tx.validationFail &&
 		tx.terminalErr == types.E_NONE && !tx.privateVerbShape &&
-		!tx.taskWrites.have && (tx.staged == nil || !tx.staged.hasObjectWrites())
+		!tx.taskWrites.have && tx.taskStates == nil && tx.recycled == nil && (tx.staged == nil || !tx.staged.hasObjectWrites())
 }
 
 // renewAtCurrentClock returns a transaction at the current clock that carries

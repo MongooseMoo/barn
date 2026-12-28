@@ -534,7 +534,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"staged":        declines, // Every field of txnStagedWrites is accounted for below.
 		"meta":          carried,  // Every field of txnMeta is accounted for individually below.
 		"commitControl": carried,
-		"taskReads":     carried, "taskWrites": declines,
+		"taskReads":     carried, "taskWrites": declines, "taskStates": declines, "recycled": declines,
 		"diag": carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{

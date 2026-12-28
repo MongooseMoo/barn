@@ -996,7 +996,7 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 // WAIF class properties, at ts, on the WAIFs it did not read: one another
 // task published after this txn walked the class. The definitions are already
 // published, so the live subtrees are this commit's.
-func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
+func (tx *StoreTxn) moveUnstagedWaifValuesLocked(change *Change, ts uint64) {
 	if tx.staged == nil || len(tx.staged.propertyRenames) == 0 {
 		return
 	}
@@ -1045,6 +1045,7 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 				image.stage()
 				moveWaifProperties(image, classMoves, renamed)
 				s.recordWaifPublication(image, ts)
+				change.recordWaif(image)
 			}
 		})
 	}
@@ -1166,6 +1167,9 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.recordWaifPublication(image, ts)
+	if s.held != nil {
+		s.held.waifs = append(s.held.waifs, ChangedWaif{Value: image.value, Image: image.base})
+	}
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
 	floor := s.historyFloor()

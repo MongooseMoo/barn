@@ -250,7 +250,9 @@ func (s *Store) PutTaskRow(id int64, row TaskRow) uint64 {
 	shard := s.tasks.shard(id)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-	return shard.putLocked(id, row, s.clock.Load())
+	row.Version = shard.putLocked(id, row, s.clock.Load())
+	s.recordTaskRow(id, row)
+	return row.Version
 }
 
 // RemoveTaskRow removes task id's row outside any transaction, for a task that
@@ -259,7 +261,10 @@ func (s *Store) RemoveTaskRow(id int64) {
 	shard := s.tasks.shard(id)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-	delete(shard.rows, id)
+	if _, ok := shard.rows[id]; ok {
+		delete(shard.rows, id)
+		s.recordTaskRow(id, TaskRow{Status: TaskRowFinished})
+	}
 }
 
 // putLocked publishes row at a new version, or removes it when finished.
@@ -278,6 +283,7 @@ func (t *taskRowShard) putLocked(id int64, row TaskRow, clock uint64) uint64 {
 type taskRowPublication struct {
 	observer func([]PublishedTaskRow)
 	rows     []PublishedTaskRow
+	recorded []PublishedTaskRow // every row, for the change recorder
 }
 
 func (p *taskRowPublication) notify() {
@@ -392,6 +398,7 @@ func (tx *StoreTxn) StageTaskRow(id int64, row TaskRow) {
 		shard := s.tasks.shard(id)
 		shard.mu.Lock()
 		row.Version = shard.putLocked(id, row, s.clock.Load())
+		s.recordTaskRow(id, row)
 		observer := s.tasks.observer
 		notify := observer != nil && (!s.tasks.schedulingOnly || row.Status != TaskRowFinished)
 		shard.mu.Unlock()
@@ -434,10 +441,14 @@ func (tx *StoreTxn) publishTaskRowsLocked() (published taskRowPublication) {
 	}
 	table := &tx.store.tasks
 	published.observer = table.observer
+	recording := tx.store.recording()
 	for id, row := range tx.taskWrites.all {
 		row.Version = table.shard(id).putLocked(id, row, tx.store.clock.Load())
 		if tx.diag != nil {
 			tx.publishedResource(resource{kind: ConflictTask, obj: types.ObjNothing, name: strconv.FormatInt(id, 10)}, row.Version)
+		}
+		if recording {
+			published.recorded = append(published.recorded, PublishedTaskRow{ID: id, TaskRow: row})
 		}
 		if published.observer != nil && (!table.schedulingOnly || row.Status != TaskRowFinished) {
 			if published.rows == nil {
@@ -512,6 +523,13 @@ func (tx *StoreTxn) commitTaskRowsOnly() (published taskRowPublication, errCode 
 				tx.meta.conflicts = tx.meta.conflicts[:0]
 			}
 			if repeated {
+				// The row stays, but the stack it stands for has moved on.
+				id := tx.taskReads.first.ID
+				if s.recording() {
+					c := &Change{Tasks: []PublishedTaskRow{{ID: id, TaskRow: shard.rows[id].TaskRow}}}
+					tx.addStagedTo(c)
+					s.record(c)
+				}
 				tx.taskWrites = taskRowSet{}
 				tx.externalRead, tx.overlapsHold = false, false
 				return taskRowPublication{}, types.E_NONE
@@ -555,5 +573,11 @@ func (tx *StoreTxn) commitValidatedTaskRowsLocked(errCode types.ErrorCode) (task
 		return taskRowPublication{}, errCode
 	}
 	tx.externalRead, tx.overlapsHold = false, false
-	return tx.publishTaskRowsLocked(), types.E_NONE
+	published := tx.publishTaskRowsLocked()
+	if published.recorded != nil {
+		c := &Change{Tasks: published.recorded}
+		tx.addStagedTo(c)
+		tx.store.record(c)
+	}
+	return published, types.E_NONE
 }

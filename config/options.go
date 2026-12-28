@@ -53,6 +53,8 @@ type Options struct {
 	// messages. Each compressed connection holds about 1.2 MB of compressor
 	// state; messages under 128 bytes are sent uncompressed. It changes no result.
 	WebSocketCompression bool
+	// CommitLog saves every change between checkpoints. It changes no result.
+	CommitLog CommitLogOptions
 	// Nil uses Barn's default build capabilities; a pointer to zero disables all.
 	BuiltinCapabilities *Capabilities
 }
@@ -95,6 +97,9 @@ func (o Options) Validate() error {
 	}
 	if o.SQLiteCacheKiB < 0 || o.SQLiteCacheKiB > maxSQLiteCacheKiB {
 		return fmt.Errorf("SQLITE_CACHE_KIB must be between 0 and %d", maxSQLiteCacheKiB)
+	}
+	if err := o.CommitLog.validate(); err != nil {
+		return err
 	}
 	if o.Capabilities() & ^DefaultCapabilities() != 0 {
 		return fmt.Errorf("unknown builtin capabilities")

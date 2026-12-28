@@ -233,6 +233,9 @@ type StoreTxn struct {
 	// A normal task reads and finishes its own row even on a read-only
 	// slice. Keep those entries inline without allocating meta or staged.
 	taskReads, taskWrites taskRowSet
+	// taskStates are the saved forms of tasks this commit stops or starts.
+	taskStates []TaskState
+	recycled   []types.Value // StageRecycled
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag
@@ -483,6 +486,7 @@ func (s *Store) writeNow(op func(w *StoreTxn) types.ErrorCode) types.ErrorCode {
 		// the definer's children as they are now, under this lock.
 		writes := w.writesByObject()
 		w.publishStagedLocked(&writes, s.clock.Load()+1, true, nil)
+		s.recordPublished(&writes, nil, nil)
 	}
 	if wide {
 		s.writer = StoreTxn{}
