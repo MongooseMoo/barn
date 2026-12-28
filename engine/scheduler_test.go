@@ -217,6 +217,30 @@ func TestReadyMergesCompletedExecBeforeLaterFork(t *testing.T) {
 	}
 }
 
+func TestPlanConcurrentWithReady(t *testing.T) {
+	s := newScheduler(2, func(*Task) bool { return true }, func(*Task) error { return nil })
+	t.Cleanup(s.Stop)
+	now := time.Now()
+	catalog := []*Task{testTask(1, now), testTask(2, now)}
+	order := task.NewOrder()
+	for _, tk := range catalog {
+		tk.Kind = task.TaskForked
+		tk.SetOrder(order)
+		tk.SetVM(&vm.VM{}) // Saved continuation visible on both scans.
+	}
+
+	// Ready leaves tasks unclaimed, so another caller can select them
+	// again while the first caller is planning its batches.
+	ready := s.Ready(now, catalog)
+	planned := make(chan [][]*Task, 1)
+	go func() { planned <- s.Plan(ready) }()
+	again := s.Ready(now, catalog)
+	batches := <-planned
+	if len(again) != 2 || len(batches) != 2 || batches[0][0] != catalog[0] || batches[1][0] != catalog[1] {
+		t.Fatalf("second scan = %v, batches = %v, want both tasks in separate batches in queue order", again, batches)
+	}
+}
+
 func TestPlanIsolatesNonRetryableTasks(t *testing.T) {
 	s := newScheduler(2, func(t *Task) bool { return t.ID != 2 }, func(*Task) error { return nil })
 	t.Cleanup(s.Stop)

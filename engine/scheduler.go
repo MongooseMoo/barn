@@ -1132,6 +1132,10 @@ func (s *scheduler) Plan(ready []*Task) [][]*Task {
 		}
 		return out
 	}
+	// Another Ready scan can rewrite the order keys that sharesOrder
+	// reads until these tasks are claimed at dispatch.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out [][]*Task
 	for _, t := range ready {
 		if !s.retryable(t) {
