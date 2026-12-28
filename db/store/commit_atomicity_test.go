@@ -9,7 +9,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func atomicityFixture(t *testing.T, objects int) *Store {
+func atomicityFixture(t testing.TB, objects int) *Store {
 	t.Helper()
 	s := NewStore()
 	for id := types.ObjID(0); int(id) < objects; id++ {

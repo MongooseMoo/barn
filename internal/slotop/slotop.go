@@ -26,6 +26,7 @@ const (
 	Truth   // whether x.p is true
 	Type    // typeof(x.p)
 	Discard // the statement x.p; only shows that x.p can be read
+	Lookup  // the receiver of x.p:get(Arg, default)
 )
 
 func (k Kind) Writes() bool { return k >= Add && k <= AliasSet }
@@ -71,4 +72,6 @@ type Plan struct {
 	Arg, Second Operand
 	OtherKeys   []Operand // further exact subscripts of a private map alias
 	Builtin     int       // one-based, for protected-builtin redirects
+	Typeof      int       // the same, for the typeof in the verb a Lookup calls
+	Call        int       // the call site of a Lookup, as an offset in the code
 }

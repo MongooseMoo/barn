@@ -31,7 +31,7 @@ func (vm *VM) readGetter(p *bytecode.Program, receiver types.Value, owner types.
 		err = vm.readWaifField(p, idx, receiver, name)
 	} else {
 		vm.Push(receiver)
-		err = vm.executeGetPropAccessAt(name, p.BuiltinPropertyConstantKey(idx), propWhole, 3)
+		err = vm.executeGetPropAccessKey(name, p.BuiltinPropertyConstantKey(idx), propWhole)
 	}
 	vm.Context.Programmer = saved
 	return err
@@ -83,7 +83,7 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 		vm.Pop()
 		err = vm.readWaifField(frame.Program, index, object, propName)
 	} else {
-		err = vm.executeGetPropAccessAt(propName, key, propWhole, pc+1)
+		err = vm.executeGetPropAccessKey(propName, key, propWhole)
 	}
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func (vm *VM) executeGetPropKeyed() error {
 		handled, err = vm.projectedRead(pc, propName)
 	}
 	if !handled {
-		err = vm.executeGetPropAccessAt(propName, key, access, pc+1)
+		err = vm.executeGetPropAccessKey(propName, key, access)
 	}
 	if err != nil {
 		// executeGetPropAccess popped the object. Put it back so a non-debug
@@ -199,13 +199,12 @@ func (vm *VM) executeGetPropKeyed() error {
 
 // executeGetPropKeyBase fetches the base of obj.prop[key] = v.
 func (vm *VM) executeGetPropKeyBase() error {
-	pc := vm.CurrentFrame().IP
 	index := int(vm.ReadShort())
 	propName, err := vm.staticNameFromConstant(index, "property")
 	if err != nil {
 		return err
 	}
-	return vm.executeGetPropAccessAt(propName, vm.CurrentFrame().Program.BuiltinPropertyConstantKey(index), propKeyBase, pc)
+	return vm.executeGetPropAccessKey(propName, vm.CurrentFrame().Program.BuiltinPropertyConstantKey(index), propKeyBase)
 }
 
 // executeIndexKeyed is [key] of obj.prop[key]: OP_INDEX, after telling the
@@ -329,10 +328,10 @@ func (vm *VM) executeGetPropAccess(propName string, builtin bool, access propAcc
 	if builtin {
 		key, _ = bytecode.BuiltinPropertyKey(propName)
 	}
-	return vm.executeGetPropAccessAt(propName, key, access, 0)
+	return vm.executeGetPropAccessKey(propName, key, access)
 }
 
-func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, site int) error {
+func (vm *VM) executeGetPropAccessKey(propName, key string, access propAccess) error {
 	builtin := key != ""
 	// Pop the object
 	objVal := vm.Pop()
@@ -392,16 +391,16 @@ func (vm *VM) executeGetPropAccessAt(propName, key string, access propAccess, si
 			}
 			return propertyNotFound(objVal, propName)
 		}
-		prop, _, errCode = txn.MapPropertyForKeyAt(objID, propName, access == propKeyBase, site)
+		prop, _, errCode = txn.MapPropertyForKey(objID, propName, access == propKeyBase)
 	} else {
 		// Look up the defined property (with inheritance via breadth-first
 		// search).
 		if vm.Resumable {
 			// Only the root VM may be handed a renewed transaction: nothing
 			// above it on the Go stack holds the one it replaces.
-			prop, errCode, vm.Context.StoreTxn = txn.FindLivePropertyAtRenewing(objID, propName, site)
+			prop, errCode, vm.Context.StoreTxn = txn.FindLivePropertyRenewing(objID, propName)
 		} else {
-			prop, errCode = txn.FindLivePropertyAt(objID, propName, site)
+			prop, errCode = txn.FindLiveProperty(objID, propName)
 		}
 		if errCode != types.E_NONE && errCode != types.E_PROPNF {
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)

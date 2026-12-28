@@ -451,6 +451,12 @@ func instructionOperandCount(op OpCode, remaining []byte) int {
 	}
 }
 
+// InstructionLength returns the size of the instruction at ip, operands
+// included. An OP_TICKS prefix is an instruction of its own.
+func InstructionLength(code []byte, ip int) int {
+	return 1 + instructionOperandCount(OpCode(code[ip]), code[ip+1:])
+}
+
 // IsImmediateInt checks if an opcode is an immediate integer
 func IsImmediateInt(op OpCode) bool {
 	return int(op) >= int(OP_IMM_BASE) && int(op) < int(OP_IMM_BASE)+OP_IMM_RANGE

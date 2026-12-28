@@ -123,18 +123,8 @@ func TestVerbCallSiteOwnerMarks(t *testing.T) {
 		t.Fatalf("missing verb: %v", ec)
 	}
 	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
-	if target.KnownWizard {
-		t.Fatal("unobserved owner was cached")
-	}
-	wizard := tx.IsWizard(target.Verb.Owner)
-	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
-	if !target.KnownWizard || target.Wizard != wizard {
-		t.Fatal("owner observation not reused")
-	}
-	mustOK(t, tx.SetObjectFlag(target.Verb.Owner, FlagWizard, !wizard))
-	mustOK(t, tx.ResolveCallAt(site, 2, "look", &target))
-	if target.KnownWizard || tx.IsWizard(target.Verb.Owner) == wizard {
-		t.Fatal("stale owner after a private flag change")
+	if _, ok := tx.scalarReads.get(target.Verb.Owner); ok {
+		t.Fatal("resolving a call read the verb's owner")
 	}
 }
 
@@ -143,7 +133,7 @@ func TestVerbCallScalarObservations(t *testing.T) {
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
 	wizard := tx.IsWizard(1)
-	if !tx.Valid(2) || tx.lastValid == nil || tx.lastFlags == nil {
+	if !tx.Valid(2) || !tx.sawValid(2) || tx.lastFlags == nil {
 		t.Fatal("missing scalar images for immutable call")
 	}
 	for range 3 {
@@ -172,7 +162,7 @@ func TestVerbCallScalarObservations(t *testing.T) {
 	}
 	other.IsWizard(2)
 	other.ForgetObject(2)
-	if other.Valid(2) || other.IsWizard(2) || other.lastValid != nil || other.lastFlags != nil {
+	if other.Valid(2) || other.IsWizard(2) || other.seenValid != (seenObjects{}) || other.lastFlags != nil {
 		t.Fatal("scalar observations survived read-set replacement")
 	}
 }

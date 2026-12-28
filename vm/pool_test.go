@@ -31,6 +31,7 @@ func dirtyVM(machine *VM) {
 	machine.TickLimit = 123
 	machine.MaxStackDepth = 456
 	machine.Ticks = 789
+	machine.lookup.set = true
 	machine.Preempt = func(*VM) {}
 	machine.ExternalIO = dirtyExternalIO{}
 	machine.checkpointIO = true

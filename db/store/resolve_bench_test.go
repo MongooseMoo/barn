@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -402,5 +403,146 @@ func BenchmarkTxnInterleavedPropertyMemoWriting(b *testing.B) {
 			}
 		}
 		tx.Release()
+	}
+}
+
+// BenchmarkTxnReadLoadedProperty resolves inherited properties of objects whose
+// slots share a base, as every loaded object's do, in a fresh transaction per
+// iteration. Each key is a shared memo hit; reads says how often one is read.
+func BenchmarkTxnReadLoadedProperty(b *testing.B) {
+	const depth, receivers = 6, 24
+	names := []string{"one", "two", "three", "four"}
+	s := benchChainStore(b, depth+receivers+1, 0)
+	for id := types.ObjID(depth); id < depth+receivers; id++ {
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	for _, name := range names {
+		if ec := s.DirectTxn().DefineProperty(0, name, NewProperty(types.NewInt(1), 0, PropRead, false, true)); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	s.ShareLoadedPropertySlots(nil)
+	read := func(tx *StoreTxn, times int) {
+		for range times {
+			for id := types.ObjID(depth); id < depth+receivers; id++ {
+				for _, name := range names {
+					if _, _, ec := tx.findProperty(id, name); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+				}
+			}
+		}
+	}
+	warm := s.BeginSnapshot(0)
+	read(warm, 1)
+	warm.Release()
+	for _, writing := range []bool{false, true} {
+		for _, reads := range []int{1, 2, 4} {
+			b.Run(fmt.Sprintf("writing=%t/reads=%d", writing, reads), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					tx := s.BeginSliceSnapshot(false)
+					if writing {
+						tx.mutableObject(depth + receivers)
+					}
+					read(tx, reads)
+					tx.ReturnSliceSnapshot()
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkTxnFindLivePropertyRepeated is a VM read of a property the
+// transaction has already resolved, over enough receivers to leave the CPU's
+// nearest cache.
+func BenchmarkTxnFindLivePropertyRepeated(b *testing.B) {
+	const depth, receivers = 6, 128
+	s := benchChainStore(b, depth+receivers+1, 0)
+	for id := types.ObjID(depth); id < depth+receivers; id++ {
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	s.MarkHotProperty(depth+receivers, "unrelated")
+	s.ShareLoadedPropertySlots(nil)
+	for _, writing := range []bool{false, true} {
+		b.Run(fmt.Sprintf("writing=%t", writing), func(b *testing.B) {
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			if writing {
+				tx.mutableObject(depth + receivers)
+			}
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				var ec types.ErrorCode
+				if _, ec, tx = tx.FindLivePropertyRenewing(types.ObjID(depth+i%receivers), "targetprop"); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkTxnClearState asks is_clear_property's question of 64 properties
+// inherited from one chain, once or four times each per transaction.
+func BenchmarkTxnClearState(b *testing.B) {
+	const depth, receivers = 6, 64
+	s := benchChainStore(b, depth+receivers+1, 0)
+	for id := types.ObjID(depth); id < depth+receivers; id++ {
+		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+			b.Fatal(ec)
+		}
+	}
+	s.ShareLoadedPropertySlots(nil)
+	for _, reads := range []int{1, 4} {
+		b.Run(fmt.Sprintf("reads=%d", reads), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				tx := s.BeginSnapshot(0)
+				tx.mutableObject(depth + receivers)
+				for range reads {
+					for id := types.ObjID(depth); id < depth+receivers; id++ {
+						if _, clear, ec := tx.FindLivePropertyWithClearState(id, "targetprop"); ec != types.E_NONE || !clear {
+							b.Fatal(clear, ec)
+						}
+					}
+				}
+				tx.Release()
+			}
+		})
+	}
+}
+
+// BenchmarkTxnReadManyProperties reads more distinct properties than one small
+// table holds, then reads them all again, as a task that walks the world does.
+func BenchmarkTxnReadManyProperties(b *testing.B) {
+	const depth = 6
+	for _, receivers := range []int{8, 2000} {
+		b.Run(fmt.Sprintf("receivers=%d", receivers), func(b *testing.B) {
+			s := benchChainStore(b, depth+receivers+1, 0)
+			end := types.ObjID(depth + receivers)
+			for id := types.ObjID(depth); id < end; id++ {
+				if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+					b.Fatal(ec)
+				}
+			}
+			s.ShareLoadedPropertySlots(nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				tx := s.BeginSnapshot(0)
+				tx.mutableObject(end)
+				for range 4 {
+					for id := types.ObjID(depth); id < end; id++ {
+						if _, ec := tx.FindLiveProperty(id, "targetprop"); ec != types.E_NONE {
+							b.Fatal(ec)
+						}
+					}
+				}
+				tx.Release()
+			}
+		})
 	}
 }

@@ -58,6 +58,16 @@ var vmBenchWorkloads = []struct {
 	{"sin_1M", "x = 0.0; for i in [1..1000000]; x = sin(0.5); endfor; return x;"},
 	{"loop_1M", "x = 0; for i in [1..1000000]; x = i; endfor; return x;"},
 	{"try_finally_1M", "for i in [1..1000000] try finally endtry endfor return i;"},
+	// Statements verbs are full of, in while loops so that the interpreter, not
+	// a register loop, runs them.
+	{"comments_200k", `i = 0; while (i < 200000) i = i + 1; "one"; "two"; "three"; "four"; endwhile return i;`},
+	{"object_equality_200k", "i = 0; a = #1; b = #2; while (i < 200000) i = i + 1; x = a == b; x = a != b; endwhile return x;"},
+	{"tests_200k", "i = 0; a = #1; b = #2; x = 0; while (i < 200000) i = i + 1; if (a == b) x = 1; endif if (!b) x = 2; endif if (a != a) x = 3; endif endwhile return x;"},
+	{"catch_200k", "i = 0; while (i < 200000) i = i + 1; x = `i ! E_PROPNF, E_INVIND'; endwhile return x;"},
+	{"scatter_200k", "i = 0; v = {1, 2}; while (i < 200000) i = i + 1; {a, b} = v; endwhile return b;"},
+	{"membership_200k", "i = 0; v = {#1, #2, #3}; while (i < 200000) i = i + 1; x = #3 in v; endwhile return x;"},
+	{"splice_argument_200k", "i = 0; v = {1, 2}; while (i < 200000) i = i + 1; x = max(@v); endwhile return x;"},
+	{"short_list_loop_200k", "i = 0; v = {#1, #2}; while (i < 200000) i = i + 1; for x in (v) endfor endwhile return x;"},
 }
 
 // vmMathBenchWorkloads call each math builtin 200k times on a float argument

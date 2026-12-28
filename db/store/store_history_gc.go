@@ -511,6 +511,7 @@ func (tx *StoreTxn) release() {
 	}
 	tx.releasePropResolve()
 	tx.releaseVerbSites()
+	tx.forgetAncestry()
 	tx.releaseVerbResolve()
 	tx.noteEarlyRelease()
 	tx.commitControl = nil

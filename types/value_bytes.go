@@ -116,6 +116,17 @@ func (s *ValueSizer) BytesWithWaifSizer(v Value, waifSize func(Value) (int, bool
 	return s.bytes(v, waifSize, properties)
 }
 
+// BytesOnce is BytesWithWaifSizer for a sizer that measures one value and is
+// then dropped. The value's own size is not stored, since nothing asks again.
+func (s *ValueSizer) BytesOnce(v Value, waifSize func(Value) (int, bool), properties func(Value) map[string]Value) int {
+	s.cyclic = false
+	s.waifRefs = 0
+	if v.MayHoldFinalizable() && (v.Type() == TYPE_LIST || v.Type() == TYPE_MAP) {
+		return s.collectionBytes(v, waifSize, properties)
+	}
+	return s.bytes(v, waifSize, properties)
+}
+
 // ListVarOverhead is the base byte overhead of a list value.
 const ListVarOverhead = listVarOverhead
 
@@ -162,25 +173,7 @@ func (s *ValueSizer) bytes(v Value, waifSize func(Value) (int, bool), properties
 			return entry.size
 		}
 		refsBefore := s.waifRefs
-		size := listVarOverhead
-		if v.Type() == TYPE_LIST {
-			for _, e := range v.Elements() {
-				size += s.bytes(e, waifSize, properties)
-			}
-			// Warm the shared structural cache for incremental list edits.
-			// The measured total may also include view-dependent WAIF slots.
-			v.ByteSize()
-		} else {
-			count := func(key, value Value) bool {
-				size += MapEntryOverhead + s.bytes(key, waifSize, properties) + s.bytes(value, waifSize, properties)
-				return true
-			}
-			if v.MapStorageMatchesTree() {
-				v.visitStoredMapPairs(func(entry *mapEntry) bool { return count(entry.key, entry.val) })
-			} else {
-				v.VisitMapPairs(count)
-			}
-		}
+		size := s.collectionBytes(v, waifSize, properties)
 		if !s.cyclic {
 			if s.collections == nil {
 				s.collections = make(map[CollectionSizeKey]collectionSizeEntry)
@@ -191,6 +184,30 @@ func (s *ValueSizer) bytes(v Value, waifSize func(Value) (int, bool), properties
 	default:
 		return cachedValueBytes(v)
 	}
+}
+
+// collectionBytes measures the elements of a list or map.
+func (s *ValueSizer) collectionBytes(v Value, waifSize func(Value) (int, bool), properties func(Value) map[string]Value) int {
+	size := listVarOverhead
+	if v.Type() == TYPE_LIST {
+		for _, e := range v.Elements() {
+			size += s.bytes(e, waifSize, properties)
+		}
+		// Warm the shared structural cache for incremental list edits.
+		// The measured total may also include view-dependent WAIF slots.
+		v.ByteSize()
+		return size
+	}
+	count := func(key, value Value) bool {
+		size += MapEntryOverhead + s.bytes(key, waifSize, properties) + s.bytes(value, waifSize, properties)
+		return true
+	}
+	if v.MapStorageMatchesTree() {
+		v.visitStoredMapPairs(func(entry *mapEntry) bool { return count(entry.key, entry.val) })
+	} else {
+		v.VisitMapPairs(count)
+	}
+	return size
 }
 
 // RefusedArgListBytes is what ListBytes counts for None. A verb without the d
@@ -211,6 +228,31 @@ const sizedTags = 1<<TYPE_STR | 1<<TYPE_LIST | 1<<TYPE_MAP | 1<<TYPE_FLOAT | 1<<
 // place and calls ValueBytes only for an uncached one.
 func ListBytes(elements []Value) int {
 	return ListBytesFor(elements, nil)
+}
+
+// PlainListBytes is ListBytes of elements when none may hold a finalizable
+// value, found in the same pass. It answers false when one may.
+func PlainListBytes(elements []Value) (int, bool) {
+	size := listVarOverhead + valueVarSize*len(elements)
+	for i := range elements {
+		e := &elements[i]
+		if e.finalization != 0 && e.MayHoldFinalizable() {
+			return 0, false
+		}
+		switch TypeCode(e.tag) {
+		case TYPE_STR:
+			size += e.Len() + 1
+		case TYPE_FLOAT:
+			size += 8
+		case TYPE_LIST:
+			size += e.ByteSize() - valueVarSize
+		case TYPE_MAP:
+			size += e.mapBytes() - valueVarSize
+		case tagNone:
+			size += RefusedArgListBytes
+		}
+	}
+	return size, true
 }
 
 // ListBytesFor measures prepared argument elements against the caller's view.

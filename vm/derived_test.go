@@ -274,9 +274,17 @@ func TestBuiltinReuseAcrossCallsAndBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Builtins = newTestSession(r)
-	// Seed one value through ordinary dispatch outside the counted loop.
-	if result, ok := m.Builtins.CallByNameWithExecution("abs", m.builtinExecution(), []types.Value{types.NewInt(1)}); !ok || result.Val.Int() != 1 || calls != 1 {
-		t.Fatalf("ordinary call: %+v, calls %d", result, calls)
+	// Seed one value through ordinary dispatch outside the counted loop. A
+	// site keeps results only after it repeats, so call until it does.
+	const seeds = 100
+	for range seeds {
+		if result, ok := m.Builtins.CallByNameWithExecution("abs", m.builtinExecution(), []types.Value{types.NewInt(1)}); !ok || result.Val.Int() != 1 {
+			t.Fatalf("ordinary call: %+v", result)
+		}
+	}
+	seeded := calls
+	if seeded == seeds {
+		t.Fatal("no repeated ordinary call reused its result")
 	}
 	var loop registerLoop
 	pc := f.IP
@@ -286,8 +294,8 @@ func TestBuiltinReuseAcrossCallsAndBatches(t *testing.T) {
 	for batch := 1; batch <= 2; batch++ {
 		m.TickLimit = m.Ticks + 6*loop.ticks + 1
 		loop.run(m, f, pc)
-		if next := f.Locals[loop.next].Int(); next != int64(6*batch+1) || calls != 3 {
-			t.Fatalf("batch %d: cursor %d, calls %d, want one call per distinct input", batch, next, calls)
+		if next := f.Locals[loop.next].Int(); next != int64(6*batch+1) || calls-seeded != 2 {
+			t.Fatalf("batch %d: cursor %d, calls %d, want one call per input not seeded", batch, next, calls-seeded)
 		}
 		if ambient != 6*batch {
 			t.Fatalf("batch %d: replacement called %d times, want %d", batch, ambient, 6*batch)

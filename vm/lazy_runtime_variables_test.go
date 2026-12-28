@@ -38,7 +38,7 @@ func TestCaughtErrorMaterializesObservedOrPendingValue(t *testing.T) {
 		frame := &StackFrame{
 			ExceptStack: []bytecode.Handler{{
 				Type: handlerType, VarIndex: -1, HandlerIP: 10,
-				Codes: []types.ErrorCode{types.E_DIV},
+				Codes: []byte{byte(types.E_DIV)},
 			}},
 		}
 		machine.pushFrame(frame)

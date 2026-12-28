@@ -370,17 +370,23 @@ func (v *Verb) isNamesString(s string) bool {
 
 // View returns a flat read-only snapshot of the verb.
 func (v *Verb) View() VerbView {
-	return VerbView{
-		NamesString: v.NamesString(),
-		Names:       v.names,
-		Owner:       v.owner,
-		Perms:       v.perms,
-		ArgSpec:     v.argSpec,
-		Code:        v.code,
-		CodeKey:     v.codeKey,
-		Install:     v.install,
-		HasProgram:  v.hasProgram,
-	}
+	var view VerbView
+	v.viewInto(&view)
+	return view
+}
+
+// viewInto fills every field of view in place, which a verb call does instead
+// of copying a finished view twice.
+func (v *Verb) viewInto(view *VerbView) {
+	view.NamesString = v.NamesString()
+	view.Names = v.names
+	view.Owner = v.owner
+	view.Perms = v.perms
+	view.ArgSpec = v.argSpec
+	view.Code = v.code
+	view.CodeKey = v.codeKey
+	view.Install = v.install
+	view.HasProgram = v.hasProgram
 }
 
 // VerbPerms represents verb permission flags

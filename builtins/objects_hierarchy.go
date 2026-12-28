@@ -763,7 +763,7 @@ func objectsHierarchyDescriptors() []Descriptor {
 		function("children", Snapshot, builtinChildren, 1, 1, -1).repeatable(),
 		function("ancestors", Snapshot, builtinAncestors, 1, 2, -1, -1).repeatable(),
 		function("descendants", Snapshot, builtinDescendants, 1, 2, -1, -1).repeatable(),
-		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag).repeatable(),
+		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag).frameless(),
 		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1),
 		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4),
 		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"hash/maphash"
 	"sync"
 	"sync/atomic"
 
@@ -75,9 +76,10 @@ import (
 // snapshot; a writing transaction gets the walk's exact marks. See
 // lookupVerbDispatchMemo and lookupPropMemo.
 
-// resolveCacheCap bounds each memo. MOO code can synthesize unlimited distinct
-// verb and property names, so the map is dropped wholesale once it exceeds the
-// cap rather than grown — the house pattern from builtins/regexcache.go.
+// resolveCacheCap bounds the verb memo, propResolveCap the property memo. MOO
+// code can synthesize unlimited distinct verb and property names, so a memo is
+// dropped wholesale once it reaches its cap: the house pattern from
+// builtins/regexcache.go.
 const resolveCacheCap = 512
 
 // objIDSetLinearMax is the size at which the walk's visited set stops being a
@@ -146,6 +148,7 @@ type propWalkStep struct {
 	version uint64
 	valid   bool
 	found   bool
+	owned   bool // obj is a private copy (set by replayPropMemo)
 }
 
 // verbScratch is the reusable state of one verb-ancestry walk.
@@ -202,6 +205,9 @@ type verbResolveEntry struct {
 	memo     *verbDispatchMemoEntry
 	definer  types.ObjID
 	memoSeen uint8
+	// provenAt is the dispatch shape clock this transaction last checked the
+	// memo's path at. The answer holds until the clock moves again.
+	provenAt uint64
 }
 
 // Only ancestry walks need their own steps and error. Shared memo hits keep
@@ -220,31 +226,41 @@ type verbWalkRecord struct {
 type propResolveKey struct {
 	objID types.ObjID
 	name  string
+	// access keys a resolution that recorded only that the value can be read
+	// (accessReads), not a dependency on the value.
+	access bool
 }
 
 type propResolveEntry struct {
-	steps []propWalkStep
+	query propResolveKey
+	// ownedAt is len(tx.owned) when the path was last seen to hold no private
+	// object. A transaction only gains private objects while it keeps its memo,
+	// so an unchanged count needs no second look.
+	ownedAt         int
+	ownedGeneration uint64
+	// exists is set once a caller that had recorded the receiver's existence
+	// was answered from this record.
+	exists bool
+	// slotClear is the receiver's own clear state, in an access record.
+	slotClear bool
 	// Writers can reuse the immutable path after recording its exact marks.
 	// Unowned bindings stay unchanged until invalidateResolveCaches.
-	memo            *propMemoEntry
-	key             string // the canonical name every found step read
-	prop            Property
-	ec              types.ErrorCode // E_PROPNF records a negative resolution
-	ownedGeneration uint64
-}
-
-type propResolveSite struct {
-	offset int
-	key    propResolveKey
-	entry  propResolveEntry
+	memo  *propMemoEntry
+	prop  Property
+	ec    types.ErrorCode // E_PROPNF records a negative resolution
+	key   string          // the canonical name every found step read
+	steps []propWalkStep
 }
 
 // propResolveCache holds only one snapshot's memo records. Release returns
 // the empty storage to the pool once the snapshot is no longer usable.
 type propResolveCache struct {
-	entries map[propResolveKey]propResolveEntry
-	steps   []propWalkStep
-	sites   [8]propResolveSite
+	entries []propResolveEntry
+	// slots is an open-addressed table over entries: one more than an entry's
+	// index, or zero. Its length is a power of two and it is never more than
+	// half full.
+	slots []uint16
+	steps []propWalkStep
 	// WAIF reads and writes reuse a successful snapshot resolution that
 	// already recorded both the class existence and property reads.
 	waifRead waifReadMemo
@@ -255,14 +271,24 @@ type propResolveCache struct {
 	hasOwnedRead    bool
 }
 
+const (
+	propResolveMinSlots = 64
+	// propResolveCap bounds the table. A task that walks the world resolves
+	// thousands of distinct properties and comes back to them.
+	propResolveCap = 8192
+)
+
 var propResolveCachePool = sync.Pool{New: func() any {
-	return &propResolveCache{entries: make(map[propResolveKey]propResolveEntry)}
+	return &propResolveCache{slots: make([]uint16, propResolveMinSlots)}
 }}
 
 func (cache *propResolveCache) clear() {
 	cache.waifRead = waifReadMemo{}
-	clear(cache.entries)
-	clear(cache.sites[:])
+	if len(cache.entries) != 0 {
+		clear(cache.entries)
+		cache.entries = cache.entries[:0]
+		clear(cache.slots)
+	}
 	clear(cache.steps)
 	cache.steps = cache.steps[:0]
 	cache.ownedGeneration = 0
@@ -271,24 +297,79 @@ func (cache *propResolveCache) clear() {
 	cache.hasOwnedRead = false
 }
 
-// lookup reads the existing transaction memo, using the bytecode operand
-// offset as a hint. Two programs or receivers can share an offset, so the
-// exact receiver and name still have to match. The caller validates and
-// replays the selected record in the usual way.
-func (cache *propResolveCache) lookup(key propResolveKey, site int) (propResolveEntry, bool) {
-	if site == 0 {
-		entry, ok := cache.entries[key]
-		return entry, ok
+// find returns key's record, or nil, and the slot that holds it or would. The
+// record is good until the next put or clear.
+func (cache *propResolveCache) find(key propResolveKey) (*propResolveEntry, uint64) {
+	mask := uint64(len(cache.slots) - 1)
+	h := (maphash.String(resolveSeed, key.name) ^ uint64(key.objID)) * 0x9e3779b97f4a7c15
+	if key.access {
+		h = ^h
 	}
-	last := &cache.sites[site&(len(cache.sites)-1)]
-	if last.offset == site && last.key == key {
-		return last.entry, true
+	for at := h >> 32 & mask; ; at = (at + 1) & mask {
+		i := cache.slots[at]
+		if i == 0 {
+			return nil, at
+		}
+		if entry := &cache.entries[i-1]; entry.query == key {
+			return entry, at
+		}
 	}
-	entry, ok := cache.entries[key]
-	if ok {
-		*last = propResolveSite{offset: site, key: key, entry: entry}
+}
+
+// liveProperty answers FindLiveProperty from a record that already holds the
+// receiver's existence as well as the property, through immutable objects only.
+// The transaction has every mark both would make.
+func (tx *StoreTxn) liveProperty(objID types.ObjID, name string) (PropertyView, types.ErrorCode, bool) {
+	cache := tx.propResolve
+	if cache == nil || tx.live() {
+		return PropertyView{}, types.E_NONE, false
 	}
-	return entry, ok
+	entry, _ := cache.find(propResolveKey{objID: objID, name: name})
+	if entry == nil || !entry.exists || entry.ownedGeneration != 0 || !entry.current(tx, nil) {
+		return PropertyView{}, types.E_NONE, false
+	}
+	if len(tx.owned) != 0 {
+		isolationprobe.Note("property_writer_memo")
+	}
+	if entry.ec != types.E_NONE {
+		return PropertyView{}, entry.ec, true
+	}
+	return entry.prop.View(entry.key), types.E_NONE, true
+}
+
+// accessRecord returns the transaction's current record of an access-only
+// resolution, or nil.
+func (tx *StoreTxn) accessRecord(objID types.ObjID, name string) *propResolveEntry {
+	cache := tx.propResolve
+	if cache == nil || tx.live() {
+		return nil
+	}
+	entry, _ := cache.find(propResolveKey{objID: objID, name: name, access: true})
+	if entry == nil || !entry.current(tx, nil) {
+		return nil
+	}
+	if len(tx.owned) != 0 {
+		isolationprobe.Note("property_writer_memo")
+	}
+	return entry
+}
+
+// put files entry, replacing the record of the same query.
+func (cache *propResolveCache) put(entry propResolveEntry) {
+	if old, at := cache.find(entry.query); old != nil {
+		*old = entry
+	} else {
+		if 2*len(cache.entries) >= len(cache.slots) {
+			cache.slots = make([]uint16, 2*len(cache.slots))
+			for i := range cache.entries {
+				_, at := cache.find(cache.entries[i].query)
+				cache.slots[at] = uint16(i + 1)
+			}
+			_, at = cache.find(entry.query)
+		}
+		cache.entries = append(cache.entries, entry)
+		cache.slots[at] = uint16(len(cache.entries))
+	}
 }
 
 // invalidateOwnedPropResolve invalidates results that could depend on a
@@ -344,7 +425,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 	if tx == nil {
 		return
 	}
-	tx.lastValid, tx.lastFlags = nil, nil
+	tx.seenValid, tx.lastFlags = seenObjects{}, nil
 	tx.invalidateVerbAndWriteCaches()
 	tx.clearPropResolve()
 	tx.invalidateWaifClasses()
@@ -352,7 +433,7 @@ func (tx *StoreTxn) invalidateResolveCaches() {
 }
 
 func (tx *StoreTxn) invalidateVerbAndWriteCaches() {
-	tx.lastAncestors = nil
+	tx.forgetAncestry()
 	tx.clearLastPropWrite()
 	tx.verbResolveGen++
 	clear(tx.verbResolve)
@@ -368,9 +449,12 @@ func (tx *StoreTxn) releasePropResolve() {
 	if cache := tx.propResolve; cache != nil {
 		tx.propResolve = nil
 		cache.clear()
-		// A single unusually wide walk can leave a large step buffer.
+		// Do not keep one long task's storage for every later one.
 		if cap(cache.steps) > resolveCacheCap {
 			cache.steps = nil
+		}
+		if len(cache.slots) > 2*resolveCacheCap {
+			cache.entries, cache.slots = nil, make([]uint16, propResolveMinSlots)
 		}
 		propResolveCachePool.Put(cache)
 	}
@@ -435,14 +519,21 @@ func (entry *propResolveEntry) current(tx *StoreTxn, root *Object) bool {
 		cache := tx.propResolve
 		return cache != nil && cache.ownedGeneration == entry.ownedGeneration
 	}
-	if entry.memo == nil {
-		return tx.propStepsCurrent(entry.steps, root)
+	if entry.ownedAt == len(tx.owned) {
+		return true
 	}
-	for _, step := range entry.memo.path {
-		if tx.owned[step.id] != 0 {
+	if entry.memo == nil {
+		if !tx.propStepsCurrent(entry.steps, root) {
 			return false
 		}
+	} else {
+		for _, step := range entry.memo.path {
+			if tx.owned[step.id] != 0 {
+				return false
+			}
+		}
 	}
+	entry.ownedAt = len(tx.owned)
 	return true
 }
 
@@ -466,7 +557,13 @@ func (tx *StoreTxn) replayPropSteps(key string, steps []propWalkStep) {
 					prop = full
 				}
 			}
-			tx.markPropertyReadKey(st.id, key, prop)
+			if st.owned {
+				tx.markPropertyReadKey(st.id, key, prop)
+			} else if !tx.readOnlyMode {
+				// Staging a write takes a private copy first, so a slot of an
+				// object the transaction has not copied has no staged write.
+				tx.recordPropertyRead(propertyReadKey{objID: st.id, name: key}, prop)
+			}
 		} else {
 			tx.markPropertyShapeScan(st.id, st.obj)
 		}
@@ -584,6 +681,7 @@ func (tx *StoreTxn) lookupVerbDispatchMemo(key verbResolveKey, local verbResolve
 	}) {
 		return nil, types.ObjNothing, local, nil, false
 	}
+	local.provenAt = last
 	// A txn that has staged writes will be validated at commit; give it the
 	// walk's exact scan marks rather than a dependency on the global shape
 	// clock, which every coarse commit advances.
@@ -828,17 +926,10 @@ func (tx *StoreTxn) storeVerbResolve(key verbResolveKey, steps []verbWalkStep, v
 }
 
 // storePropResolve files a resolution in the per-transaction property memo.
-// A successful owned path is valid until the next private mutation. A writer
-// files a key only from its second resolution on: a reader's entries also
-// replace the clock-validated memo's marks, but a writer's only save repeat
-// work, and an entry for a key read once is a map slot and a path copy spent
-// for nothing.
+// A successful owned path is valid until the next private mutation.
 func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps []propWalkStep, memo *propMemoEntry, prop Property, ec types.ErrorCode) {
 	var owned bool
 	if len(tx.owned) > 0 {
-		if !tx.notePropSeen(key) {
-			return
-		}
 		owned = tx.anyPropStepOwned(steps)
 		if owned && ec != types.E_NONE {
 			return
@@ -848,7 +939,7 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	if cache == nil {
 		cache = propResolveCachePool.Get().(*propResolveCache)
 		tx.propResolve = cache
-	} else if len(cache.entries) >= resolveCacheCap {
+	} else if len(cache.entries) >= propResolveCap {
 		cache.clear()
 	}
 	var generation uint64
@@ -877,42 +968,23 @@ func (tx *StoreTxn) storePropResolve(key propResolveKey, nameKey string, steps [
 	start := len(cache.steps)
 	cache.steps = append(cache.steps, steps...)
 	end := len(cache.steps)
-	if _, replacing := cache.entries[key]; replacing {
-		clear(cache.sites[:])
-	}
-	cache.entries[key] = propResolveEntry{
+	cache.put(propResolveEntry{
+		query:           key,
+		ownedAt:         len(tx.owned),
 		steps:           cache.steps[start:end:end],
 		memo:            memo,
 		key:             nameKey,
 		prop:            prop,
 		ec:              ec,
 		ownedGeneration: generation,
-	}
-}
-
-// notePropSeen sets key's bit in tx.walk.propSeen and reports whether it was
-// already set. Two keys can share a bit, which only files the second one early.
-func (tx *StoreTxn) notePropSeen(key propResolveKey) bool {
-	w := tx.walkScratch()
-	if w.propSeen == nil {
-		w.propSeen = new([16]uint64)
-	}
-	h := uint64(key.objID) * 0x9e3779b97f4a7c15
-	for i := 0; i < len(key.name); i++ {
-		h = (h ^ uint64(key.name[i])) * 0x100000001b3
-	}
-	h *= 0x9e3779b97f4a7c15
-	bit := h >> (64 - 10) // len(w.propSeen)*64 == 1024 bits
-	word, mask := bit>>6, uint64(1)<<(bit&63)
-	seen := w.propSeen[word]&mask != 0
-	w.propSeen[word] |= mask
-	return seen
+	})
 }
 
 // propMemoStep is one object a memoized property walk visited: whether it was
 // a valid object, and whether it had a slot for the name.
 type propMemoStep struct {
 	id    types.ObjID
+	slot  slotHint
 	valid bool
 	found bool
 }
@@ -952,7 +1024,7 @@ func (entry *propMemoEntry) changedAncestor(name string, since uint64, object fu
 			return step.id, true
 		}
 		if step.found && obj.propertyVersion > since {
-			if slot, ok := obj.properties.lookup(name); !ok || slot.clear != (i != entry.holder) {
+			if slot, ok := obj.properties.lookupHinted(name, step.slot); !ok || slot.clear != (i != entry.holder) {
 				return step.id, true
 			}
 		}
@@ -995,11 +1067,11 @@ func (tx *StoreTxn) lookupPropMemo(key propResolveKey) *propMemoEntry {
 }
 
 // propMemoSlot returns obj's slot for name, if obj is valid and has one.
-func propMemoSlot(obj *Object, name string) (Property, bool) {
+func propMemoSlot(obj *Object, name string, hint slotHint) (Property, bool) {
 	if !validLiveObject(obj) {
 		return Property{}, false
 	}
-	return obj.properties.lookup(name)
+	return obj.properties.lookupHinted(name, hint)
 }
 
 // readPropMemo answers a memo hit for a transaction with no staged writes
@@ -1025,11 +1097,11 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 	if entry.holder != entry.target {
 		holderObj = tx.object(holderID)
 	}
-	target, ok := propMemoSlot(targetObj, key.name)
+	target, ok := propMemoSlot(targetObj, key.name, entry.path[entry.target].slot)
 	if !ok {
 		return Property{}, types.E_NONE, nil, false
 	}
-	holder, ok := propMemoSlot(holderObj, key.name)
+	holder, ok := propMemoSlot(holderObj, key.name, entry.path[entry.holder].slot)
 	if !ok || holder.clear {
 		return Property{}, types.E_NONE, nil, false
 	}
@@ -1091,7 +1163,7 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 			steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true})
 			continue
 		}
-		slot, found := obj.properties.lookup(name)
+		slot, found := obj.properties.lookupHinted(name, st.slot)
 		if found != st.found {
 			// Unreachable for an unowned object while the clock holds.
 			sc.steps = steps[:0]
@@ -1110,7 +1182,7 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 			sc.steps = steps[:0]
 			return Property{}, types.E_NONE, false
 		}
-		steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true, found: true, version: slot.version})
+		steps = append(steps, propWalkStep{id: st.id, obj: obj, valid: true, found: true, owned: owned, version: slot.version})
 		if i == entry.target {
 			prop = slot
 		}
@@ -1228,8 +1300,11 @@ func (tx *StoreTxn) storePropMemo(key propResolveKey, steps []propWalkStep, ec t
 	for i := range steps {
 		st := &steps[i]
 		entry.path[i] = propMemoStep{id: st.id, valid: st.valid, found: st.found}
-		if st.found && entry.target < 0 {
-			entry.target = i
+		if st.found {
+			entry.path[i].slot = st.obj.properties.hint(key.name)
+			if entry.target < 0 {
+				entry.target = i
+			}
 		}
 	}
 	if ec == types.E_NONE {
@@ -1240,7 +1315,8 @@ func (tx *StoreTxn) storePropMemo(key propResolveKey, steps []propWalkStep, ec t
 }
 
 // resolveCacheLenForTest exposes the memo sizes to in-package tests. Verbs
-// counts recorded walks; a record of a dispatch memo hit holds no walk.
+// counts recorded walks; a record of a dispatch memo hit holds no walk. Props
+// counts the records that can still answer.
 func (tx *StoreTxn) resolveCacheLenForTest() (verbs, props int) {
 	for _, entry := range tx.verbResolve {
 		if entry.memo == nil {
@@ -1248,7 +1324,11 @@ func (tx *StoreTxn) resolveCacheLenForTest() (verbs, props int) {
 		}
 	}
 	if tx.propResolve != nil {
-		props = len(tx.propResolve.entries)
+		for i := range tx.propResolve.entries {
+			if tx.propResolve.entries[i].current(tx, nil) {
+				props++
+			}
+		}
 	}
 	return verbs, props
 }

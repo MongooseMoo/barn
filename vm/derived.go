@@ -357,6 +357,8 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 }
 
 func (l *registerLoop) run(vm *VM, frame *StackFrame, pc int) {
+	// Registers are loaded from Locals.
+	frame.publishArgs()
 	registry := vm.Builtins.Registry()
 	if l.pc != pc || l.program != frame.Program || l.registry != registry {
 		// The ordinary iteration at a clock checkpoint ends here. Keep

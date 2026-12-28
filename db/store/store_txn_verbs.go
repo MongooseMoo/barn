@@ -180,6 +180,16 @@ func (tx *StoreTxn) FindCallableVerb(objID types.ObjID, verbName string) (VerbVi
 	return verb.View(), definer, nil
 }
 
+// FindCallableVerbNames is FindCallableVerb for a caller that needs only the
+// verb's names string and its definer.
+func (tx *StoreTxn) FindCallableVerbNames(objID types.ObjID, verbName string) (string, types.ObjID, error) {
+	verb, definer, err := tx.findVerb(objID, verbName, true)
+	if err != nil {
+		return "", definer, err
+	}
+	return verb.NamesString(), definer, nil
+}
+
 func (tx *StoreTxn) findVerb(objID types.ObjID, verbName string, requireExecute bool) (*Verb, types.ObjID, error) {
 	return tx.findVerbByKey(verbResolveKey{objID: objID, name: verbName, requireExecute: requireExecute})
 }
