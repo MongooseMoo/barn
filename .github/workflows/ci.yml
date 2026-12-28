@@ -76,6 +76,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Vet the time-ranking build
+        run: go vet -tags opprofile ./vm ./engine
+
       - name: Install staticcheck
         run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
