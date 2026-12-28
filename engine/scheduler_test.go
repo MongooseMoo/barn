@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
@@ -239,6 +240,21 @@ func TestPlanConcurrentWithReady(t *testing.T) {
 	if len(again) != 2 || len(batches) != 2 || batches[0][0] != catalog[0] || batches[1][0] != catalog[1] {
 		t.Fatalf("second scan = %v, batches = %v, want both tasks in separate batches in queue order", again, batches)
 	}
+}
+
+// Each eval runs every ready task, so one can plan a task that another has
+// just resumed.
+func TestConcurrentEvalsPlanResumedTasks(t *testing.T) {
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 4)
+	var evals sync.WaitGroup
+	for range 4 {
+		evals.Go(func() {
+			for range 100 {
+				rt.Eval(0, []string{"for i in [1..3] fork (0) suspend(0); suspend(0); endfork endfor suspend(0); return 1;"})
+			}
+		})
+	}
+	evals.Wait()
 }
 
 func TestPlanIsolatesNonRetryableTasks(t *testing.T) {
