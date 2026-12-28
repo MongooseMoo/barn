@@ -60,6 +60,9 @@ type Program struct {
 	// PropertyUses is optional. Fork extracts and persisted bytecode without
 	// proof of a private use take ordinary whole-property dependencies.
 	PropertyUses map[int]*slotop.Plan
+	// EntryLookup says that a call with two arguments, the first of them not
+	// a list, returns this[args[1]] or args[2] and does nothing else.
+	EntryLookup bool
 	// BuiltinPropertyConstants[i] holds a one-based built-in property ID
 	// or zero for any other constant, so a property read
 	// with a static name need not classify it again. The compiler fills it;
@@ -291,6 +294,10 @@ const (
 	BindCallLocals
 	BindCommands
 	BindTypes
+	// DirectArgs means every use of `args` is an element read args[constant]
+	// or a statement `{...} = args;` with no default expression. The
+	// interpreter runs both on a call's raw arguments, without the list.
+	DirectArgs
 )
 
 // ClassifyFrameBindings runs once after local layout is final.
@@ -309,6 +316,43 @@ func (p *Program) ClassifyFrameBindings() {
 	if len(s.TypeConstants) != 0 {
 		p.FrameBindings |= BindTypes
 	}
+	if s.Args != 0 && p.directArgs(s.Args-1) {
+		p.FrameBindings |= DirectArgs
+	}
+}
+
+// directArgs reports whether every instruction naming slot starts one of the
+// two forms the interpreter runs on raw arguments (DirectArgs).
+func (p *Program) directArgs(slot int) bool {
+	_, instructions, err := decodeInstructions(p.Code)
+	if err != nil {
+		return false
+	}
+	for _, instruction := range instructions {
+		named := false
+		instruction.remapLocals(func(local int) int {
+			named = named || local == slot
+			return local
+		})
+		if named && (instruction.op != OP_GET_VAR || instruction.wide || !directRead(p.Code[instruction.next:])) {
+			return false
+		}
+	}
+	return true
+}
+
+func directRead(c []byte) bool {
+	if len(c) < 2 {
+		return false
+	}
+	if IsImmediateInt(OpCode(c[0])) {
+		return OpCode(c[1]) == OP_INDEX
+	}
+	if OpCode(c[0]) != OP_DUP || OpCode(c[1]) != OP_SCATTER {
+		return false
+	}
+	end := 2 + instructionOperandCount(OP_SCATTER, c[2:])
+	return end < len(c) && OpCode(c[end]) == OP_POP
 }
 
 func (s *BuiltinSlots) HasCommandSlots() bool {
@@ -486,13 +530,13 @@ const (
 
 // Handler represents an exception handler
 type Handler struct {
-	Type       HandlerType       // Except or Finally
-	HandlerIP  int               // Handler code location
-	EndIP      int               // End of handler block
-	Codes      []types.ErrorCode // Errors to catch (except); empty is ANY; see CodesLocal
-	VarIndex   int               // Variable for error (except, -1 if none)
-	StackDepth int               // Operand stack depth to restore on unwind
-	ExceptBase int               // One-based first sibling handler; zero for older snapshots
+	Type       HandlerType // Except or Finally
+	HandlerIP  int         // Handler code location
+	EndIP      int         // End of handler block
+	Codes      []byte      // Errors to catch (except), as OP_TRY_EXCEPT code bytes; empty is ANY; see CodesLocal
+	VarIndex   int         // Variable for error (except, -1 if none)
+	StackDepth int         // Operand stack depth to restore on unwind
+	ExceptBase int         // One-based first sibling handler; zero for older snapshots
 }
 
 // FinallyContains reports whether target is inside a particular cleanup body.

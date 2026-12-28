@@ -93,6 +93,13 @@ func (r *flatReads[K, V]) value(k K) V {
 	return v
 }
 
+// add is set, and reports whether k is new. It hashes k once.
+func (r *flatReads[K, V]) add(k K, v V) bool {
+	n := r.len()
+	r.set(k, v)
+	return r.len() != n
+}
+
 func (r *flatReads[K, V]) set(k K, v V) {
 	if r.more != nil {
 		r.more[k] = v

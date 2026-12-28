@@ -389,10 +389,7 @@ func importedHandlers(program *bytecode.Program, recorded []barnImportHandler, c
 		for range bytecode.ExceptClauseCount(operands[0]) {
 			count := int(operands[position])
 			position++
-			codes := make([]types.ErrorCode, count)
-			for index := range codes {
-				codes[index] = types.ErrorCode(operands[position+index])
-			}
+			codes := slices.Clone(operands[position : position+count])
 			position += count
 			variable := int(binary.BigEndian.Uint16(operands[position:])) - 1
 			position += 2

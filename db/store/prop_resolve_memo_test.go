@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -534,14 +535,13 @@ func TestPropResolveWriterRepeatReadsUseTxnRecord(t *testing.T) {
 				if _, props := user.resolveCacheLenForTest(); props != 0 {
 					t.Fatalf("property memo holds %d entries after the first write, want 0", props)
 				}
-				// A writer files a key from its second resolution on.
-				for i, wantLen := range []int{0, 1} {
+				for i := range 2 {
 					prop, actual, ec := user.findProperty(2, name)
 					if !sameProp(prop, wantProp) || actual != wantName || ec != wantEC {
 						t.Fatalf("read %d = (%+v, %q, %v), want the walk's (%+v, %q, %v)", i, prop, actual, ec, wantProp, wantName, wantEC)
 					}
-					if _, props := user.resolveCacheLenForTest(); props != wantLen {
-						t.Fatalf("property memo holds %d entries after unowned read %d, want %d", props, i, wantLen)
+					if _, props := user.resolveCacheLenForTest(); props != 1 {
+						t.Fatalf("property memo holds %d entries after unowned read %d, want 1", props, i)
 					}
 				}
 				// With the store memo gone, a repeat read that walked or
@@ -641,7 +641,7 @@ func TestPropResolveOwnedReceiverReusesExactReadsUntilMutation(t *testing.T) {
 				t.Helper()
 				read(want)
 				read(want)
-				entry := tx.propResolve.entries[key]
+				entry := tx.propResolve.entryForTest(key)
 				if entry.ownedGeneration == 0 || !entry.current(tx, nil) {
 					t.Fatal("successful inherited path through the owned receiver was not cached")
 				}
@@ -681,7 +681,7 @@ func TestPropResolveOwnedReceiverReusesExactReadsUntilMutation(t *testing.T) {
 			read("second")
 			write("third")
 			read("third")
-			if entry, filed := tx.propResolve.entries[key]; filed && entry.current(tx, nil) {
+			if entry, _ := tx.propResolve.find(key); entry != nil && entry.current(tx, nil) {
 				t.Fatal("filed an owned memo after only one read between writes")
 			}
 			if ec := tx.SetPropertyValue(1, "p", types.NewStr("child")); ec != types.E_NONE {
@@ -696,6 +696,45 @@ func TestPropResolveOwnedReceiverReusesExactReadsUntilMutation(t *testing.T) {
 	}
 }
 
+// entryForTest copies key's record, or returns a zero one.
+func (cache *propResolveCache) entryForTest(key propResolveKey) propResolveEntry {
+	if entry, _ := cache.find(key); entry != nil {
+		return *entry
+	}
+	return propResolveEntry{}
+}
+
+// The table finds every record through collisions and replacement, and clearing
+// it leaves none.
+func TestPropResolveCacheTable(t *testing.T) {
+	cache := propResolveCachePool.New().(*propResolveCache)
+	key := func(i int) propResolveKey {
+		return propResolveKey{objID: types.ObjID(i % 7), name: strconv.Itoa(i)}
+	}
+	for round := range 2 {
+		for i := range propResolveCap {
+			for _, target := range []int{-1, i + round} {
+				cache.put(propResolveEntry{query: key(i), ownedAt: target})
+			}
+		}
+		if len(cache.entries) != propResolveCap {
+			t.Fatalf("%d records, want %d", len(cache.entries), propResolveCap)
+		}
+		for i := range propResolveCap {
+			if got := cache.entryForTest(key(i)); got.query != key(i) || got.ownedAt != i+round {
+				t.Fatalf("round %d: record %d = %+v", round, i, got)
+			}
+		}
+		if entry, _ := cache.find(key(propResolveCap)); entry != nil {
+			t.Fatal("found a record that was never filed")
+		}
+		cache.clear()
+		if entry, _ := cache.find(key(0)); entry != nil {
+			t.Fatal("found a record after clear")
+		}
+	}
+}
+
 // A writer's record whose path the transaction comes to own is not answered,
 // even if the binding is unchanged.
 func TestPropResolveWriterRecordRejectsOwnedStep(t *testing.T) {
@@ -705,8 +744,8 @@ func TestPropResolveWriterRecordRejectsOwnedStep(t *testing.T) {
 	writeW(t, tx, 1)
 	tx.findProperty(2, "p")
 	tx.findProperty(2, "p")
-	entry, ok := tx.propResolve.entries[propResolveKey{objID: 2, name: "p"}]
-	if !ok {
+	entry, _ := tx.propResolve.find(propResolveKey{objID: 2, name: "p"})
+	if entry == nil {
 		t.Fatal("writer did not file its unowned read")
 	}
 	if !entry.current(tx, nil) {
@@ -731,7 +770,7 @@ func TestPropResolveWriterKeepsSharedPathAcrossUnrelatedWrite(t *testing.T) {
 	writeW(t, tx, 1)
 	tx.findProperty(2, "p")
 	tx.findProperty(2, "p")
-	if entry := tx.propResolve.entries[key]; entry.memo != raw || len(entry.steps) != 0 {
+	if entry := tx.propResolve.entryForTest(key); entry.memo != raw || len(entry.steps) != 0 {
 		t.Fatal("writer did not reuse the shared ancestry path")
 	}
 
@@ -743,7 +782,7 @@ func TestPropResolveWriterKeepsSharedPathAcrossUnrelatedWrite(t *testing.T) {
 	if ec != types.E_NONE || name != "p" || prop.value.Str() != "root" {
 		t.Fatalf("read after unrelated write = (%v, %q, %v)", prop.value, name, ec)
 	}
-	if entry := tx.propResolve.entries[key]; entry.memo != raw || propMemoHas(s, 2, "p") {
+	if entry := tx.propResolve.entryForTest(key); entry.memo != raw || propMemoHas(s, 2, "p") {
 		t.Fatal("unrelated write forced the property lookup to rebuild its memo")
 	}
 	_, _, _, want := walkReference(t, s, 2, "p", func(ref *StoreTxn) {

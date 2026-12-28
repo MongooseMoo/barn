@@ -964,7 +964,7 @@ func cloneHandlers(handlers []bytecode.Handler) []bytecode.Handler {
 	cloned := make([]bytecode.Handler, len(handlers))
 	for i, handler := range handlers {
 		cloned[i] = handler
-		cloned[i].Codes = append([]types.ErrorCode(nil), handler.Codes...)
+		cloned[i].Codes = append([]byte(nil), handler.Codes...)
 	}
 	return cloned
 }

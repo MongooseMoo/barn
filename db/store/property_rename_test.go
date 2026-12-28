@@ -28,7 +28,7 @@ func mustCreate(t *testing.T, d *StoreTxn, parent types.ObjID, anonymous bool) t
 	return id
 }
 
-func mustDefine(t *testing.T, d *StoreTxn, id types.ObjID, name string, value int64) {
+func mustDefine(t testing.TB, d *StoreTxn, id types.ObjID, name string, value int64) {
 	t.Helper()
 	if ec := d.DefineProperty(id, name, NewProperty(types.NewInt(value), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
 		t.Fatalf("define #%d.%s: %s", id, name, ec)

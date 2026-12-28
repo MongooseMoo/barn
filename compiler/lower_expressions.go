@@ -420,6 +420,7 @@ func (c *lowerer) compileProperty(n *ir.PropertyExpr) error {
 }
 
 func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
+	lookup := c.planLookup(n)
 	// Compile the object expression (pushes object onto stack)
 	if err := c.compileNode(n.Expr); err != nil {
 		return err
@@ -459,6 +460,9 @@ func (c *lowerer) compileVerbCall(n *ir.VerbCallExpr) error {
 	}
 
 	c.callPCs = append(c.callPCs, len(c.program.Code))
+	if lookup != nil {
+		lookup.Call = len(c.program.Code)
+	}
 	c.emitByte(argc)
 
 	return nil

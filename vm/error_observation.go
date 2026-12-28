@@ -85,7 +85,7 @@ func (vm *VM) handlerMatches(frame *StackFrame, handler *bytecode.Handler, code 
 		return false
 	}
 	for _, errorCode := range handler.Codes {
-		if errorCode == code.Code() {
+		if types.ErrorCode(errorCode) == code.Code() {
 			return true
 		}
 	}

@@ -31,6 +31,7 @@ type VM struct {
 	TickLimit     int64             // Maximum ticks before E_MAXREC
 	MaxStackDepth int               // Maximum VM call frames before E_MAXREC
 	Ticks         int64             // Current tick count
+	lookup        lookupReceiver    // see projectedLookup
 	// Preempt is set only on a root VM whose owner may lend its admission
 	// reservation mid-slice. Nested VMs started by builtins leave it nil: they
 	// may run while their caller holds locks other invocations need. It
@@ -226,7 +227,10 @@ func (vm *VM) recycleFrame(f *StackFrame) {
 	// A handler holds no MOO value, only its error-code slice, and every push
 	// overwrites an entry whole, so only the handlers still live are cleared.
 	clear(f.ExceptStack)
-	*f = StackFrame{LoopStack: loops, ExceptStack: handlers}
+	// Cleared in place: a composite literal builds the whole frame first and
+	// then copies it over.
+	*f = StackFrame{}
+	f.LoopStack, f.ExceptStack = loops, handlers
 	if len(vm.framePool) < maxFramePool {
 		vm.framePool = append(vm.framePool, f)
 	}
@@ -489,6 +493,11 @@ const (
 	fkForListColumns
 	fkTryFinally
 	fkEndFinally
+	fkSplice
+	fkTryExcept
+	fkEndExcept
+	fkIterPrep
+	fkIn
 )
 
 var fastKinds = func() (t [256]uint8) {
@@ -549,6 +558,11 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_FOR_LIST_LOAD_COLUMNS] = fkForListColumns
 	t[bytecode.OP_TRY_FINALLY_WIDE] = fkTryFinally
 	t[bytecode.OP_END_FINALLY_WIDE] = fkEndFinally
+	t[bytecode.OP_SPLICE] = fkSplice
+	t[bytecode.OP_TRY_EXCEPT_LOCAL_WIDE] = fkTryExcept
+	t[bytecode.OP_END_EXCEPT] = fkEndExcept
+	t[bytecode.OP_ITER_PREP] = fkIterPrep
+	t[bytecode.OP_IN] = fkIn
 	return t
 }()
 
@@ -603,7 +617,7 @@ func (vm *VM) tickCheckpoint() bool {
 	profiling := vm.profileCheckpoint()
 	if vm.Preempt != nil {
 		for _, f := range vm.Frames {
-			f.materializeArgs()
+			f.publishArgs()
 		}
 		vm.Preempt(vm)
 		if profiling {
@@ -762,6 +776,32 @@ func (vm *VM) fastListIndex() bool {
 		return false
 	}
 	vm.replaceTop2(coll.Get(int(i)))
+	return true
+}
+
+// fastEqual replaces the top two operands with the result of == (or != when
+// equal is false). Equality never raises, so no operand pair is left to the
+// generic operators. Out of line like fastIntBinary.
+//
+//go:noinline
+func (vm *VM) fastEqual(equal bool) {
+	a, b, ints := vm.topInts()
+	same := a == b
+	if !ints {
+		same = vm.valuesEqual(vm.Stack[vm.SP-2], vm.Stack[vm.SP-1])
+	}
+	vm.replaceTop2(types.NewInt(boolInt(same == equal)))
+}
+
+// fastListMembership handles IN for a list, which cannot raise. Out of line
+// like fastIntBinary.
+//
+//go:noinline
+func (vm *VM) fastListMembership() bool {
+	if vm.SP < 2 || vm.Stack[vm.SP-1].Type() != types.TYPE_LIST {
+		return false
+	}
+	vm.replaceTop2(types.NewInt(int64(vm.listIndex(vm.Stack[vm.SP-2], vm.Stack[vm.SP-1]))))
 	return true
 }
 
@@ -1079,6 +1119,11 @@ dispatch:
 				ip += 9
 				continue
 			case fkPush:
+				if code[ip+2] == byte(bytecode.OP_POP) {
+					// A statement that is only a literal, as every comment is.
+					ip += 3
+					continue
+				}
 				vm.Push(cur.Program.Constants[code[ip+1]])
 				ip += 2
 				continue
@@ -1123,7 +1168,7 @@ dispatch:
 						}
 					}
 				}
-			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkShl, fkShr, fkPow, fkLt, fkGt, fkEq, fkNe, fkLe, fkGe:
+			case fkSub, fkMul, fkDiv, fkMod, fkBitAnd, fkBitOr, fkBitXor, fkShl, fkShr, fkPow, fkLt, fkGt, fkLe, fkGe:
 				// Kept out of line: inlining these grew executeLoop's body enough
 				// to cost the core int loops 6-10% (layout, not frame size). A
 				// small call is still far cheaper than the trip through Execute.
@@ -1134,12 +1179,18 @@ dispatch:
 					}
 					vm.Ticks--
 				}
+			case fkEq, fkNe:
+				if vm.SP >= 2 && vm.fastTick() {
+					vm.fastEqual(op == bytecode.OP_EQ)
+					ip++
+					goto tested
+				}
 			case fkNot:
 				if vm.SP > 0 && vm.fastTick() {
 					i := vm.SP - 1
 					vm.Stack[i] = types.NewInt(boolInt(!vm.Stack[i].Truthy()))
 					ip++
-					continue
+					goto tested
 				}
 			case fkNeg, fkBitNot:
 				if vm.SP > 0 {
@@ -1156,6 +1207,12 @@ dispatch:
 				}
 			case fkDup:
 				if vm.SP > 0 {
+					if code[ip+1] == byte(bytecode.OP_SCATTER) {
+						if width := vm.fastScatter(cur, code, ip+1); width != 0 {
+							ip += 1 + width
+							continue
+						}
+					}
 					vm.Push(vm.Stack[vm.SP-1])
 					ip++
 					continue
@@ -1295,6 +1352,35 @@ dispatch:
 					loop.run(vm, cur, ip)
 				}
 				continue
+			case fkSplice:
+				if vm.SP > 0 && vm.Stack[vm.SP-1].Type() == types.TYPE_LIST && vm.fastTick() {
+					ip++
+					continue
+				}
+			case fkTryExcept:
+				if width := vm.fastTryExcept(cur, code, ip); width != 0 {
+					ip += width
+					continue
+				}
+			case fkEndExcept:
+				if left := len(cur.ExceptStack) - bytecode.ExceptClauseCount(code[ip+1]); left >= 0 {
+					cur.ExceptStack = cur.ExceptStack[:left]
+					ip += 2
+					continue
+				}
+			case fkIterPrep:
+				if vm.fastListLoopStart(cur, code, ip) {
+					ip += listLoopStartWidth
+					continue
+				}
+			case fkIn:
+				if vm.fastTick() {
+					if vm.fastListMembership() {
+						ip++
+						goto tested
+					}
+					vm.Ticks--
+				}
 			case fkCheckArgs:
 				// Tick-free; a prefix below the smallest limit needs nothing else.
 				if vm.argsBelowSmallestLimit(int(code[ip+1])) {
@@ -1339,6 +1425,12 @@ dispatch:
 						if i > 0 && i <= len(cur.Args) && vm.fastTick() {
 							vm.Push(cur.Args[i-1])
 							ip += 4
+							continue
+						}
+					} else if cur.argsOnStack && int(code[ip+1])+1 == cur.Program.BuiltinSlots.Args &&
+						cur.Program.FrameBindings&bytecode.DirectArgs != 0 {
+						if next := vm.scatterDeferredArgs(cur, ip); next != 0 {
+							ip = next
 							continue
 						}
 					}
@@ -1415,10 +1507,21 @@ dispatch:
 				}
 			}
 			break
+		tested:
+			// An integer is on top of the stack. Most tests feed an if, so take
+			// its branch here instead of dispatching again.
+			if code[ip] == byte(bytecode.OP_JUMP_IF_FALSE_WIDE) && vm.fastTick() {
+				vm.SP--
+				next := ip + 5
+				if vm.Stack[vm.SP].Int() == 0 {
+					next += wideOperand(code, ip+1)
+				}
+				ip = next
+			}
 		}
 
 	generic:
-		cur.materializeArgs()
+		cur.materializeArgs(op)
 		// GENERIC PATH. The instruction at ip was declined by the fast path;
 		// write the local ip back first (see IP WRITE-BACK above). An OP_TICKS
 		// prefix replaces the next instruction's default charge.
@@ -1583,6 +1686,11 @@ func (vm *VM) secondsLimitResult() types.Result {
 // every handler, finishing the builtins whose callbacks it leaves (Toast
 // abort_task, execute.cc).
 func (vm *VM) budgetLimitResult(reason types.ExceptionReason, message string) types.Result {
+	if vm.lookup.set && vm.Context != nil {
+		// The verb may have been running, and the stack recorded here gives
+		// its receiver, the whole map, to #0:handle_task_timeout.
+		vm.Context.StoreTxn.ReadMapKeyedSlotWhole(vm.lookup.id, vm.lookup.name)
+	}
 	result := types.Result{
 		Flow:      types.FlowException,
 		Error:     types.E_MAXREC,
@@ -1703,9 +1811,12 @@ func (vm *VM) Execute(op bytecode.OpCode) error {
 // A protected builtin can push a wrapper with a deferred argument list.
 // Publish that list before handing the activation to a single-step caller.
 func (vm *VM) executeStep(op bytecode.OpCode, zeroTickPrefix bool) error {
+	if frame := vm.CurrentFrame(); frame != nil {
+		frame.publishArgs()
+	}
 	err := vm.execute(op, zeroTickPrefix)
 	if frame := vm.CurrentFrame(); frame != nil {
-		frame.materializeArgs()
+		frame.publishArgs()
 	}
 	return err
 }

@@ -231,7 +231,7 @@ func TestSuspendedVMWriterReaderPreservesReadyContinuation(t *testing.T) {
 				ExceptStack: []bytecode.Handler{{
 					Type:       bytecode.HandlerExcept,
 					HandlerIP:  0,
-					Codes:      []types.ErrorCode{types.E_DIV},
+					Codes:      []byte{byte(types.E_DIV)},
 					VarIndex:   1,
 					StackDepth: 1,
 				}},

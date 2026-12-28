@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/MongooseMoo/barn/types"
@@ -475,10 +476,51 @@ func (tx *StoreTxn) walkHierarchy(inline *[ancestorWalkInline]types.ObjID, objID
 	}
 }
 
-// HasAncestor reports whether ancestorID is objID itself or reachable by walking objID's
+const ancestryMemoSlots = 64
+
+// ancestryMemo holds HasAncestor answers of one transaction, one per slot.
+type ancestryMemo [ancestryMemoSlots]struct {
+	id, ancestor types.ObjID
+	known, is    bool
+}
+
+var ancestryMemoPool = sync.Pool{New: func() any { return new(ancestryMemo) }}
+
+// forgetAncestry drops the remembered ancestry answers. Called whenever this
+// transaction's view of an object's parents or validity may change, or its
+// read marks are dropped.
+func (tx *StoreTxn) forgetAncestry() {
+	tx.lastAncestors = nil
+	if memo := tx.ancestry; memo != nil {
+		tx.ancestry = nil
+		clear(memo[:])
+		ancestryMemoPool.Put(memo)
+	}
+}
+
+// HasAncestor is walkForAncestor, remembered: rooms ask the same question of
+// the same objects all through a task. The first walk's parent reads stay in
+// the read set, so a repeat has nothing to record.
+func (tx *StoreTxn) HasAncestor(objID, ancestorID types.ObjID) bool {
+	if tx.live() {
+		return tx.walkForAncestor(objID, ancestorID)
+	}
+	if tx.ancestry == nil {
+		tx.ancestry = ancestryMemoPool.Get().(*ancestryMemo)
+	}
+	slot := &tx.ancestry[(uint64(objID)^uint64(ancestorID)*31)%ancestryMemoSlots]
+	if slot.known && slot.id == objID && slot.ancestor == ancestorID {
+		return slot.is
+	}
+	is := tx.walkForAncestor(objID, ancestorID)
+	slot.id, slot.ancestor, slot.known, slot.is = objID, ancestorID, true, is
+	return is
+}
+
+// walkForAncestor reports whether ancestorID is objID itself or reachable by walking objID's
 // parents through the txn (read-your-writes), so an inheritance chain this task staged with
 // decentralized creates is honored before commit.
-func (tx *StoreTxn) HasAncestor(objID, ancestorID types.ObjID) bool {
+func (tx *StoreTxn) walkForAncestor(objID, ancestorID types.ObjID) bool {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) || !validLiveObject(tx.object(ancestorID)) {
 		return false

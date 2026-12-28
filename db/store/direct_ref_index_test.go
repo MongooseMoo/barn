@@ -119,7 +119,7 @@ func requireNoError(t *testing.T, step string, err error) {
 	}
 }
 
-func requireNone(t *testing.T, step string, ec types.ErrorCode) {
+func requireNone(t testing.TB, step string, ec types.ErrorCode) {
 	t.Helper()
 	if ec != types.E_NONE {
 		t.Fatalf("%s: %v", step, ec)

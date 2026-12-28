@@ -20,7 +20,7 @@ func TestRecycleFrameClearsLiveHandlers(t *testing.T) {
 	frame := machine.frameFrom(StackFrame{Program: prog, Locals: machine.allocLocals(1), localsOnStack: true})
 	machine.pushFrame(frame)
 	for i := 0; i < 3; i++ {
-		frame.ExceptStack = append(frame.ExceptStack, bytecode.Handler{HandlerIP: i + 1, Codes: []types.ErrorCode{types.E_DIV}, VarIndex: 1, StackDepth: 2})
+		frame.ExceptStack = append(frame.ExceptStack, bytecode.Handler{HandlerIP: i + 1, Codes: []byte{byte(types.E_DIV)}, VarIndex: 1, StackDepth: 2})
 	}
 	frame.ExceptStack = frame.ExceptStack[:2]
 	backing := frame.ExceptStack[:cap(frame.ExceptStack)]

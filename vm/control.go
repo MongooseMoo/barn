@@ -9,7 +9,6 @@ import (
 	"github.com/MongooseMoo/barn/types"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // ForkBodyProgram extracts the fork body sub-program described by a bytecode
@@ -157,8 +156,7 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 	// Build ForkInfo for the execution engine.
 	// Include the parent program and a locals snapshot so the execution engine can
 	// create a child VM with the forked bytecode range and variable state.
-	localsCopy := make([]types.Value, len(frame.Locals))
-	copy(localsCopy, frame.Locals)
+	localsCopy := frame.copyLocals()
 
 	// Populate context fields from the current frame
 	thisObj := frame.This
@@ -231,49 +229,6 @@ func (vm *VM) executeFork(wide, wideLocal bool) error {
 	return nil
 }
 
-// singleExceptCodes holds the codes list of a one-code clause, except (E_TYPE),
-// for each code byte, so entering such a try allocates nothing. Handlers only
-// read their codes; persistence copies them.
-var singleExceptCodes = func() (table [256][1]types.ErrorCode) {
-	for i := range table {
-		table[i][0] = types.ErrorCode(i)
-	}
-	return table
-}()
-
-// exceptCodeSets interns the codes list of each multi-code clause, keyed by its
-// code bytes, so entering such a try, such as `x.p ! E_PROPNF, E_INVIND', does
-// not allocate it again. The set of distinct lists is bounded by the programs
-// loaded; handlers only read their codes.
-var exceptCodeSets struct {
-	sync.RWMutex
-	m map[string][]types.ErrorCode
-}
-
-func multiExceptCodes(raw []byte) []types.ErrorCode {
-	exceptCodeSets.RLock()
-	codes, ok := exceptCodeSets.m[string(raw)]
-	exceptCodeSets.RUnlock()
-	if ok {
-		return codes
-	}
-	codes = make([]types.ErrorCode, len(raw))
-	for i, b := range raw {
-		codes[i] = types.ErrorCode(b)
-	}
-	exceptCodeSets.Lock()
-	if exceptCodeSets.m == nil {
-		exceptCodeSets.m = make(map[string][]types.ErrorCode)
-	}
-	if existing, ok := exceptCodeSets.m[string(raw)]; ok {
-		codes = existing
-	} else {
-		exceptCodeSets.m[string(raw)] = codes
-	}
-	exceptCodeSets.Unlock()
-	return codes
-}
-
 // executeTryExcept handles OP_TRY_EXCEPT: push exception handlers onto ExceptStack
 func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 	frame := vm.CurrentFrame()
@@ -284,13 +239,9 @@ func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 
 	for i := 0; i < numClauses; i++ {
 		numCodes := int(vm.FetchByte())
-		var codes []types.ErrorCode
-		if numCodes == 1 {
-			codes = singleExceptCodes[vm.FetchByte()][:]
-		} else {
-			codes = multiExceptCodes(frame.Program.Code[frame.IP : frame.IP+numCodes])
-			frame.IP += numCodes
-		}
+		// Handlers only read their codes; persistence copies them.
+		codes := frame.Program.Code[frame.IP : frame.IP+numCodes : frame.IP+numCodes]
+		frame.IP += numCodes
 
 		var varOperand int
 		if wideLocal {
@@ -318,6 +269,36 @@ func (vm *VM) executeTryExcept(wide, wideLocal bool) error {
 	slices.Reverse(frame.ExceptStack[base:])
 
 	return nil
+}
+
+// fastTryExcept enters a try with one clause and returns the instruction's
+// width, or 0 having done nothing: several clauses, codes computed at run
+// time, and a tick that needs a check take the generic path.
+//
+//go:noinline
+func (vm *VM) fastTryExcept(cur *StackFrame, code []byte, ip int) int {
+	numCodes := int(code[ip+2])
+	if code[ip+1] != 1 || (numCodes != 0 && code[ip+3] == bytecode.ExceptCodesInLocal) {
+		return 0
+	}
+	ticks := vm.Ticks + 1 // as bytecode.DynamicTicks: the try, and its code list
+	if numCodes != 0 {
+		ticks++
+	}
+	if ticks >= vm.TickLimit || ticks>>10 != vm.Ticks>>10 {
+		return 0
+	}
+	vm.Ticks = ticks
+	at := ip + 3 + numCodes
+	cur.ExceptStack = append(cur.ExceptStack, bytecode.Handler{
+		Type:       bytecode.HandlerExcept,
+		HandlerIP:  wideOperand(code, at+2),
+		Codes:      code[ip+3 : at : at],
+		VarIndex:   (int(code[at])<<8 | int(code[at+1])) - 1,
+		StackDepth: vm.SP,
+		ExceptBase: len(cur.ExceptStack) + 1,
+	})
+	return at + 6 - ip
 }
 
 // executeEndExcept handles OP_END_EXCEPT <num_clauses>: pop exactly the

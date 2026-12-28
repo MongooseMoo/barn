@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -37,6 +38,44 @@ func (vm *VM) executeIterPrepColumns(lazy bool) error {
 	return nil
 }
 
+// listLoopStartWidth is the size of the instructions the compiler emits to set
+// up a for loop over a collection: ITER_PREP, three SET_LOCALs (keys, values,
+// length), IMM 1 and the cursor's SET_LOCAL.
+const listLoopStartWidth = 2 + 3*2 + 1 + 2
+
+// fastListLoopStart runs that whole setup for a list, none of which ticks.
+//
+//go:noinline
+func (vm *VM) fastListLoopStart(cur *StackFrame, code []byte, ip int) bool {
+	if vm.SP == 0 || len(code)-ip < listLoopStartWidth || code[ip+1] != bytecode.IterPrepLazy {
+		return false
+	}
+	setup := code[ip+2 : ip+listLoopStartWidth]
+	const setLocal = byte(bytecode.OP_SET_LOCAL)
+	if setup[0] != setLocal || setup[2] != setLocal || setup[4] != setLocal ||
+		!bytecode.IsImmediateInt(bytecode.OpCode(setup[6])) || setup[7] != setLocal {
+		return false
+	}
+	list := vm.Stack[vm.SP-1]
+	if list.Type() != types.TYPE_LIST {
+		return false
+	}
+	vm.SP--
+	for _, set := range [...]struct {
+		slot  byte
+		value types.Value
+	}{
+		{setup[1], types.NewInt(0)},
+		{setup[3], list},
+		{setup[5], types.NewInt(int64(list.Len()))},
+		{setup[8], types.NewInt(int64(bytecode.GetImmediateValue(bytecode.OpCode(setup[6]))))},
+	} {
+		vm.releaseLocal(cur.Locals[set.slot])
+		cur.setLocal(int(set.slot), set.value)
+	}
+	return true
+}
+
 func (vm *VM) executeForListLoadValue() error {
 	valuesSlot := vm.fetchLocal()
 	cursorSlot := vm.fetchLocal()
@@ -46,9 +85,14 @@ func (vm *VM) executeForListLoadValue() error {
 
 func (vm *VM) loadIterationValue(frame *StackFrame, valuesSlot, cursorSlot, valueSlot int) error {
 	values := frame.Locals[valuesSlot]
-	value, _, err := iterationValue(frame, values, cursorSlot)
-	if err != nil {
-		return err
+	var value types.Value
+	if values.Type() == types.TYPE_LIST {
+		value = values.Get(int(frame.Locals[cursorSlot].Int()))
+	} else {
+		var err error
+		if value, _, err = iterationValue(frame, values, cursorSlot); err != nil {
+			return err
+		}
 	}
 	vm.releaseLocal(frame.Locals[valueSlot])
 	frame.setLocal(valueSlot, value)
@@ -233,9 +277,36 @@ func (vm *VM) executeScatter() error {
 	}
 	operands := frame.Program.Code[frame.IP : frame.IP+stride*targets]
 	frame.IP += stride * targets
-	hasRest := rest <= targets
+	return vm.scatterValue(frame, vm.Pop(), operands, stride, required, rest)
+}
 
-	val := vm.Pop()
+// fastScatter runs DUP and the SCATTER at ip, and the POP that ends the
+// statement when it follows, without copying the list. It returns the width of
+// the instructions after DUP, or 0 having done nothing when the scatter raises
+// or its tick needs a check.
+//
+//go:noinline
+func (vm *VM) fastScatter(frame *StackFrame, code []byte, ip int) int {
+	if !vm.fastTick() {
+		return 0
+	}
+	width := 4 + 2*int(code[ip+1])
+	if vm.scatterValue(frame, vm.Stack[vm.SP-1], code[ip+4:ip+width], 2, int(code[ip+2]), int(code[ip+3])) != nil {
+		vm.Ticks--
+		return 0
+	}
+	if code[ip+width] == byte(bytecode.OP_POP) {
+		vm.SP--
+		width++
+	}
+	return width
+}
+
+// scatterValue assigns val's elements to the targets in operands, stride bytes
+// each. It assigns nothing when it returns an error.
+func (vm *VM) scatterValue(frame *StackFrame, val types.Value, operands []byte, stride, required, rest int) error {
+	targets := len(operands) / stride
+
 	if val.Type() != types.TYPE_LIST {
 		// Toast: PUSH_TYPE_MISMATCH(1, list.type, TYPE_LIST) (execute.cc
 		// EOP_SCATTER), so the value is {{132}, got type code}.
@@ -243,10 +314,37 @@ func (vm *VM) executeScatter() error {
 	}
 
 	elements := val.Elements()
-	length := len(elements)
 	// Toast raises E_ARGS with its default message for either count mismatch.
-	if length < required || (!hasRest && length > targets) {
+	if !vm.bindScatter(frame, operands, stride, targets, required, rest, elements, val) {
 		return MooError{Code: types.E_ARGS}
+	}
+	return nil
+}
+
+// scatterDeferredArgs runs `GET_VAR args; DUP; SCATTER ...; POP` at ip for a
+// frame whose argument list has not been built (bytecode.DirectArgs). It returns the next instruction, or
+// zero, having done nothing, when the ordinary instructions must run: at a tick
+// boundary, and for a count mismatch, which raises there.
+func (vm *VM) scatterDeferredArgs(frame *StackFrame, ip int) int {
+	code := frame.Program.Code
+	targets, required, rest := int(code[ip+4]), int(code[ip+5]), int(code[ip+6])
+	length := len(frame.Args)
+	if length < required || (rest > targets && length > targets) || !vm.fastTick() {
+		return 0
+	}
+	end := ip + 7 + 2*targets
+	vm.bindScatter(frame, code[ip+7:end], 2, targets, required, rest, frame.Args, types.None)
+	return end + 1
+}
+
+// bindScatter binds the targets of an OP_SCATTER, and reports false, with
+// nothing bound, when elements has too few or too many for them. list is
+// elements as a list value, or None when there is none.
+func (vm *VM) bindScatter(frame *StackFrame, operands []byte, stride, targets, required, rest int, elements []types.Value, list types.Value) bool {
+	hasRest := rest <= targets
+	length := len(elements)
+	if length < required || (!hasRest && length > targets) {
+		return false
 	}
 
 	available := length - required
@@ -266,7 +364,11 @@ func (vm *VM) executeScatter() error {
 		switch {
 		case position == rest:
 			first := position + offset
-			value = val.Slice(first, first+restLength-1)
+			if list.IsNone() {
+				value = types.NewList(slices.Clone(elements[first-1 : first-1+restLength]))
+			} else {
+				value = list.Slice(first, first+restLength-1)
+			}
 			offset += restLength - 1
 		case optional && available == 0:
 			offset--
@@ -280,7 +382,7 @@ func (vm *VM) executeScatter() error {
 		vm.releaseLocal(frame.Locals[local])
 		frame.setLocal(local, value)
 	}
-	return nil
+	return true
 }
 
 // SetLocalByName sets a local variable in a stack frame by name.

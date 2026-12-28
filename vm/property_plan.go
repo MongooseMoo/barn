@@ -28,6 +28,9 @@ func (vm *VM) projectedRead(pc int, name string) (bool, error) {
 	if p.Builtin > 0 && vm.Builtins.MayRedirectByID(p.Builtin-1, vm.builtinExecution()) {
 		return false, nil
 	}
+	if p.Kind == slotop.Lookup {
+		return vm.projectedLookup(name, p)
+	}
 	a, ok := operandAt(f, p.Arg)
 	if !ok {
 		return false, nil
@@ -74,6 +77,63 @@ func (vm *VM) projectedRead(pc int, name string) (bool, error) {
 	if err := vm.checkPropertyReadPerm(view); err != nil {
 		return true, err
 	}
+	vm.Push(view.Value)
+	return true, nil
+}
+
+var entryPlan = &slotop.Plan{Kind: slotop.AliasRead}
+
+// lookupReceiver names the slot whose map was last handed to an EntryLookup.
+type lookupReceiver struct {
+	set  bool
+	id   types.ObjID
+	name string
+}
+
+// projectedLookup reads the receiver of x.p:get(key, default) as the entry at
+// key, when the verb the call is about to run returns that entry or the default
+// and shows the map to nothing else. The lookups here are the ones the call
+// makes, so they add no dependency of their own. It reports false when any part
+// is unproven, and the ordinary read then depends on the whole map.
+func (vm *VM) projectedLookup(name string, p *slotop.Plan) (bool, error) {
+	obj := vm.Peek(0)
+	// The verb runs with the map as this. From #0 a protected builtin is not
+	// redirected, so there the check in projectedRead says nothing about it.
+	if obj.Type() != types.TYPE_OBJ || vm.Context.ThisObj == 0 || vm.Builtins.MayRedirectByID(p.Typeof-1, vm.builtinExecution()) {
+		return false, nil
+	}
+	key, ok := operandAt(vm.CurrentFrame(), p.Arg)
+	if !ok || !orderedLookupKey(key) {
+		return false, nil
+	}
+	txn := vm.Context.StoreTxn
+	view, ok := txn.ProjectProperty(obj.ID(), name, entryPlan, key, types.None)
+	if !ok {
+		return false, nil
+	}
+	if err := vm.checkPropertyReadPerm(view); err != nil {
+		vm.Pop()
+		return true, err
+	}
+	proto := getVerbPrototypeFromStore(txn, view.Value)
+	if proto == types.ObjNothing {
+		return false, nil
+	}
+	// Resolving through the call's own site leaves the record it will use.
+	site := callSiteAt(vm.CurrentFrame().Program, p.Call)
+	if site == nil {
+		return false, nil
+	}
+	verb, _, err := txn.FindCallableVerbAt(site.lookup, proto, "get")
+	if err != nil {
+		return false, nil
+	}
+	program, diagnostics := site.compile(vm.Builtins.Registry().Compiler(), verb.Code, verb.CodeKey)
+	if len(diagnostics) > 0 || !program.EntryLookup {
+		return false, nil
+	}
+	vm.lookup = lookupReceiver{true, obj.ID(), name}
+	vm.Pop()
 	vm.Push(view.Value)
 	return true, nil
 }

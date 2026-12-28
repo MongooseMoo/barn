@@ -3,8 +3,10 @@ package store
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 
+	"github.com/MongooseMoo/barn/internal/slotop"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -119,7 +121,7 @@ func TestDirectLivePropertyAfterRename(t *testing.T) {
 	tx := findLiveFixture(t).DirectTxn()
 	check := func(name, key, value string) {
 		t.Helper()
-		view, ec := tx.FindLivePropertyAt(2, name, 1)
+		view, ec := tx.FindLiveProperty(2, name)
 		if ec != types.E_NONE || view.Name != key || view.Value.Str() != value ||
 			view.Owner != 0 || view.Perms != PropRead {
 			t.Fatalf("%q returned %+v, %v", name, view, ec)
@@ -130,7 +132,7 @@ func TestDirectLivePropertyAfterRename(t *testing.T) {
 	if ec := tx.RenameProperty(2, "own", "renamed"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if _, ec := tx.FindLivePropertyAt(2, "own", 1); ec != types.E_PROPNF {
+	if _, ec := tx.FindLiveProperty(2, "own"); ec != types.E_PROPNF {
 		t.Fatalf("old property after rename: %v", ec)
 	}
 	check("RENAMED", "renamed", "own")
@@ -181,5 +183,100 @@ func TestFindLivePropertyRenewingRenewsAStaleHotRead(t *testing.T) {
 	}
 	if _, ok := next.existenceReads.get(counter); !ok {
 		t.Fatalf("renewed transaction lost the existence read of #%d", counter)
+	}
+}
+
+// A record filed by lookups that never checked the receiver's existence does
+// not stand in for that check: the first live lookup still records it.
+func TestFindLivePropertyRecordsExistenceAfterPlainReads(t *testing.T) {
+	s := findLiveFixture(t)
+	for _, writing := range []bool{false, true} {
+		for _, name := range []string{"own", "nosuch"} {
+			tx := s.BeginSnapshot(0)
+			if writing {
+				tx.mutableObject(0)
+			}
+			for range 3 {
+				tx.FindProperty(2, name)
+			}
+			if _, marked := tx.existenceReads.get(2); marked {
+				t.Fatal("a plain property read recorded the object's existence")
+			}
+			want, wantEC := tx.FindProperty(2, name)
+			for i := range 3 {
+				got, ec, next := tx.FindLivePropertyRenewing(2, name)
+				if next != tx || ec != wantEC || got != want {
+					t.Fatalf("live read %d of %s = %+v, %v, want %+v, %v", i, name, got, ec, want, wantEC)
+				}
+				if _, marked := tx.existenceReads.get(2); !marked {
+					t.Fatalf("live read %d of %s recorded no existence", i, name)
+				}
+			}
+			tx.Release()
+		}
+	}
+}
+
+// A repeated clear-state query or discarded read is answered from the
+// transaction's record. The answers and the read set must be what resolving
+// every one again gives, across writes that change the clear state.
+func TestAccessRecordsMatchFreshResolution(t *testing.T) {
+	s := findLiveFixture(t)
+	discard := &slotop.Plan{Kind: slotop.Discard}
+	type answer struct {
+		view  PropertyView
+		clear bool
+		ec    types.ErrorCode
+	}
+	run := func(keep bool) (answers []answer, marks []string) {
+		tx := s.BeginSnapshot(0)
+		defer tx.Release()
+		ask := func() {
+			for range 3 {
+				for _, c := range findLiveCases {
+					if !keep {
+						tx.clearPropResolve()
+					}
+					view, ok := tx.ProjectProperty(c.obj, c.name, discard, types.None, types.None)
+					answers = append(answers, answer{view: view, clear: ok})
+					if !keep {
+						tx.clearPropResolve()
+					}
+					view, clear, ec := tx.FindLivePropertyWithClearState(c.obj, c.name)
+					answers = append(answers, answer{view, clear, ec})
+				}
+			}
+			marks = append(marks, fmt.Sprint(maps.Collect(tx.propertyReads.all), maps.Collect(tx.accessReads.all),
+				maps.Collect(tx.existenceReads.all), maps.Collect(tx.propertyShapeScans.all)))
+		}
+		ask()
+		tx.mutableObject(1)
+		ask()
+		mustOK(t, tx.SetPropertyValue(2, "desc", types.NewStr("mine")))
+		ask()
+		mustOK(t, tx.ClearPropertyOverride(2, "desc"))
+		ask()
+		return answers, marks
+	}
+	got, gotMarks := run(true)
+	want, wantMarks := run(false)
+	if !slices.Equal(got, want) {
+		t.Fatalf("answers from records\n%+v\nwant\n%+v", got, want)
+	}
+	if !slices.Equal(gotMarks, wantMarks) {
+		t.Fatalf("read sets from records\n%v\nwant\n%v", gotMarks, wantMarks)
+	}
+
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	tx.ProjectProperty(2, "own", discard, types.None, types.None)
+	if _, _, ec := tx.FindLivePropertyWithClearState(2, "own"); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if _, marked := tx.existenceReads.get(2); !marked {
+		t.Fatal("a clear-state query after a discarded read recorded no existence")
+	}
+	if n := tx.accessReads.len(); n != 1 || tx.propertyReads.len() != 0 {
+		t.Fatalf("recorded %d access and %d value reads, want 1 and 0", n, tx.propertyReads.len())
 	}
 }

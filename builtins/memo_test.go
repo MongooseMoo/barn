@@ -13,26 +13,36 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// batchCall makes one call as a loop batch does. It answers false for a call
+// that the batch leaves to regular dispatch.
+func batchCall(t *testing.T, ctx *Execution, name string, args ...types.Value) (types.Value, bool) {
+	t.Helper()
+	id, found := ctx.Registry.GetID(name)
+	call, ok := ctx.Session.AdmitRepeatable(id, len(args), ctx)
+	if !found || !ok {
+		return types.None, false
+	}
+	return call.Call(ctx, args)
+}
+
 func TestBuiltinMemoDispatch(t *testing.T) {
 	ctx := newTestExecution()
 	call := func(name string, args ...types.Value) types.Value {
 		t.Helper()
-		r, ok := ctx.Session.CallByNameWithExecution(name, ctx, args)
-		if !ok || r.Flow != types.FlowNormal {
-			t.Fatalf("%s: %+v", name, r)
+		v, ok := batchCall(t, ctx, name, args...)
+		if !ok {
+			t.Fatal(name)
 		}
-		return r.Val
+		return v
 	}
 	pos, neg := types.NewFloat(0), types.NewFloat(math.Copysign(0, -1))
-	id, _ := ctx.Registry.GetID("sin")
-	for _, arg := range []types.Value{pos, neg, pos} {
-		v, ok := ctx.Session.TryUnaryWithExecution(id, ctx.Context, arg, ctx)
-		if !ok || v != arg {
+	for _, arg := range []types.Value{pos, neg, pos, neg} {
+		if v := call("sin", arg); v != arg {
 			t.Fatalf("sin(%x) = %x", math.Float64bits(arg.Float()), math.Float64bits(v.Float()))
 		}
 	}
-	if v := call("call_function", types.NewStr("sin"), neg); v != neg || ctx.memo.next != 2 {
-		t.Fatal("dynamic call did not reuse signed zero from unary dispatch")
+	if ctx.memo.next != 2 {
+		t.Fatal("did not reuse signed zeros by their bits")
 	}
 	if call("cos", pos).Float() != 1 {
 		t.Fatal("reused another builtin's value")
@@ -78,7 +88,7 @@ func TestBuiltinMemoNativeCollections(t *testing.T) {
 	reverse, _ := ctx.Registry.GetID("reverse")
 	list := types.NewList([]types.Value{types.NewInt(1), types.NewInt(2)})
 	try := func(id int, v types.Value) (types.Value, bool) {
-		return ctx.Session.TryUnaryWithExecution(id, ctx.Context, v, ctx)
+		return ctx.Session.TryValidatedUnaryValue(id, ctx.Context, v)
 	}
 	if got, ok := try(size, list); !ok || got.Int() != int64(types.ValueBytes(list)) || ctx.memo != nil {
 		t.Fatal("plain list size should need no result cache")
@@ -92,9 +102,8 @@ func TestBuiltinMemoNativeCollections(t *testing.T) {
 	if !ok || got.Get(1).Int() != 2 || got.Get(2).Int() != 1 {
 		t.Fatal("native reverse")
 	}
-	r, ok := ctx.Session.CallByNameWithExecution("reverse", ctx, []types.Value{list})
-	if !ok || !r.Val.SharesStorage(got) {
-		t.Fatal("ordinary call did not reuse native result")
+	if r, ok := ctx.Session.CallByNameWithExecution("reverse", ctx, []types.Value{list}); !ok || !r.Val.Equal(got) || ctx.memo.next != 0 {
+		t.Fatal("a single call used the result cache")
 	}
 	if _, ok := try(reverse, types.NewInt(3)); ok {
 		t.Fatal("invalid argument must return to dispatch")
@@ -106,13 +115,12 @@ func TestBuiltinMemoNativeCollections(t *testing.T) {
 
 func TestBuiltinMemoUnchangedStorage(t *testing.T) {
 	ctx := newTestExecution()
-	reverse, _ := ctx.Registry.Get("reverse")
 	for _, v := range []types.Value{types.NewStr("x"), types.NewList([]types.Value{types.NewInt(7)})} {
-		if r := reverse(ctx, []types.Value{v}); r.Val != v || ctx.memo.next != 0 {
+		if r, ok := batchCall(t, ctx, "reverse", v); !ok || r != v || ctx.memo.next != 0 {
 			t.Fatal("retained an unchanged input")
 		}
 	}
-	if r := reverse(ctx, []types.Value{types.NewStr("xyz")}); r.Val.Str() != "zyx" || ctx.memo.next != 1 {
+	if r, ok := batchCall(t, ctx, "reverse", types.NewStr("xyz")); !ok || r.Str() != "zyx" || ctx.memo.next != 1 {
 		t.Fatal("lost reuse when the implementation produces a new value")
 	}
 }
@@ -140,8 +148,7 @@ func TestBuiltinMemoSelfComparison(t *testing.T) {
 	ctx.SetBuiltinSite(nil, 5)
 	other := types.NewList([]types.Value{types.NewInt(1)})
 	for range 2 {
-		result, ok := ctx.Session.CallByNameWithExecution("equal", ctx, []types.Value{list, other})
-		if !ok || result.Val.Int() != 1 {
+		if result, ok := batchCall(t, ctx, "equal", list, other); !ok || result.Int() != 1 {
 			t.Fatal("separate lists")
 		}
 	}
@@ -153,12 +160,10 @@ func TestBuiltinMemoSelfComparison(t *testing.T) {
 func TestBuiltinMemoLimits(t *testing.T) {
 	ctx := newTestExecution()
 	list := types.NewList([]types.Value{types.NewInt(1)})
-	args := []types.Value{list, types.NewInt(2)}
 	check := func(want types.ErrorCode) {
 		t.Helper()
-		r, ok := ctx.Session.CallByNameWithExecution("listappend", ctx, args)
-		if !ok || r.Error != want || (want == types.E_NONE) != (r.Flow == types.FlowNormal) {
-			t.Fatalf("listappend: %+v, want %v", r, want)
+		if r, ok := batchCall(t, ctx, "listappend", list, types.NewInt(2)); ok != (want == types.E_NONE) {
+			t.Fatalf("listappend: %v %v, want %v", r, ok, want)
 		}
 	}
 	check(types.E_NONE)
@@ -177,23 +182,21 @@ func TestBuiltinMemoLimits(t *testing.T) {
 
 func TestBuiltinMemoLifetime(t *testing.T) {
 	ctx := newTestExecution()
-	reverse, _ := ctx.Registry.Get("reverse")
 	for _, v := range []types.Value{
 		types.NewStr(strings.Repeat("a", 16*1024)),
 		types.NewList([]types.Value{types.NewAnon(7)}),
 		types.NewList([]types.Value{types.NewWaif(1, 2)}),
 	} {
-		if r := reverse(ctx, []types.Value{v}); r.Flow != types.FlowNormal || ctx.memo.next != 0 {
+		if _, ok := batchCall(t, ctx, "reverse", v); !ok || ctx.memo.next != 0 {
 			t.Fatalf("unexpected result or retained value for %v", v.Type())
 		}
 	}
 	ctx.ReplayTape = new(replay.Tape)
-	reverse(ctx, []types.Value{types.NewStr("abc")})
-	if ctx.memo.next != 0 {
+	if _, ok := batchCall(t, ctx, "reverse", types.NewStr("abc")); ok || ctx.memo.next != 0 {
 		t.Fatal("memo active during replay")
 	}
 	ctx.ReplayTape = nil
-	reverse(ctx, []types.Value{types.NewStr("abc")})
+	batchCall(t, ctx, "reverse", types.NewStr("abc"))
 	if ctx.memo.next != 1 {
 		t.Fatal("missing ordinary value")
 	}
@@ -205,25 +208,52 @@ func TestBuiltinMemoLifetime(t *testing.T) {
 
 func TestBuiltinMemoMissBackoff(t *testing.T) {
 	ctx := newTestExecution()
-	sin, _ := ctx.Registry.Get("sin")
-	cos, _ := ctx.Registry.Get("cos")
 	for i := range 64 {
-		sin(ctx, []types.Value{types.NewFloat(float64(i))})
+		batchCall(t, ctx, "sin", types.NewFloat(float64(i)))
 	}
-	cos(ctx, []types.Value{types.NewFloat(0)})
+	batchCall(t, ctx, "cos", types.NewFloat(0))
 	next := ctx.memo.next
 	for i := range 64 {
-		sin(ctx, []types.Value{types.NewFloat(float64(64 + i))})
-		cos(ctx, []types.Value{types.NewFloat(0)})
+		batchCall(t, ctx, "sin", types.NewFloat(float64(64+i)))
+		batchCall(t, ctx, "cos", types.NewFloat(0))
 		if ctx.memo.next != next {
 			t.Fatal("unique stream displaced another builtin")
 		}
 	}
 	for range 256 {
-		sin(ctx, []types.Value{types.NewFloat(0.5)})
+		batchCall(t, ctx, "sin", types.NewFloat(0.5))
 	}
 	if ctx.memo.next != next+1 {
 		t.Fatal("did not resume caching after the inputs started repeating")
+	}
+}
+
+// A single call is direct until its site has repeated, and another site in the
+// same place starts that over.
+func TestBuiltinMemoWarmup(t *testing.T) {
+	ctx := newTestExecution()
+	p := new(bytecode.Program)
+	call := func(pc int) {
+		t.Helper()
+		ctx.SetBuiltinSite(p, pc)
+		r, ok := ctx.Session.CallByNameWithExecution("reverse", ctx, []types.Value{types.NewStr("abc")})
+		if !ok || r.Val.Str() != "cba" {
+			t.Fatal("reverse")
+		}
+	}
+	for range memoWarmup {
+		call(3)
+	}
+	call(3 + len(ctx.memo.sites))
+	for range memoWarmup {
+		call(3)
+	}
+	if ctx.memo.next != 0 {
+		t.Fatal("cached before the site had repeated")
+	}
+	call(3)
+	if ctx.memo.next != 1 {
+		t.Fatal("a repeating site got no cache")
 	}
 }
 
@@ -287,8 +317,8 @@ func TestBuiltinMemoPolicyEviction(t *testing.T) {
 	}
 	last := admit(1 + len(ctx.memo.sites))
 	first.Call(ctx, []types.Value{types.NewFloat(1)})
-	if last.site.debt != 0 || first.site.pc != 1 {
-		t.Fatalf("earlier site now pc %d, later site charged %d misses", first.site.pc, last.site.debt)
+	if last.site == first.site || last.site.debt != 0 || first.site.debt != 1 {
+		t.Fatalf("earlier site charged %d misses, later site %d", first.site.debt, last.site.debt)
 	}
 }
 
@@ -329,26 +359,17 @@ func BenchmarkBuiltinMemo(b *testing.B) {
 						}
 					}
 					i := 0
-					if name == "sin" {
-						var call RepeatableCall
-						for b.Loop() {
-							if i%64 == 0 {
-								call, _ = ctx.Session.AdmitRepeatable(id, 1, ctx)
-							}
-							args := inputs[i%len(inputs)]
-							if unary := call.DirectUnary(); unary != nil {
-								unary(args[0])
-							} else {
-								call.Call(ctx, args)
-							}
-							i++
-						}
-						return
-					}
+					var call RepeatableCall
 					for b.Loop() {
+						if i%64 == 0 {
+							call, _ = ctx.Session.AdmitRepeatable(id, len(inputs[0]), ctx)
+						}
 						args := inputs[i%len(inputs)]
-						fn := ctx.Session.ReadyBuiltin(id, ctx, args)
-						fn(ctx, args)
+						if unary := call.DirectUnary(); unary != nil {
+							unary(args[0])
+						} else {
+							call.Call(ctx, args)
+						}
 						i++
 					}
 				})

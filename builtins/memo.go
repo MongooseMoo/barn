@@ -7,6 +7,11 @@ import (
 
 const memoSlots = 4
 
+// memoWarmup is how many calls in a row a site makes directly before it gets
+// a cache. Most calls in the game come from sites that run a few times per
+// task, and finding and probing a cache for each cost more than its hits saved.
+const memoWarmup = 32
+
 // One small FIFO per execution. A hit can come from a different call site,
 // a dynamic call, or a previous loop iteration. It never depends on the PC.
 // Limit both the number of retained results and their MOO value sizes.
@@ -14,7 +19,7 @@ type resultMemo struct {
 	entries [memoSlots]memoEntry
 	next    int
 	options memoOptions
-	sites   [16]*memoSite
+	sites   [16]memoSlot
 }
 
 type memoEntry struct {
@@ -35,11 +40,19 @@ type memoOptions struct {
 // across sites. The VM supplies the offset immediately after the argument
 // count, including for dynamic calls. Host calls have no program.
 type memoSite struct {
-	program    *bytecode.Program
-	pc         int
 	entry      *builtinEntry
 	cached     BuiltinFunc
 	debt, skip uint8
+}
+
+// memoSlot is the place of the call sites that share one table index. The
+// latest of them holds it. site is nil until that site has warmed up.
+type memoSlot struct {
+	program *bytecode.Program
+	pc      int
+	entry   *builtinEntry
+	calls   uint8
+	site    *memoSite
 }
 
 // SetBuiltinSite identifies where the VM is about to dispatch a builtin.
@@ -47,23 +60,23 @@ func (ctx *Execution) SetBuiltinSite(program *bytecode.Program, pc int) {
 	ctx.memoProgram, ctx.memoPC = program, pc
 }
 
-// Replace a pointer on eviction. Already admitted calls can keep using
-// their own counters for the remainder of the batch.
-func (m *resultMemo) site(ctx *Execution, e *builtinEntry) *memoSite {
-	first := (ctx.memoPC + e.id) & (len(m.sites) - 1)
-	for i := range m.sites {
-		s := m.sites[(first+i)%len(m.sites)]
-		if s == nil {
-			first = (first + i) % len(m.sites)
-			break
-		}
-		if s.entry == e && s.program == ctx.memoProgram && s.pc == ctx.memoPC {
-			return s
-		}
+// site returns the current call's site, or nil while it is warming up. A batch
+// is one admission for many calls and needs no warmup. An evicted site is
+// replaced by pointer, so already admitted calls can keep using their own
+// counters for the remainder of the batch.
+func (m *resultMemo) site(ctx *Execution, e *builtinEntry, batch bool) *memoSite {
+	s := &m.sites[(ctx.memoPC+e.id)&(len(m.sites)-1)]
+	if s.entry != e || s.pc != ctx.memoPC || s.program != ctx.memoProgram {
+		*s = memoSlot{program: ctx.memoProgram, pc: ctx.memoPC, entry: e}
 	}
-	s := &memoSite{program: ctx.memoProgram, pc: ctx.memoPC, entry: e}
-	m.sites[first] = s
-	return s
+	if s.site == nil {
+		if !batch && s.calls < memoWarmup {
+			s.calls++
+			return nil
+		}
+		s.site = &memoSite{entry: e}
+	}
+	return s.site
 }
 
 func (ctx *Execution) results() *resultMemo {
@@ -195,14 +208,14 @@ func (m *resultMemo) put(fn *builtinEntry, args []types.Value, value types.Value
 // Install beneath validation, protection and replay. The direct function
 // remains available to dispatch even after the cache is installed.
 func (e *builtinEntry) implementation(ctx *Execution, argc int) BuiltinFunc {
-	site := e.admitMemo(ctx, argc)
+	site := e.admitMemo(ctx, argc, false)
 	if site == nil {
 		return e.fn
 	}
 	return site.implementation()
 }
 
-func (e *builtinEntry) admitMemo(ctx *Execution, argc int) *memoSite {
+func (e *builtinEntry) admitMemo(ctx *Execution, argc int, batch bool) *memoSite {
 	if !e.memoize || argc > len(memoEntry{}.args) {
 		return nil
 	}
@@ -210,8 +223,8 @@ func (e *builtinEntry) admitMemo(ctx *Execution, argc int) *memoSite {
 	if m == nil {
 		return nil
 	}
-	site := m.site(ctx, e)
-	if site.bypass() {
+	site := m.site(ctx, e, batch)
+	if site == nil || site.bypass() {
 		return nil
 	}
 	return site

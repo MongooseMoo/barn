@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
@@ -45,6 +46,33 @@ func TestVerbLoopParity(t *testing.T) {
 		{"args", "a=args[1]; return args;", "#1:calc(i)"},
 		{"overwrite", "a=args[1]; args={a+1}; return args[1];", "#1:calc(i)"},
 		{"branch", "if(args[1]>=100) return 9; endif return args[1];", "#1:calc(i)"},
+		{"scatter", "{a}=args; return a+1;", "#1:calc(i)"},
+		{"scatter_comment", `"about"; "more"; {a,b}=args; return {b,a};`, "#1:calc(i,2)"},
+		{"scatter_rest", "{a,@b}=args; return {a,b,length(b)};", "#1:calc(i,2,3)"},
+		{"scatter_middle_rest", "{a,@b,c}=args; return {a,b,c};", "#1:calc(i,2,3)"},
+		{"scatter_empty_rest", "{a,@b}=args; return {a,b};", "#1:calc(i)"},
+		{"scatter_optional", "{a,?b,?c}=args; a=a+b; return c;", "#1:calc(i,2)"},
+		{"scatter_default", "{a,?b=a+1}=args; return a+b;", "#1:calc(i)"},
+		{"scatter_too_few", "{a,b,c}=args; return a;", "#1:calc(i)"},
+		{"scatter_too_many", "{a}=args; return a;", "#1:calc(i,2)"},
+		{"scatter_caught", "try {a,b}=args; except e (ANY) return e[1..3]; endtry", "#1:calc(i)"},
+		{"scatter_twice", "{a,b}=args; {b,a}=args; return {a,b};", "#1:calc(i,2)"},
+		{"scatter_then_list", "{a}=args; return {a,args};", "#1:calc(i)"},
+		{"scatter_onto_args", "{args}=args; return args;", "#1:calc(i)"},
+		{"scatter_args_set", "{a}=args; args[1]=5; return args;", "#1:calc(i)"},
+		{"scatter_error_later", "{a}=args; return 4/(a-50);", "#1:calc(i)"},
+		{"scatter_pass", "{a}=args; return pass(@{a});", "#1:calc(i)"},
+		{"scatter_pass_plain", "{a}=args; return pass();", "#1:calc(i)"},
+		{"index_both", "a=this:score(args[2],args[1]); return {a,args[1]};", "#1:calc(i,2)"},
+		{"index_after_call", "a=max(1,2); b=toint(\"3\"); return a+b+args[2]+args[1];", "#1:calc(i,2)"},
+		{"index_missing", "a=toint(\"3\"); return args[2];", "#1:calc(i)"},
+		{"index_caught", "a=toint(\"3\"); return `args[2] ! ANY => args[1]';", "#1:calc(i)"},
+		{"index_range", "n=0; for j in [1..5] n=n+args[1]*j; endfor return n;", "#1:calc(i)"},
+		{"index_list_loop", "n=0; for j in ({1,2,args[1]}) n=n+j+args[2]; endfor return n;", "#1:calc(i,4)"},
+		{"index_while", "n=args[1]; while(n>3) n=n-args[2]; endwhile return n;", "#1:calc(i,5)"},
+		{"index_and_scatter", "a=args[1]; {b,@c}=args; return {a,b,c,args[2]};", "#1:calc(i,5)"},
+		{"index_map", "return [\"a\"->args[1],\"b\"->args[2]];", "#1:calc(i,5)"},
+		{"index_write", "a=args[1]; args[1]=a+1; return args[1];", "#1:calc(i,5)"},
 		{"count", "return length(args);", "#1:calc(i,1)"},
 		{"parent", "return pass(args[1]);", "#1:calc(i)"},
 		{"nested", "return this:score(args[1],7)+2;", "#1:calc(i)"},
@@ -226,4 +254,40 @@ func stepVerbIteration(t *testing.T, m *VM, f *StackFrame) int {
 		}
 	}
 	return pc
+}
+
+// A verb that uses args only in `{...} = args` binds its targets without
+// the list, and readers outside the program still see it.
+func TestScatteredArgumentsBuildNoList(t *testing.T) {
+	m, p := loopVM(t, `"about"; {a,@b}=args; return this:score(a,b[1]);`, "return #1:calc(42, 5);")
+	m.beginProgram(p)
+	for bytecode.OpCode(p.Code[m.CurrentFrame().IP]) != bytecode.OP_CALL_VERB {
+		if err := m.Step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.CurrentFrame().IP++
+	if err := m.executeCallVerb(bytecode.OP_CALL_VERB, runningCall); err != nil {
+		t.Fatal(err)
+	}
+	f := m.CurrentFrame()
+	ip := bytes.IndexByte(f.Program.Code, byte(bytecode.OP_GET_VAR))
+	if !f.argsOnStack || f.Program.FrameBindings&bytecode.DirectArgs == 0 || m.scatterDeferredArgs(f, ip) == 0 {
+		t.Fatal("argument list was not deferred")
+	}
+	f.materializeArgs(bytecode.OP_PASS)
+	slot := f.Program.BuiltinSlots.Args - 1
+	if !f.Locals[slot].IsUnbound() {
+		t.Fatal("built the args list after its only use")
+	}
+	if got := f.copyLocals()[slot].String(); got != "{42, 5}" {
+		t.Fatalf("snapshot args = %s", got)
+	}
+	if got := copyRetryVM(m).Frames[len(m.Frames)-1].Locals[slot].String(); got != "{42, 5}" {
+		t.Fatalf("retry args = %s", got)
+	}
+	f.publishArgs()
+	if got := f.Locals[slot].String(); got != "{42, 5}" {
+		t.Fatalf("published args = %s", got)
+	}
 }

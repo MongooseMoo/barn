@@ -111,6 +111,7 @@ type builtinEntry struct {
 	determinism Determinism
 	effect      EffectPolicy
 	repeatable  bool // see Descriptor.Repeatable
+	frameless   bool // see Descriptor.Frameless
 	memoize     bool
 	nativeEqual bool
 	unaryValue  func(types.Value) (types.Value, bool)
@@ -181,6 +182,8 @@ func (r *Registry) install(d Descriptor) {
 		effect:      d.Effect,
 		repeatable:  (d.Repeatable || d.Determinism == Pure) && d.Effect == Transactional && !d.LineSync,
 	}
+
+	entry.frameless = entry.repeatable && d.Frameless
 
 	// The validation-wrapping closure is preserved ONLY in the funcs map, for
 	// Get()/Has(), which expose or check the stored function directly. The
@@ -321,6 +324,12 @@ func (r *Registry) RepeatableByID(id int) bool {
 	return id >= 0 && id < len(r.entries) && r.entries[id] != nil && r.entries[id].repeatable
 }
 
+// FramelessByID reports whether a call of builtin id may be made for a verb
+// that has no activation frame (Descriptor.Frameless).
+func (r *Registry) FramelessByID(id int) bool {
+	return id >= 0 && id < len(r.entries) && r.entries[id] != nil && r.entries[id].frameless
+}
+
 // RepeatableCall is a repeatable builtin admitted for a run of calls with one
 // argument count. The redirect, replay and arity tests ReadyBuiltin makes on
 // every call are made once, by Session.AdmitRepeatable: nothing the calls do
@@ -350,7 +359,7 @@ func (s *Session) AdmitRepeatable(id, argc int, ctx *Execution) (RepeatableCall,
 	for _, t := range sig.ArgTypes {
 		call.anyTypes = call.anyTypes && t == argAny
 	}
-	call.site = e.admitMemo(ctx, argc)
+	call.site = e.admitMemo(ctx, argc, true)
 	if argc == 1 && call.site == nil {
 		call.unary = e.unaryValue
 	}
@@ -520,7 +529,7 @@ func (s *Session) TryUnaryWithExecution(id int, ctx *taskpkg.Context, arg types.
 		return types.None, false
 	}
 	if entry.memoize && execution != nil && execution.Context == ctx && execution.Session == s && (arg.Type() == types.TYPE_FLOAT || entry.sig.ArgTypes[0] == argAny) {
-		if site := entry.admitMemo(execution, 1); site != nil {
+		if site := entry.admitMemo(execution, 1, false); site != nil {
 			return entry.callUnary(execution.memo, site, arg)
 		}
 	}

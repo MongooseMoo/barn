@@ -230,7 +230,17 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 	if tx == nil || tx.readOnlyMode || tx.live() {
 		return
 	}
-	wkey := propertyWriteKey{objID: objID, name: key}
+	rkey := propertyReadKey{objID: objID, name: key}
+	if tx.staged == nil && len(tx.propertyWrites) == 0 {
+		tx.recordPropertyRead(rkey, prop)
+		return
+	}
+	// A whole read already recorded at this version leaves nothing to add,
+	// whatever is staged.
+	if version, seen := tx.propertyReads.get(rkey); seen && version == prop.version {
+		return
+	}
+	wkey := propertyWriteKey(rkey)
 	if st := tx.staged; st != nil {
 		if _, staged := st.propertyDefines[wkey]; staged {
 			return
@@ -240,7 +250,6 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 			return
 		}
 	}
-	rkey := propertyReadKey{objID: objID, name: key}
 	if _, staged := tx.propertyWrites[wkey]; staged {
 		// A slot written only through keyed assignments holds the snapshot's
 		// other entries, which commit replaces with the live ones. Reading it any
@@ -256,22 +265,25 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 		}
 		return
 	}
-	if version, seen := tx.propertyReads.get(rkey); !seen {
-		if tx.trackNewReads {
-			m := tx.ensureMeta()
-			m.newReads = append(m.newReads, rkey)
-		}
-		if tx.sampleReadClocks {
-			m := tx.ensureMeta()
-			lazySet(&m.readClocks, rkey, tx.store.clock.Load())
-			if tx.diag != nil {
-				tx.diag.noteRead(rkey, &prop)
-			}
-		}
-	} else if version == prop.version {
+	tx.recordPropertyRead(rkey, prop)
+}
+
+// recordPropertyRead adds a read of a slot that has no staged write.
+func (tx *StoreTxn) recordPropertyRead(rkey propertyReadKey, prop Property) {
+	if !tx.propertyReads.add(rkey, prop.version) {
 		return
 	}
-	tx.propertyReads.set(rkey, prop.version)
+	if tx.trackNewReads {
+		m := tx.ensureMeta()
+		m.newReads = append(m.newReads, rkey)
+	}
+	if tx.sampleReadClocks {
+		m := tx.ensureMeta()
+		lazySet(&m.readClocks, rkey, tx.store.clock.Load())
+		if tx.diag != nil {
+			tx.diag.noteRead(rkey, &prop)
+		}
+	}
 }
 
 // markPropertyAccess records that the slot can be read, whatever its value. It

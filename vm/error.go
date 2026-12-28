@@ -166,18 +166,7 @@ func (vm *VM) checkArgList(args []types.Value) error {
 		// Refused earlier in a verb without the d flag: the call has no list.
 		return newMooError(types.E_TYPE, "argument list refused")
 	}
-	hasFinalizable := false
-	for i := range args {
-		if args[i].MayHoldFinalizable() {
-			hasFinalizable = true
-			break
-		}
-	}
-	if !hasFinalizable && types.ListBytes(args) < builtins.MinListValueBytesLimit {
-		return nil
-	}
-	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
-	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
+	if vm.argsWithinLimit(args) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {
@@ -188,6 +177,23 @@ func (vm *VM) checkArgList(args []types.Value) error {
 		return newMooError(types.E_TYPE, "argument list refused")
 	}
 	return newMooError(types.E_QUOTA, "list too large")
+}
+
+// argsWithinLimit reports whether args, as a list, pass max_list_value_bytes.
+func (vm *VM) argsWithinLimit(args []types.Value) bool {
+	size, plain := types.PlainListBytes(args)
+	if plain && size < builtins.MinListValueBytesLimit {
+		return true
+	}
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	if limit <= 0 {
+		return true
+	}
+	limit = max(limit, builtins.MinListValueBytesLimit-1)
+	if plain {
+		return size <= limit
+	}
+	return vm.argumentListBytesWithin(args, limit)
 }
 
 func (vm *VM) argumentListBytesWithin(args []types.Value, limit int) bool {
@@ -205,12 +211,8 @@ func (vm *VM) argsBelowSmallestLimit(count int) bool {
 		return false
 	}
 	args := vm.Stack[vm.SP-count : vm.SP]
-	for _, arg := range args {
-		if arg.MayHoldFinalizable() {
-			return false
-		}
-	}
-	return types.ListBytes(args) < builtins.MinListValueBytesLimit
+	size, plain := types.PlainListBytes(args)
+	return plain && size < builtins.MinListValueBytesLimit
 }
 
 // executeCheckArgs runs OP_CHECK_ARGS: the arguments pushed so far, as the
@@ -224,18 +226,7 @@ func (vm *VM) executeCheckArgs() error {
 	if len(args) > 0 && args[0].IsNone() {
 		return nil
 	}
-	hasFinalizable := false
-	for i := range args {
-		if args[i].MayHoldFinalizable() {
-			hasFinalizable = true
-			break
-		}
-	}
-	if !hasFinalizable && types.ListBytes(args) < builtins.MinListValueBytesLimit {
-		return nil
-	}
-	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
-	if limit <= 0 || vm.argumentListBytesWithin(args, max(limit, builtins.MinListValueBytesLimit-1)) {
+	if vm.argsWithinLimit(args) {
 		return nil
 	}
 	if !vm.Builtins.MaxConcatCatchable(vm.Context) {

@@ -638,7 +638,7 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 			Type:       bytecode.HandlerType(saved.Get(1).Int()),
 			HandlerIP:  int(saved.Get(2).Int()),
 			EndIP:      int(saved.Get(3).Int()),
-			Codes:      make([]types.ErrorCode, codes.Len()),
+			Codes:      make([]byte, codes.Len()),
 			VarIndex:   int(saved.Get(5).Int()),
 			StackDepth: int(saved.Get(6).Int()),
 		}
@@ -649,7 +649,11 @@ func decodeFrameState(frame *task.VMFrameSnapshot, f frameFields, pc int) error 
 			handler.ExceptBase = int(saved.Get(7).Int())
 		}
 		for j := 1; j <= codes.Len(); j++ {
-			handler.Codes[j-1] = types.ErrorCode(codes.Get(j).Int())
+			code := codes.Get(j).Int()
+			if code < 0 || code > math.MaxUint8 {
+				return fmt.Errorf("invalid handler error code %d", code)
+			}
+			handler.Codes[j-1] = byte(code)
 		}
 		frame.ExceptStack[i-1] = handler
 	}

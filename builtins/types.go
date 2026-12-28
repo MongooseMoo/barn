@@ -442,7 +442,7 @@ func orderedPairsStrictEqual(aPairs, bPairs [][2]types.Value) bool {
 
 func typesDescriptors() []Descriptor {
 	return []Descriptor{
-		function("typeof", Pure, builtinTypeof, 1, 1, -1),
+		function("typeof", Pure, builtinTypeof, 1, 1, -1).frameless(),
 		function("tostr", Ambient, builtinTostr, 0, -1).repeatable(),
 		function("toint", Pure, builtinToint, 1, 1, -1),
 		function("tofloat", Pure, builtinTofloat, 1, 1, -1),
