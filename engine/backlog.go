@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -37,12 +38,14 @@ type backlogLane struct {
 // of priority and a grant returned for want of a worker. New arrivals that went
 // ahead of it for any of those would leave it waiting for ever under load.
 type backlogMark struct {
-	lane     *backlogLane // nil while others of the order go first
-	in       bool         // in the backlog
-	order    orderKey
-	command  bool // counted in orderQueue.commands
-	hurried  bool // a player waits for a task behind this one
-	exclude  any  // laneOf; a change to what it reads takes the task back
+	lane    *backlogLane // nil while others of the order go first
+	in      bool         // in the backlog
+	order   orderKey
+	command bool // counted in orderQueue.commands
+	// hurried says that a player waits for a task behind this one. It is set
+	// under the scheduler's lock. A worker starting the task reads it without.
+	hurried  atomic.Bool
+	exclude  any // laneOf; a change to what it reads takes the task back
 	sequence int64
 	due      uint64 // admission grants made when it took its place
 	owner    types.ObjID
@@ -67,7 +70,8 @@ func (b *backlog) add(t *Task, now time.Time) {
 	if mark.in {
 		return
 	}
-	mark.in, mark.hurried = true, false
+	mark.in = true
+	mark.hurried.Store(false)
 	b.size++
 	if mark.owner, mark.owned = t.BackgroundQueueOwner(); mark.owned {
 		b.owners[mark.owner]++

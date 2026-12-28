@@ -144,9 +144,9 @@ func (b *backlog) offer(key orderKey, q *orderQueue) {
 		// One that is held keeps its place in a lane, where a scan finds it
 		// once it no longer is.
 		held := t.Held()
-		if hurried := !held && q.commands != 0; t.backlogMark.lane == nil || t.backlogMark.hurried != hurried {
+		if hurried := !held && q.commands != 0; t.backlogMark.lane == nil || t.backlogMark.hurried.Load() != hurried {
 			b.leaveLane(t)
-			t.backlogMark.hurried = hurried
+			t.backlogMark.hurried.Store(hurried)
 			b.enterLane(t)
 		}
 		if !held {
@@ -165,7 +165,8 @@ func (s *scheduler) orderReadyLocked(ready []*Task) (waiting bool) {
 		if t.Order() == 0 && !t.behind && t.backlogMark.order == (orderKey{}) {
 			continue // a scan can hold thousands of these
 		}
-		t.behind, t.backlogMark.hurried = false, false
+		t.behind = false
+		t.backlogMark.hurried.Store(false)
 		if t.backlogMark.order = orderKeyOf(t); t.backlogMark.order != (orderKey{}) {
 			if places == nil {
 				places = make(map[orderKey][]int)
@@ -193,7 +194,7 @@ func (s *scheduler) orderReadyLocked(ready []*Task) (waiting bool) {
 			waiting = waiting || behind
 			if !behind && !t.Held() {
 				behind = true
-				t.backlogMark.hurried = command
+				t.backlogMark.hurried.Store(command)
 			}
 		}
 	}
