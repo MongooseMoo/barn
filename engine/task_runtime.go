@@ -705,8 +705,12 @@ func taskIsConflictRetryable(t *Task) bool {
 	if t == nil {
 		return false
 	}
-	if saved := t.VM(); saved != nil {
-		return saved.IsYielded() || t.IsForked && t.ForkInfo != nil
+	t.Mu.RLock()
+	defer t.Mu.RUnlock()
+	if t.machine != nil {
+		// Only the worker that holds the execution lease may look at the VM
+		// while it runs. The task comes back from that slice yielded.
+		return t.ExecutionActiveLocked() || t.machine.IsYielded() || t.IsForked && t.ForkInfo != nil
 	}
 	return t.hasForkBody() || !t.IsForked && t.ForkInfo == nil && t.Program != nil
 }
