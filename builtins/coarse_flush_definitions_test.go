@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"runtime"
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -24,6 +25,35 @@ func TestRecreateRechecksParentAuthority(t *testing.T) {
 	}
 	if ec := ctx.StoreTxn.Commit(); ec == types.E_NONE || !ctx.StoreTxn.ValidationFailed() || store.DirectTxn().Valid(3) {
 		t.Fatalf("revoked parent accepted child: %v", ec)
+	}
+}
+
+func TestRecreateAfterStagedRecycleProtectsWaifSlots(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		class, owner types.ObjID
+	}{
+		{"class", 1, 0},
+		{"owner", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store := verbMetadataTxnTestContext(t)
+			ctx.RuntimeOptions.ProtectWaifSlots = true
+			addTxnObject(t, store, 1, 0)
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer func() { ctx.StoreTxn.Release() }()
+			if handled, ec := ctx.StoreTxn.RecycleObject(1); !handled || ec != types.E_NONE {
+				t.Fatal(handled, ec)
+			}
+			w := types.NewWaif(tc.class, tc.owner)
+			store.RegisterWaif(tc.class, w)
+			result := builtinRecreate(ctx, []types.Value{types.NewObj(1)})
+			runtime.KeepAlive(w)
+			if result.Error != types.E_INVARG || store.DirectTxn().Valid(1) {
+				t.Fatalf("recreate of protected slot: %+v", result)
+			}
+		})
 	}
 }
 

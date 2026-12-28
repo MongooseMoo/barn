@@ -688,7 +688,7 @@ func builtinRecreate(ctx *Execution, args []types.Value) types.Result {
 		return res
 	}
 	store := ctx.Store
-	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlots()[obj.ID()] {
+	if ctx.RuntimeOptions.ProtectWaifSlots && store.WaifSlotReserved(obj.ID()) {
 		return types.Err(types.E_INVARG)
 	}
 	if err := store.Recreate(obj.ID(), parent, owner); err != nil {

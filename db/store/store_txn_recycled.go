@@ -92,7 +92,7 @@ func (r recycledRead) firstLocked(s *Store, upper types.ObjID, history *StoreTxn
 	}
 	result := types.ObjID(types.ObjNothing)
 	for id, free := range r.own {
-		if free && id >= start && id <= upper && (!r.protect || !s.waifSlotReserved(id)) {
+		if free && id >= start && id <= upper && (!r.protect || !s.WaifSlotReserved(id)) {
 			result, upper = id, id-1
 		}
 	}
@@ -120,7 +120,7 @@ func (r recycledRead) firstLocked(s *Store, upper types.ObjID, history *StoreTxn
 			obj = history.objectLocked(id)
 		}
 		// FlagInvalid by itself does not make a slot reusable.
-		if (obj == nil || obj.recycled) && (!r.protect || !s.waifSlotReserved(id)) {
+		if (obj == nil || obj.recycled) && (!r.protect || !s.WaifSlotReserved(id)) {
 			return id
 		}
 	}
@@ -163,7 +163,7 @@ func (tx *StoreTxn) RecreateNumberedObject(id, parent, owner types.ObjID, protec
 	r := tx.recycledView(id, protect)
 	r.exact = true
 	r.found = id
-	if _, occupied := r.own[id]; occupied || protect && tx.store.waifSlotReserved(id) {
+	if _, occupied := r.own[id]; occupied || protect && tx.store.WaifSlotReserved(id) {
 		r.found = types.ObjNothing
 	}
 	m := tx.ensureMeta()

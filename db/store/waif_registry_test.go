@@ -107,7 +107,7 @@ func TestWaifOwnerReservationOutlivesItsRememberedWaif(t *testing.T) {
 	}
 	held[0] = types.None
 	collect(weaks[0])
-	if !s.waifSlotReserved(owner) {
+	if !s.WaifSlotReserved(owner) {
 		t.Fatal("number was free while its owner still had a live WAIF")
 	}
 	if remembered := s.waifRegistryFor(57).owners[owner]; remembered != weaks[1] {
@@ -116,7 +116,7 @@ func TestWaifOwnerReservationOutlivesItsRememberedWaif(t *testing.T) {
 	runtime.KeepAlive(held)
 	held[1] = types.None
 	collect(weaks[1])
-	if s.waifSlotReserved(owner) {
+	if s.WaifSlotReserved(owner) {
 		t.Fatal("number stayed reserved after its owner's last WAIF")
 	}
 	if _, known := s.waifRegistryFor(57).owners[owner]; known {
@@ -136,12 +136,47 @@ func BenchmarkWaifOwnerSlotReserved(b *testing.B) {
 	w := types.NewWaif(1, owner)
 	s.RegisterWaif(1, w)
 	for b.Loop() {
-		if !s.waifSlotReserved(owner) {
+		if !s.WaifSlotReserved(owner) {
 			b.Fatal("owner's number was free")
 		}
 	}
 	runtime.KeepAlive(waifs)
 	runtime.KeepAlive(w)
+}
+
+func BenchmarkWaifSlotLookup(b *testing.B) {
+	s := NewStore()
+	waifs := make([]types.Value, 32768)
+	for i := range waifs {
+		waifs[i] = types.NewWaif(types.ObjID(i%32), types.ObjID(32+2*(i%256)))
+		s.RegisterWaif(waifs[i].Class(), waifs[i])
+	}
+	for _, tc := range []struct {
+		name string
+		id   types.ObjID
+		want bool
+	}{
+		{"class", 7, true},
+		{"owner", 100, true},
+		{"free", 101, false},
+		{"above", 1000, false},
+	} {
+		b.Run("strategy=all/slot="+tc.name, func(b *testing.B) {
+			for b.Loop() {
+				if s.WaifSlots()[tc.id] != tc.want {
+					b.Fatal(tc.id)
+				}
+			}
+		})
+		b.Run("strategy=one/slot="+tc.name, func(b *testing.B) {
+			for b.Loop() {
+				if s.WaifSlotReserved(tc.id) != tc.want {
+					b.Fatal(tc.id)
+				}
+			}
+		})
+	}
+	runtime.KeepAlive(waifs)
 }
 
 func BenchmarkWaifCreation(b *testing.B) {
