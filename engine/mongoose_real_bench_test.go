@@ -874,11 +874,24 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 
 // mongoosePhysicsBacklog counts the physics events the engines have yet to fire.
 // One wakeup fires every event due by then, so the number of wakeups says
-// nothing about how far behind physics is.
+// nothing about how far behind physics is. Worlds saved since late December
+// 2026 keep each engine's events in the parts of its queue; older ones keep
+// them in slot properties.
 const mongoosePhysicsBacklog = `n = 0; late = 0; worst = 0.0; sum = 0.0; now = ftime();
 for e in (($physics.schedulers)[2])
-for slot in (e.pending_slots)
-for row in (mapvalues(e.(slot)))
+waiting = {}; firing = {};
+queue = ` + "`e.queue ! E_PROPNF => 0'" + `;
+if (queue && queue[1] == e)
+for part in (queue[2])
+waiting = {@waiting, part.entries}; firing = {@firing, part.firing};
+endfor
+endif
+for slot in (` + "`e.pending_slots ! E_PROPNF => {}'" + `)
+waiting = {@waiting, e.(slot)};
+endfor
+firing = {@firing, ` + "`e.firing ! E_PROPNF => 0'" + `};
+for ledger in (waiting)
+for row in (mapvalues(ledger))
 for entry in (mapvalues(row))
 n = n + 1;
 by = now - tofloat(entry[1]);
@@ -888,8 +901,10 @@ endif
 endfor
 endfor
 endfor
-for row in (mapvalues((typeof(e.firing) == MAP) ? e.firing | ([])))
+for ledger in (firing)
+for row in (mapvalues((typeof(ledger) == MAP) ? ledger | ([])))
 n = n + length(row); late = late + length(row);
+endfor
 endfor
 endfor
 return {n, late, worst, sum / tofloat(max(late, 1))};`
