@@ -119,7 +119,8 @@ func (m *TaskManager) GetQueuedTasks(programmer *types.ObjID) []*task.State {
 		tasks = append(tasks, &t.State)
 	}
 	for _, t := range rest {
-		if t.ListedByQueuedTasks() {
+		// A finished slice sends its output before it settles the task's state.
+		if !t.rowFinished.Load() && t.ListedByQueuedTasks() {
 			tasks = append(tasks, &t.State)
 		}
 	}
