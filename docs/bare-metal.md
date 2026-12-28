@@ -87,6 +87,7 @@ lands upstream.
   the `sqlite_*` builtins do not exist: verbs calling them do not compile
   (`Unknown built-in function`). Their builtin numbers stay reserved, so
   compiled programs do not shift.
+  Barn does not start with `COMMIT_LOG = 1`, whose log is a SQLite file.
 - **No processes.** `exec()` raises `E_INVARG` ("Does not exist").
 - **No `/proc`.** `memory_usage()` raises `E_FILE`, as ToastStunt does when it
   cannot read `/proc/self/statm`.

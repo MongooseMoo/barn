@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/MongooseMoo/barn/types"
-
-	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 )
 
 const (
