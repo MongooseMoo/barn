@@ -1,9 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 
@@ -25,14 +28,20 @@ type CheckpointCapture struct {
 	anonymous map[types.ObjID]*Object
 	roots     []types.Value
 	pending   []types.Value
+	// deferred may hold live values, unlike pending.
+	deferred  []types.Value
 	closeOnce sync.Once
 }
 
 // CaptureCheckpoint performs no numbered-object or property walk. The short
 // publication exclusion pairs the registered timestamp with directory bounds
 // and immutable anonymous images; writers resume before Materialize.
-func (s *Store) CaptureCheckpoint(roots []types.Value) *CheckpointCapture {
-	return s.captureCheckpoint(roots, nil)
+// deferred are the runtime's candidates for finalization. Those the world or a
+// root still reaches at the cut are dropped; the rest are saved as pending.
+func (s *Store) CaptureCheckpoint(roots []types.Value, deferred ...types.Value) *CheckpointCapture {
+	c := s.captureCheckpoint(roots, nil)
+	c.deferred = cloneValues(deferred)
+	return c
 }
 
 func (s *Store) captureCheckpoint(roots []types.Value, ordinary *anonSerializationPlan) *CheckpointCapture {
@@ -81,6 +90,7 @@ func (c *CheckpointCapture) Close() {
 		c.anonymous = nil
 		c.roots = nil
 		c.pending = nil
+		c.deferred = nil
 	})
 }
 
@@ -337,6 +347,10 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 		}
 		snapshot.PendingFinalizations = append(snapshot.PendingFinalizations, value)
 	}
+	for _, value := range c.deferredRoots(p, seen, waifs) {
+		visit(value)
+		snapshot.PendingFinalizations = append(snapshot.PendingFinalizations, value)
+	}
 	ids := make([]types.ObjID, 0, len(seen))
 	for id := range seen {
 		if obj := c.anonymous[id]; validLiveObject(obj) && obj.anonymous {
@@ -376,4 +390,51 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 	p.domain = nil
 	snapshot.waifs = p.waifRewrite
 	return snapshot
+}
+
+// deferredRoots returns the deferred values that neither anon nor waifs, the
+// world already collected, holds. One that another reaches is left out: as in
+// Toast, it becomes garbage when the other is gone.
+func (c *CheckpointCapture) deferredRoots(p *anonSerializationPlan, anon map[types.ObjID]struct{}, waifs map[types.WaifIdentity]struct{}) []types.Value {
+	type candidate struct {
+		value types.Value
+		anon  map[types.ObjID]struct{}
+		waifs map[types.WaifIdentity]struct{}
+	}
+	in := func(value types.Value, anon map[types.ObjID]struct{}, waifs map[types.WaifIdentity]struct{}) (held bool) {
+		if id, direct := directAnonymousRoot(value); direct {
+			_, held = anon[id]
+		} else {
+			_, held = waifs[value.WaifIdentity()]
+		}
+		return held
+	}
+	var dead []candidate
+	for _, value := range c.deferred {
+		if in(value, anon, waifs) {
+			continue
+		}
+		if id, direct := directAnonymousRoot(value); direct && !validLiveObject(c.anonymous[id]) {
+			continue // recycled while it waited
+		}
+		reached := candidate{value, make(map[types.ObjID]struct{}), make(map[types.WaifIdentity]struct{})}
+		p.visit(value, reached.anon, reached.waifs, c.object)
+		dead = append(dead, reached)
+	}
+	// Whatever reaches another reaches all that it does, so it comes first;
+	// the members of a cycle tie, and the first queued stands for them.
+	slices.SortStableFunc(dead, func(a, b candidate) int {
+		return cmp.Compare(len(b.anon)+len(b.waifs), len(a.anon)+len(a.waifs))
+	})
+	coveredAnon, coveredWaifs := make(map[types.ObjID]struct{}), make(map[types.WaifIdentity]struct{})
+	var roots []types.Value
+	for _, d := range dead {
+		if in(d.value, coveredAnon, coveredWaifs) {
+			continue
+		}
+		roots = append(roots, d.value)
+		maps.Copy(coveredAnon, d.anon)
+		maps.Copy(coveredWaifs, d.waifs)
+	}
+	return roots
 }

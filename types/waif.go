@@ -52,6 +52,9 @@ func (v Value) BeginWaifRecycle() bool {
 	return v.waifRep().recycled.CompareAndSwap(false, true)
 }
 
+// WaifRecycleBegun reports whether BeginWaifRecycle has claimed this identity.
+func (v Value) WaifRecycleBegun() bool { return v.waifRep().recycled.Load() }
+
 // NewWaif creates a waif value with the given class and owner. Each call allocates
 // a distinct underlying waifRep, so two NewWaif results are independent references.
 func NewWaif(class ObjID, owner ObjID) Value {

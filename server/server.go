@@ -555,7 +555,7 @@ func (s *Server) checkpoint() error {
 }
 
 type checkpointStage interface {
-	Capture(*dbstore.Store, []task.Snapshot, []task.Snapshot, []dbformat.ActiveConnection) error
+	Capture(*dbstore.Store, []task.Snapshot, []task.Snapshot, []dbformat.ActiveConnection, ...types.Value) error
 	Serialize() error
 	Publish() error
 	Close() error
@@ -639,7 +639,7 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 	if err := s.runtime.WithCheckpointBarrier(func() error {
 		queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
 		activeConnections := s.connManager.CheckpointConnections()
-		if err := checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections); err != nil {
+		if err := checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...); err != nil {
 			return err
 		}
 		if mode == checkpointTerminal {
