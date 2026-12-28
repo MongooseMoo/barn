@@ -220,6 +220,28 @@ don't present an instrumented run as an uninstrumented timing comparison.
 Anchor numeric task IDs with `^` and `$` when filtering labels; a bare numeric
 filter can be interpreted as a numeric range instead of an exact label value.
 
+### Rank all CPU time and find shared patterns
+
+The MOO profile bills everything since the last 1,024-tick checkpoint to the
+line running there. To see which instruction the time went to, build the harness
+with the `opprofile` tag. Each Go CPU sample then names the running MOO
+instruction, so one recording covers verbs, lines, instructions, builtins and Go
+functions. Ordinary builds do not contain this code.
+
+```sh
+go test -c -tags opprofile -o engine-op.test ./engine
+# in the engine directory, with the harness settings above:
+BARN_MONGOOSE_OPPROFILE=/new-evidence/op ./engine-op.test -test.run '^TestMongooseRealWorkload$' -test.v
+BARN_MONGOOSE_OPPROFILE=/new-evidence/count BARN_MONGOOSE_OPCOUNT=1 ./engine-op.test -test.run '^TestMongooseRealWorkload$' -test.v
+go run ./cmd/barn_hotspots --counts /new-evidence/count-players16.programs.jsonl /new-evidence/op-players16
+```
+
+`barn_hotspots` ranks the time and groups instruction sequences, statements,
+expressions and loops of the same shape across verbs. Several prefixes are added
+together. The cost of the tagging is listed under its own name. The files contain
+verb source; keep them private. CPU time leaves out waiting: read the harness's
+wait lines for that.
+
 ## Running server
 
 [operator-http.md](operator-http.md) lists every debug route, expvar counter and

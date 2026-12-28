@@ -42,6 +42,9 @@ package engine
 //   BARN_MONGOOSE_SETUP     MOO code to run as a wizard in the loaded copy before play
 //   BARN_MONGOOSE_TURNS     1 reports what ready tasks waited for, by verb
 //   BARN_MONGOOSE_MOOPROFILE prefix for MOO profiles, one per measured player level
+//   BARN_MONGOOSE_OPPROFILE prefix for per-instruction CPU profiles, one per measured
+//                             level; needs a build with -tags opprofile
+//   BARN_MONGOOSE_OPCOUNT     1 counts executions of each instruction instead of timing them
 //   BARN_MONGOOSE_LOG_DIR    capture existing debug diagnostics as JSON run logs
 //   BARN_MONGOOSE_MEMPROFILE  write the final heap profile and a pair per measured window
 //   BARN_MONGOOSE_GOGC        GC target percentage; unset (and GOGC unset), the
@@ -1572,6 +1575,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			close(sampled)
 		}
 		stopProfile := startRealMOOProfile(t, os.Getenv("BARN_MONGOOSE_MOOPROFILE"), active)
+		stopOps := startOpProfile(t, os.Getenv("BARN_MONGOOSE_OPPROFILE"), active, registry)
 		physicsBacklog := func(when string) {
 			t.Logf("physics backlog %s {events, overdue, oldest s, mean s}: %s", when, setupEval(mongoosePhysicsBacklog).CommandOutput())
 		}
@@ -1594,6 +1598,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			t.Logf("finalization oracle players=%d recorded=%d checked=%d disagreed=%d", active, recorded, checked, disagreed)
 		}
 		stopProfile()
+		stopOps()
 		close(stopSampling)
 		<-sampled
 		cpu1 := readGCCPU()
