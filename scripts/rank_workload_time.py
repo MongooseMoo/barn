@@ -12,11 +12,14 @@ one ranking per player level:
     count   how often each instruction ran
 
 Needs Linux and Go, on a machine or inside a Slurm job. The databases are only
-read. The output folder must be new, and holds verb source and player data, so
-keep it private. Stops at the first run that fails or has a failed command.
+read. A ranking describes the game as of the save, so use a fresh one: the save's
+modification time is printed and heads each ranking. The output folder must be
+new, and holds verb source and player data, so keep it private. Stops at the first
+run that fails or has a failed command.
 """
 
 import argparse
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
@@ -92,6 +95,9 @@ def main():
     except FileExistsError:
         parser.error(f"{out} already exists")
 
+    saved = datetime.fromtimestamp(db.stat().st_mtime, timezone.utc)
+    save = f"save: {db.name}, modified {saved:%Y-%m-%d %H:%M:%S} UTC"
+    print(save, flush=True)
     print("building", flush=True)
     plain, tagged, hotspots = out / "engine.test", out / "engine-op.test", out / "barn_hotspots"
     for command in (["go", "test", "-c", "-o", str(plain), "./engine"],
@@ -106,6 +112,7 @@ def main():
     for level in LEVELS:
         ranking = out / f"ranking-players{level}.txt"
         with ranking.open("w", encoding="utf-8") as file:
+            print(save, file=file, flush=True)
             subprocess.run([str(hotspots), "--counts", str(out / f"count-players{level}.programs.jsonl"),
                             str(out / f"op-players{level}")], stdout=file, check=True)
         print(f"ranking: {ranking}")

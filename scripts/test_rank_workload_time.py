@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -35,6 +36,7 @@ class RankWorkloadTimeTest(unittest.TestCase):
         self.out = self.dir / "out"
         for name in ("world.db", "sound.sqlite"):
             (self.dir / name).write_text("x")
+        os.utime(self.dir / "world.db", (86400, 86400))
         self.ran = []
 
     def fake(self, command, **options):
@@ -75,12 +77,14 @@ class RankWorkloadTimeTest(unittest.TestCase):
         for _, env in runs:
             self.assertEqual(env["BARN_MONGOOSE_MEASURE"], "30s")
             self.assertNotIn("BARN_MONGOOSE_RATE", env)
+        save = "save: world.db, modified 1970-01-02 00:00:00 UTC"
+        self.assertIn(save, shown)
         self.assertIn("op: players=16 goodput=70/s failed=0", shown)
         self.assertNotIn("a player's name", shown)
         self.assertEqual(self.ran[-1][0][1:], ["--counts", str(self.out / "count-players16.programs.jsonl"),
                                                str(self.out / "op-players16")])
         for level in rank.LEVELS:
-            self.assertEqual((self.out / f"ranking-players{level}.txt").read_text().strip(), "ranked")
+            self.assertEqual((self.out / f"ranking-players{level}.txt").read_text().splitlines(), [save, "ranked"])
 
     def test_stops_at_a_run_with_failed_commands(self):
         stop, shown = self.main(env={"TEST_FAILED": "7"})

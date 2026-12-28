@@ -241,6 +241,10 @@ run's goodput and failed commands, and stops without a ranking if a command
 failed. The results are `ranking-players1.txt` and `ranking-players16.txt` in the
 output folder, beside the recordings. The scratch copies go to `TMPDIR`.
 
+The ranking describes the game as of the save, so use a fresh one. The save
+file's modification time is printed and heads each ranking; keep it when copying
+the file (`cp -p`).
+
 Each level is measured for 30 seconds. At 60 seconds the workload outruns a queue
 limit and commands fail; `--measure` changes the time. The machine should have
 nothing else to do, or CPUs reserved for the job.
