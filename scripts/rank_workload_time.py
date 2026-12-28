@@ -4,12 +4,12 @@
     python3 scripts/rank_workload_time.py --db /data/world.db --sound-db /data/sound.sqlite --out /new-evidence
 
 Builds the workload harness (engine/mongoose_real_bench_test.go) with and without
-the opprofile tag, runs it three times in a row at 1 and 16 players, and writes
+the opprofile tag, runs it four times in a row at 1 and 16 players, and writes
 one ranking per player level:
 
-    plain   the ordinary build, to show what the tagging costs
-    op      Go CPU samples that name the running MOO instruction
-    count   how often each instruction ran
+    plain     the ordinary build, to show what the tagging costs
+    op1, op2  Go CPU samples that name the running MOO instruction, added together
+    count     how often each instruction ran
 
 Needs Linux and Go, on a machine or inside a Slurm job. The databases are only
 read. A ranking describes the game as of the save, so use a fresh one: the save's
@@ -32,7 +32,7 @@ from goodput_series import run_results  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LEVELS = ("1", "16")
-RUNS = ("plain", "op", "count")
+RUNS = ("plain", "op1", "op2", "count")
 
 
 def settings(run, db, sound_db, out, measure):
@@ -114,7 +114,7 @@ def main():
         with ranking.open("w", encoding="utf-8") as file:
             print(save, file=file, flush=True)
             subprocess.run([str(hotspots), "--counts", str(out / f"count-players{level}.programs.jsonl"),
-                            str(out / f"op-players{level}")], stdout=file, check=True)
+                            *(str(out / f"{run}-players{level}") for run in RUNS if run.startswith("op"))], stdout=file, check=True)
         print(f"ranking: {ranking}")
 
 

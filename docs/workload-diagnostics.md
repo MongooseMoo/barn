@@ -235,8 +235,8 @@ checkout on a Linux machine with Go, or as a Slurm job:
 python3 scripts/rank_workload_time.py --db /data/world.db --sound-db /data/sound.sqlite --out /new-evidence
 ```
 
-It runs the ordinary build, the tagged build, and the tagged build counting how
-often each instruction ran, one after another at 1 and 16 players. It prints each
+It runs the ordinary build once, the tagged build twice, and the tagged build
+counting how often each instruction ran, one after another at 1 and 16 players. It prints each
 run's goodput and failed commands, and stops without a ranking if a command
 failed. The results are `ranking-players1.txt` and `ranking-players16.txt` in the
 output folder, beside the recordings. The scratch copies go to `TMPDIR`.
@@ -252,7 +252,7 @@ nothing else to do, or CPUs reserved for the job.
 To rank recordings again, or several together:
 
 ```sh
-go run ./cmd/barn_hotspots --counts /new-evidence/count-players16.programs.jsonl /new-evidence/op-players16
+go run ./cmd/barn_hotspots --counts /new-evidence/count-players16.programs.jsonl /new-evidence/op1-players16 /new-evidence/op2-players16
 ```
 
 `barn_hotspots` ranks the time and groups instruction sequences, statements,

@@ -71,25 +71,25 @@ class RankWorkloadTimeTest(unittest.TestCase):
         stop, shown = self.main(env={"BARN_MONGOOSE_OPCOUNT": "1", "BARN_MONGOOSE_RATE": "5"})
         self.assertIsNone(stop, shown)
         runs = self.harness_runs()
-        self.assertEqual([Path(command[0]).name for command, _ in runs], ["engine.test", "engine-op.test", "engine-op.test"])
-        self.assertEqual([Path(env.get("BARN_MONGOOSE_OPPROFILE", "none")).name for _, env in runs], ["none", "op", "count"])
-        self.assertEqual([env.get("BARN_MONGOOSE_OPCOUNT") for _, env in runs], [None, None, "1"])
+        self.assertEqual([Path(command[0]).name for command, _ in runs], ["engine.test"] + ["engine-op.test"] * 3)
+        self.assertEqual([Path(env.get("BARN_MONGOOSE_OPPROFILE", "none")).name for _, env in runs], ["none", "op1", "op2", "count"])
+        self.assertEqual([env.get("BARN_MONGOOSE_OPCOUNT") for _, env in runs], [None, None, None, "1"])
         for _, env in runs:
             self.assertEqual(env["BARN_MONGOOSE_MEASURE"], "30s")
             self.assertNotIn("BARN_MONGOOSE_RATE", env)
         save = "save: world.db, modified 1970-01-02 00:00:00 UTC"
         self.assertIn(save, shown)
-        self.assertIn("op: players=16 goodput=70/s failed=0", shown)
+        self.assertIn("op1: players=16 goodput=70/s failed=0", shown)
         self.assertNotIn("a player's name", shown)
         self.assertEqual(self.ran[-1][0][1:], ["--counts", str(self.out / "count-players16.programs.jsonl"),
-                                               str(self.out / "op-players16")])
+                                               str(self.out / "op1-players16"), str(self.out / "op2-players16")])
         for level in rank.LEVELS:
             self.assertEqual((self.out / f"ranking-players{level}.txt").read_text().splitlines(), [save, "ranked"])
 
     def test_stops_at_a_run_with_failed_commands(self):
         stop, shown = self.main(env={"TEST_FAILED": "7"})
-        self.assertIn("op run failed: 7 commands failed at 1 players, 7 commands failed at 16 players", stop)
-        self.assertIn("op: players=16 goodput=70/s failed=7", shown)
+        self.assertIn("op1 run failed: 7 commands failed at 1 players, 7 commands failed at 16 players", stop)
+        self.assertIn("op1: players=16 goodput=70/s failed=7", shown)
         self.assertEqual(len(self.harness_runs()), 2)
         self.assertEqual(list(self.out.glob("ranking-*")), [])
 
