@@ -220,6 +220,49 @@ don't present an instrumented run as an uninstrumented timing comparison.
 Anchor numeric task IDs with `^` and `$` when filtering labels; a bare numeric
 filter can be interpreted as a numeric range instead of an exact label value.
 
+### Rank all CPU time and find shared patterns
+
+The MOO profile bills everything since the last 1,024-tick checkpoint to the
+line running there. To see which instruction the time went to, build the harness
+with the `opprofile` tag. Each Go CPU sample then names the running MOO
+instruction, so one recording covers verbs, lines, instructions, builtins and Go
+functions. Ordinary builds do not contain this code.
+
+One command builds the harness, runs it and writes the rankings. Run it from a
+checkout on a Linux machine with Go, or as a Slurm job:
+
+```sh
+python3 scripts/rank_workload_time.py --db /data/world.db --sound-db /data/sound.sqlite --out /new-evidence
+```
+
+It runs the ordinary build once, the tagged build twice, and the tagged build
+counting how often each instruction ran, one after another at 1 and 16 players. It prints each
+run's goodput and failed commands, and stops without a ranking if a command
+failed. The results are `ranking-players1.txt` and `ranking-players16.txt` in the
+output folder, beside the recordings. The scratch copies go to `TMPDIR`.
+
+The ranking describes the game as of the save, so use a fresh one. Each run's
+wall clock starts at the save's time, because otherwise everything that came due
+since the save would run at once. The tool takes that time from the save file's
+modification time. A plain copy loses it, so copy with `cp -p` or pass the time
+in Unix seconds with `--clock-start`. Both times are printed and head each ranking.
+
+Each level is measured for 30 seconds. At 60 seconds the workload outruns a queue
+limit and commands fail; `--measure` changes the time. The machine should have
+nothing else to do, or CPUs reserved for the job.
+
+To rank recordings again, or several together:
+
+```sh
+go run ./cmd/barn_hotspots --counts /new-evidence/count-players16.programs.jsonl /new-evidence/op1-players16 /new-evidence/op2-players16
+```
+
+`barn_hotspots` ranks the time and groups instruction sequences, statements,
+expressions and loops of the same shape across verbs. Several prefixes are added
+together. The cost of the tagging is listed under its own name. The files contain
+verb source; keep them private. CPU time leaves out waiting: read the harness's
+wait lines for that.
+
 ## Running server
 
 [operator-http.md](operator-http.md) lists every debug route, expvar counter and

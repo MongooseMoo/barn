@@ -999,6 +999,11 @@ func (vm *VM) executeLoop() types.Result {
 	var properties [7]propertyReadSite
 	var propertyMask uint8
 	var loop registerLoop
+	var tag opTagger
+	if opTagging {
+		tag.begin()
+		defer tag.end()
+	}
 dispatch:
 	for vm.frame != nil {
 		if vm.checkpointIO {
@@ -1060,6 +1065,9 @@ dispatch:
 		// is skipped safely. The compiler emits only the *_WIDE control-flow
 		// forms; narrow forms stay on the generic path.
 		for {
+			if opTagging {
+				tag.set(cur, ip)
+			}
 			op = bytecode.OpCode(code[ip])
 			switch fastKinds[op] {
 			case fkImm:
@@ -1340,6 +1348,9 @@ dispatch:
 				// bytecode remains intact for coverage and saved continuations.
 				vm.Push(v)
 				ip += 2
+				if opTagging {
+					tag.set(cur, ip)
+				}
 				op = bytecode.OpCode(code[ip])
 				if op == bytecode.OP_GET_PROP {
 					slot := ip % len(properties)
