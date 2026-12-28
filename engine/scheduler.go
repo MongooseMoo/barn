@@ -726,7 +726,7 @@ func (s *scheduler) runDispatched(w *dispatchWorker, item dispatchItem, cpu *tas
 		s.mu.Lock()
 		delete(s.flights, item.flight)
 		// Waiting tasks no longer lend this one their priority.
-		item.task.backlogMark.hurried = false
+		item.task.backlogMark.hurried.Store(false)
 		_, yielded := s.yieldBarriers[item.task]
 		next := item.order
 		if yielded {
