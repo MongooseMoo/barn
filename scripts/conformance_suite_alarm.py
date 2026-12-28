@@ -20,6 +20,8 @@ conformance-suite-alarm (none while one is already open) and exits 0; nothing is
 stopped or switched off. Without it, the reasons are printed and the exit code is 1.
 """
 
+from __future__ import annotations  # Python 3.9: rank_workload_time.py runs there
+
 import argparse
 from collections import Counter
 from dataclasses import dataclass
