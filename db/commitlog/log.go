@@ -10,6 +10,7 @@ package commitlog
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -109,6 +110,9 @@ type arrival struct {
 // New starts recording s, which must not have changed since it was loaded.
 // Nothing is written before the first Rotate. requestCheckpoint must not block.
 func New(s *store.Store, databasePath string, options config.CommitLogOptions, requestCheckpoint func()) (*Log, error) {
+	if !slices.Contains(sql.Drivers(), "sqlite") {
+		return nil, errors.New("COMMIT_LOG = 1 needs SQLite, which this build does not have")
+	}
 	dir := Directory(databasePath, options)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("make the commit log directory: %w", err)
