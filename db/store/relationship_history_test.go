@@ -142,3 +142,19 @@ func assertRelationshipHistory(t *testing.T, s *Store, id types.ObjID, before *O
 		t.Errorf("object #%d did not retain the original image at version %d", id, objectVersion(before))
 	}
 }
+
+func TestAncestorsListAfterOwnRecycle(t *testing.T) {
+	s := atomicityFixture(t, 1)
+	id, ec := s.DirectTxn().CreateObject([]types.ObjID{0}, 0)
+	requireNone(t, "create", ec)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	_, ec = tx.AncestorsList(id, false, types.NewObj(id))
+	requireNone(t, "ancestors", ec)
+	if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
+		t.Fatalf("recycle: %v %v", handled, ec)
+	}
+	if list, ec := tx.AncestorsList(id, false, types.NewObj(id)); ec != types.E_INVIND {
+		t.Fatalf("ancestors of a recycled object: %v %v", list, ec)
+	}
+}

@@ -187,3 +187,30 @@ func TestObjectBytesSeesStagedProperties(t *testing.T) {
 		t.Fatalf("object_bytes after staged property = %d, before = %d", afterVal, beforeVal)
 	}
 }
+
+// ancestors() remembers its last list. A task that recycles the object must get
+// E_INVARG from then on, as Toast answers for any invalid object.
+func TestAncestorsAfterRecycleInSameTask(t *testing.T) {
+	for _, args := range [][]types.Value{{types.NewObj(2)}, {types.NewObj(2), types.NewInt(1)}} {
+		store := dbstore.NewStore()
+		for id := range types.ObjID(4) {
+			addTxnObject(t, store, id, 3)
+		}
+		if ec := store.ChangeParents(2, []types.ObjID{1}); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+		ctx := newTestExecution()
+		ctx.Store, ctx.Programmer = store, 3
+		ctx.StoreTxn = store.BeginRuntimeSnapshot(false)
+		t.Cleanup(ctx.StoreTxn.Release)
+		if result := builtinAncestors(ctx, args); result.IsError() || result.Val.Len() != len(args) {
+			t.Fatalf("ancestors before recycle: %v", result)
+		}
+		if result := builtinRecycle(ctx, args[:1]); result.IsError() {
+			t.Fatalf("recycle: %v", result)
+		}
+		if result := builtinAncestors(ctx, args); result.Error != types.E_INVARG {
+			t.Fatalf("ancestors after recycle: %v, want E_INVARG", result)
+		}
+	}
+}
