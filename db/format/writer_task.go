@@ -141,45 +141,52 @@ func (w *Writer) writeInterruptedTasks() error {
 		return err
 	}
 	for _, interrupted := range w.interruptedTasks {
-		status := "interrupted reading task"
-		if interrupted.IsExecSuspended {
-			if interrupted.ExecCommandName == "" {
-				return fmt.Errorf("interrupted exec task %d has no command name", interrupted.ID)
-			}
-			status = interrupted.ExecCommandName
-		}
-		if err := checkCheckpointLine(status); err != nil {
+		if err := w.writeInterruptedTask(interrupted); err != nil {
 			return err
 		}
-		if err := w.writeIntLine("", interrupted.ID, " "+status); err != nil {
-			return err
+	}
+	return nil
+}
+
+func (w *Writer) writeInterruptedTask(interrupted task.Snapshot) error {
+	status := "interrupted reading task"
+	if interrupted.IsExecSuspended {
+		if interrupted.ExecCommandName == "" {
+			return fmt.Errorf("interrupted exec task %d has no command name", interrupted.ID)
 		}
-		if err := w.writeValue(interrupted.TaskLocal); err != nil {
-			return fmt.Errorf("write interrupted task-local value: %w", err)
-		}
-		machine := interrupted.VM
-		if err := w.writeVMHeader(machine, 0); err != nil {
-			return err
-		}
-		for i, frame := range machine.Frames {
-			var activation types.ActivationFrame
-			if i < len(interrupted.CallStack) {
-				activation = interrupted.CallStack[i]
-			} else {
-				activation = types.ActivationFrame{
-					This:       frame.This,
-					ThisValue:  frame.ThisValue,
-					Player:     frame.Player,
-					Programmer: interrupted.Programmer,
-					Caller:     frame.Caller,
-					Verb:       frame.Verb,
-					StoredVerb: frame.StoredVerb,
-					VerbLoc:    frame.VerbLoc,
-				}
+		status = interrupted.ExecCommandName
+	}
+	if err := checkCheckpointLine(status); err != nil {
+		return err
+	}
+	if err := w.writeIntLine("", interrupted.ID, " "+status); err != nil {
+		return err
+	}
+	if err := w.writeValue(interrupted.TaskLocal); err != nil {
+		return fmt.Errorf("write interrupted task-local value: %w", err)
+	}
+	machine := interrupted.VM
+	if err := w.writeVMHeader(machine, 0); err != nil {
+		return err
+	}
+	for i, frame := range machine.Frames {
+		var activation types.ActivationFrame
+		if i < len(interrupted.CallStack) {
+			activation = interrupted.CallStack[i]
+		} else {
+			activation = types.ActivationFrame{
+				This:       frame.This,
+				ThisValue:  frame.ThisValue,
+				Player:     frame.Player,
+				Programmer: interrupted.Programmer,
+				Caller:     frame.Caller,
+				Verb:       frame.Verb,
+				StoredVerb: frame.StoredVerb,
+				VerbLoc:    frame.VerbLoc,
 			}
-			if err := w.writeVMFrame(frame, activation); err != nil {
-				return fmt.Errorf("write interrupted activation %d: %w", i, err)
-			}
+		}
+		if err := w.writeVMFrame(frame, activation); err != nil {
+			return fmt.Errorf("write interrupted activation %d: %w", i, err)
 		}
 	}
 	return nil

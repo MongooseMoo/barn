@@ -278,6 +278,9 @@ func (cm *ConnectionManager) closeConnections(message string) {
 	// All transports and their handlers have exited, so retire any remaining
 	// records before a caller can observe a closed connection through the manager.
 	cm.mu.Lock()
+	for _, conn := range cm.connections {
+		cm.recordConnectionLocked(conn, true)
+	}
 	clear(cm.connections)
 	clear(cm.playerConns)
 	cm.mu.Unlock()
@@ -537,9 +540,19 @@ func (cm *ConnectionManager) registerConnectionLocked(conn *Connection) {
 		cm.initializeConnectionOptions(conn.ID)
 	}
 	cm.connections[conn.ID] = conn
+	cm.recordConnectionLocked(conn, false)
 	// The negative connection ID lets notify() reach pre-login connections.
 	if !conn.loggedIn {
 		cm.playerConns[types.ObjID(-conn.ID)] = conn
+	}
+}
+
+// recordConnectionLocked records what CheckpointConnections would now save of
+// conn. Every change of a connection's player and of cm.connections calls it,
+// under cm.mu.
+func (cm *ConnectionManager) recordConnectionLocked(conn *Connection, closed bool) {
+	if cm.optionStore != nil {
+		cm.optionStore.RecordConnection(dbstore.ConnectionChange{ID: conn.ID, Player: conn.inputPlayer(), Listener: conn.ListenerObject(), Closed: closed})
 	}
 }
 
@@ -1183,6 +1196,7 @@ func (cm *ConnectionManager) SwitchPlayerWithOptions(oldPlayer, newPlayer types.
 	// connected_players() requires (server.cc); a login that suspended in
 	// do_login_command never reaches loginPlayer to stamp it.
 	conn.SetPlayer(newPlayer)
+	cm.recordConnectionLocked(conn, false)
 	cm.playerConns[newPlayer] = conn
 	enqueue := cm.connectionEventHandler
 	optionStore, connected := cm.optionStore, cm.playerConnected

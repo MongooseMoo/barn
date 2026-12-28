@@ -540,8 +540,14 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	}
 	if hasOwnRow && !boundaryLost {
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
+		if result.Flow == types.FlowSuspend && ownership == vmOwnershipSweep {
+			s.stageSuspended(t, ctx.StoreTxn, bcVM)
+		}
 	}
 	committed := !boundaryLost
+	if committed && ownership == vmOwnershipSweep && thisVal.Type() == types.TYPE_WAIF {
+		ctx.StoreTxn.StageRecycled(thisVal)
+	}
 	lost = boundaryLost
 	if committed && ctx.StoreTxn.HasWrites() {
 		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
@@ -556,6 +562,7 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	}
 	gate.release(ctx.StoreTxn)
 	if committed {
+		ctx.StoreTxn.RecordStaged()
 		t.CreatedForks = nil
 		builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
 	} else {

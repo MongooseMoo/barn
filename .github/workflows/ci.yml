@@ -129,6 +129,11 @@ jobs:
       - name: Store race tests
         run: go test -race ./db/store
 
+      # The commit log is only as good as the store's change records. This build
+      # compares them with the store after every change.
+      - name: Store tests with every change record checked
+        run: go test -tags changecheck ./db/store
+
       - name: Set up uv for benchmark drivers
         uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
 

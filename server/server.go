@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/db/commitlog"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/engine"
@@ -63,6 +65,9 @@ type Server struct {
 	arriving            handover     // what the process this one replaces sent; empty otherwise
 	predecessor         *upgradeLink // that process; nil without an upgrade
 	successors          chan *net.UnixConn
+	commitLog           *commitlog.Log // nil unless COMMIT_LOG is on
+	saveAtStart         bool           // write a checkpoint before anything runs
+	damagedLog          []int64        // commitlog.Recovered.Damaged until that is published
 }
 
 // LifecycleObserver reports application lifecycle boundaries to passive
@@ -164,6 +169,9 @@ func (s *Server) LoadDatabase() error {
 	if err != nil {
 		return fmt.Errorf("load database: %w", err)
 	}
+	if err := s.recoverChanges(database); err != nil {
+		return err
+	}
 	database.LowerUnknownBuiltinCalls(s.registry.Compiler())
 
 	s.store, err = database.NewStoreFromDatabase()
@@ -177,6 +185,9 @@ func (s *Server) LoadDatabase() error {
 	s.loadedRuntime.Store(s.runtime)
 	s.input = NewInputProcessor(s.store, s.runtime)
 	s.checkpointedConns = append([]dbformat.ActiveConnection(nil), database.ActiveConnections...)
+	if err := s.startCommitLog(); err != nil {
+		return err
+	}
 
 	// Loading allocates several times what the store keeps. Collect it and
 	// return the freed memory to the system now, once, instead of leaving the
@@ -388,6 +399,9 @@ func (s *Server) Start() error {
 		}
 		return s.run(signals, start)
 	}
+	if err := s.saveFirst(); err != nil {
+		return s.abandonStart(err)
+	}
 
 	for _, lines := range s.StartScripts {
 		args := make([]types.Value, len(lines))
@@ -432,6 +446,7 @@ func (s *Server) abandonStart(err error) error {
 	s.input.Stop()
 	s.runtime.Stop()
 	s.backgroundWG.Wait()
+	s.stopCommitLog()
 	s.mu.Lock()
 	s.running = false
 	s.mu.Unlock()
@@ -454,6 +469,10 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 	// hooks and #0:server_started have returned.
 	s.input.Start()
 	started()
+	if s.saveAtStart { // an upgrade
+		s.saveAtStart = false
+		_ = s.requestCheckpoint()
+	}
 
 	// Start listening for connections
 	if s.lifecycle != nil {
@@ -636,9 +655,15 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, checkpoint.Close()) }()
+	var rotation *commitlog.Rotation
 	if err := s.runtime.WithCheckpointBarrier(func() error {
+		if ordinary && mode == checkpointRunning {
+			if rotation, err = s.rotateLog(); err != nil {
+				return err
+			}
+		}
 		queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
-		activeConnections := s.connManager.CheckpointConnections()
+		activeConnections := append(slices.Clone(s.checkpointedConns), s.connManager.CheckpointConnections()...)
 		if err := checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...); err != nil {
 			return err
 		}
@@ -648,7 +673,13 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 			if err := checkpoint.Serialize(); err != nil {
 				return err
 			}
-			return checkpoint.Publish()
+			if err := checkpoint.Publish(); err != nil {
+				return err
+			}
+			if ordinary && s.commitLog != nil {
+				s.discardCommitLog()
+			}
+			return nil
 		}
 		return nil
 	}); err != nil {
@@ -658,7 +689,7 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 		if err := checkpoint.Serialize(); err != nil {
 			return err
 		}
-		if err := checkpoint.Publish(); err != nil {
+		if err := s.publishLogged(checkpoint, rotation); err != nil {
 			return err
 		}
 	}
@@ -768,6 +799,7 @@ func (s *Server) stopInput(message string, started bool) {
 func (s *Server) finishShutdown() {
 	s.runtime.Stop()
 	s.backgroundWG.Wait()
+	s.stopCommitLog()
 	if err := s.runtime.Session().Close(); err != nil {
 		slog.Warn("closing builtin session", slog.Any("err", err))
 	}
@@ -836,8 +868,9 @@ func (s *Server) dumpPanic(message string, begin checkpointFactory) {
 // callCheckpointedConnectionHooks reports connections present at checkpoint
 // time as disconnected before the server_started hook runs.
 func (s *Server) callCheckpointedConnectionHooks() {
-	for _, connection := range s.checkpointedConns {
+	for i, connection := range s.checkpointedConns {
 		s.input.callUserHook(connection.Listener, "user_disconnected", connection.Player)
+		s.recordCheckpointedConnection(i, connection, true)
 		if s.panicError() != nil {
 			break
 		}

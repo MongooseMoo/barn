@@ -191,9 +191,15 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if err != nil {
 			return types.None, err
 		}
+		if database.log != nil {
+			return database.log.anonymousValue(types.ObjID(objID)), nil
+		}
 		return types.NewAnon(store.LoadedAnonymousIdentity(types.ObjID(objID))), nil
 
 	case 13: // WAIF
+		if database.log != nil {
+			return database.log.readWaif(r)
+		}
 		// WAIFs are saved as references ('r') or creations ('c').
 		// Format: "{marker} {index}\n" where marker is 'r' or 'c'.
 		line, err := r.ReadString('\n')

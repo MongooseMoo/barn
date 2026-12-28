@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/MongooseMoo/barn/internal/changecheck"
 	"github.com/MongooseMoo/barn/internal/commitgate"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
 	"github.com/MongooseMoo/barn/types"
@@ -377,12 +378,18 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	if tx.store == nil {
 		return tx.markTerminal(types.E_INVARG)
 	}
+	if changecheck.Enabled {
+		defer tx.store.checkChanges()
+	}
 	// The task rows this commit publishes go to the observer once every lock
 	// below is released: registered first, this runs last.
 	var published taskRowPublication
 	defer published.notify()
 	if !tx.hasObjectWrites() {
 		published, commitErr = tx.commitTaskRowsOnly()
+		if commitErr == types.E_NONE && (tx.taskStates != nil || tx.recycled != nil) {
+			tx.RecordStaged()
+		}
 		if tx.readOnlyEscalated {
 			return commitErr
 		}
@@ -544,6 +551,7 @@ func (tx *StoreTxn) Commit() (commitErr types.ErrorCode) {
 	trimHistory = tx.publishStagedLocked(&writes, ts, exclusive, parallel)
 	didPublish = true
 	published = tx.publishTaskRowsLocked()
+	s.recordPublished(&writes, published.recorded, tx)
 	if exclusive {
 		isolationprobe.Note("exclusive")
 	} else {

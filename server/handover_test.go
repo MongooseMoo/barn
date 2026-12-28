@@ -41,6 +41,7 @@ func handoverWorld(t *testing.T) string {
 	for name, code := range map[string][]string{
 		"ask":  {`notify(player, "name?");`, `name = read();`, `notify(player, "hello " + name);`},
 		"echo": {`notify(player, argstr);`},
+		"bump": {`#0.count = #0.count + 1;`, `notify(player, tostr(#0.count));`},
 		"tick": {`fork (0)`, `  while (1)`, `    #0.count = #0.count + 1;`, `    suspend(0);`, `  endwhile`, `endfork`, `notify(player, "ticking");`},
 	} {
 		for id := types.ObjID(2); id <= lastTestPlayer; id++ {
@@ -71,7 +72,7 @@ func saveStore(t *testing.T, store *dbstore.Store, path string) ([]byte, error) 
 
 func loadedServer(t *testing.T, path string, arriving handover) *Server {
 	t.Helper()
-	s, err := NewServer(path, listener.DefaultSpecs(0), 0)
+	s, err := NewServerWithOptions(path, listener.DefaultSpecs(0), 0, upgradeOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

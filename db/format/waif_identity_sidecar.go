@@ -59,6 +59,9 @@ func hashCheckpointFile(path string) (hashedCheckpointFile, error) {
 }
 
 // hashDatabaseFile hashes all database bytes with bounded temporary storage.
+// DatabaseDigest returns the SHA-256 of a database file.
+func DatabaseDigest(path string) ([sha256.Size]byte, error) { return hashDatabaseFile(path) }
+
 func hashDatabaseFile(path string) ([sha256.Size]byte, error) {
 	hashed, err := hashCheckpointFile(path)
 	return hashed.digest, err

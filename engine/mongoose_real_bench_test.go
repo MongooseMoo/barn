@@ -38,6 +38,8 @@ package engine
 //                             snapshot repairs and before the workload (independent
 //                             of BARN_MONGOOSE_REPAIR); it must return a true value
 //                             on success, and the test fails otherwise
+//   BARN_MONGOOSE_COMMIT_LOG  save every change to a commit log in this directory, as
+//                             COMMIT_LOG does; the log is deleted at the end
 //   BARN_MONGOOSE_CPUPROFILE  write Go CPU profile (startup, warmup, measurement, drain)
 //   BARN_MONGOOSE_SETUP     MOO code to run as a wizard in the loaded copy before play
 //   BARN_MONGOOSE_TURNS     1 reports what ready tasks waited for, by verb
@@ -88,6 +90,7 @@ import (
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/command"
 	"github.com/MongooseMoo/barn/config"
+	"github.com/MongooseMoo/barn/db/commitlog"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
@@ -1032,6 +1035,9 @@ func TestMongooseRealWorkload(t *testing.T) {
 	service.observe(s)
 	// Setup failures must stop the same runtime as a completed run.
 	defer s.Stop()
+	if dir := os.Getenv("BARN_MONGOOSE_COMMIT_LOG"); dir != "" {
+		defer startBenchCommitLog(t, store, dir)()
+	}
 	// Prepare the host, file sandbox and boot caches before restored tasks can
 	// execute, matching Server.LoadDatabase before InputProcessor.Start.
 	if err := os.Chdir(".."); err != nil {
@@ -2060,5 +2066,38 @@ func reportTurns(t *testing.T, rt *Runtime) {
 	}{{"background", background}, {"command", command}} {
 		t.Logf("turns ready to start, %s: n=%d p50<=%s p99<=%s p999<=%s max=%s", w.name, w.waits.Count,
 			w.waits.AtMost(0.5), w.waits.AtMost(0.99), w.waits.AtMost(0.999), w.waits.Max)
+	}
+}
+
+// startBenchCommitLog saves every change to store in dir until the returned
+// function ends the log and deletes it.
+func startBenchCommitLog(t *testing.T, store *dbstore.Store, dir string) func() {
+	dir = filepath.Join(dir, "commitlog")
+	log, err := commitlog.New(store, "", config.CommitLogOptions{
+		Enabled: true, IntervalMS: 100, WarnBehindMS: 1000, CheckpointMiB: 1 << 20, Directory: dir,
+	}, func() {})
+	if err != nil {
+		t.Fatalf("commit log: %v", err)
+	}
+	rotation, err := log.Rotate()
+	if err != nil {
+		t.Fatalf("commit log: %v", err)
+	}
+	if err := errors.Join(log.Bind(rotation, make([]byte, sha256.Size), nil), log.Published(rotation)); err != nil {
+		t.Fatalf("commit log: %v", err)
+	}
+	return func() {
+		if err := errors.Join(log.Err(), log.Close()); err != nil {
+			t.Errorf("commit log: %v", err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*"))
+		for _, name := range files {
+			if info, err := os.Stat(name); err == nil {
+				t.Logf("commit log: %s has %d bytes", filepath.Base(name), info.Size())
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
 	}
 }

@@ -40,7 +40,16 @@ type Checkpoint struct {
 	saved     *SavedText
 	savedNext SavedText
 	reused    int
+	// anonymous is what AnonymousIdentities returns.
+	anonymous map[types.ObjID]types.ObjID
 }
+
+// Digest returns the SHA-256 of the serialized database.
+func (c *Checkpoint) Digest() [sha256.Size]byte { return c.database.digest }
+
+// AnonymousIdentities returns, by its number in the serialized database, the
+// identity each anonymous object has in the running server.
+func (c *Checkpoint) AnonymousIdentities() map[types.ObjID]types.ObjID { return c.anonymous }
 
 type checkpointView struct {
 	store       *store.CheckpointCapture
@@ -232,6 +241,7 @@ func (c *Checkpoint) Serialize() error {
 		}
 		state.snapshot = snapshot
 		transformTaskSnapshotValues(state.queued, state.suspended, rewriter.Rewrite)
+		c.anonymous = rewriter.AnonymousIdentities()
 	}
 	hash := sha256.New()
 	out := &countingWriter{w: io.MultiWriter(c.file, hash)}

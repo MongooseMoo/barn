@@ -8,6 +8,7 @@ func (s *Store) SetPendingFinalizations(values []types.Value) {
 	defer s.mu.Unlock()
 
 	s.pendingFinalizations = cloneValues(values)
+	s.notePendingChanged()
 }
 
 // TakePendingFinalizations transfers loaded pending values to the runtime's
@@ -18,6 +19,7 @@ func (s *Store) TakePendingFinalizations() []types.Value {
 	defer s.mu.Unlock()
 	values := cloneValues(s.pendingFinalizations)
 	s.pendingFinalizations = nil
+	s.notePendingChanged()
 	return values
 }
 
@@ -35,6 +37,7 @@ func (s *Store) AppendPendingFinalizations(values []types.Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.notePendingChanged()
 	var waifs *pendingWaifCoverage
 	var anonymous map[types.ObjID]struct{}
 	for _, value := range values {

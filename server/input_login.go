@@ -179,6 +179,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	}
 	if !alreadyLoggedIn && !crossListener {
 		conn.SetPlayer(player)
+		cm.recordConnectionLocked(conn, false)
 		cm.playerConns[player] = conn
 	}
 
@@ -237,6 +238,7 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 				return
 			}
 			conn.SetPlayer(player)
+			cm.recordConnectionLocked(conn, false)
 			cm.playerConns[player] = conn
 			cm.mu.Unlock()
 			hook = "user_connected"

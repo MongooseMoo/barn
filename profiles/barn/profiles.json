@@ -18,6 +18,23 @@
       "command_template": "./bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles/barn/outbound-on.conf --profile-id barn-linux-testdb-outbound-on --profile-manifest {manifest}"
     },
     {
+      "profile_id": "barn-linux-testdb-commit-log",
+      "implementation": "barn",
+      "runtime_os": "linux",
+      "database_fixture": "testdb",
+      "config_file": "commit-log.conf",
+      "support_status": "supported",
+      "unsupported_reason": "",
+      "expected_features": {
+        "feature.bracketed_first_index_before_property": true,
+        "feature.unfolded_double_negation": true,
+        "feature.no_waif_colon_property": true,
+        "option.OUTBOUND_NETWORK": true,
+        "builtin.open_network_connection": "present"
+      },
+      "command_template": "./bin/barn serve --db {db} --listen tcp://127.0.0.1:{port} --checkpoint-interval 0 --config profiles/barn/commit-log.conf --profile-id barn-linux-testdb-commit-log --profile-manifest {manifest}"
+    },
+    {
       "profile_id": "barn-linux-testdb-outbound-off",
       "implementation": "barn",
       "runtime_os": "linux",

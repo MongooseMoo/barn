@@ -205,6 +205,7 @@ def preserve_artifacts(db, destination):
         sources += [stem, Path(str(stem) + ".waifids")]
     sources.append(Path(str(db) + ".new.publication"))
     sources += sorted(db.parent.glob(Path(str(db) + ".new").name + ".recovery-*"))
+    sources.append(Path(str(db) + ".commitlog"))
     copied = []
     for source in sources:
         row = file_identity(source)
@@ -221,6 +222,23 @@ def preserve_artifacts(db, destination):
             original = source / member.relative_to(target) if member != target else source
             copied.append({"source": str(original), "copy": str(member), "sha256": bench.sha256_file(member)})
     return copied
+
+
+def adopt_checkpoint(executable, db):
+    """What an operator does before a start: finish an interrupted publication of
+    db's checkpoint and rename the published pair to db. The commit log stays."""
+    db = Path(db)
+    output = Path(str(db) + ".new")
+    if file_identity(Path(str(output) + ".publication")) is not None:
+        subprocess.run([str(executable), "recover-checkpoint", "--db", str(output)], check=True, timeout=180)
+    if file_identity(output) is None:
+        return
+    os.replace(output, db)
+    sidecar = Path(str(db) + ".waifids")
+    if file_identity(Path(str(output) + ".waifids")) is None:
+        sidecar.unlink(missing_ok=True)
+    else:
+        os.replace(Path(str(output) + ".waifids"), sidecar)
 
 
 class PairRejected(Exception):

@@ -48,6 +48,13 @@ func (i *WaifImage) VisitValues(visit func(Value)) {
 	}
 }
 
+// VisitProperties visits the image's overrides in no particular order.
+func (i *WaifImage) VisitProperties(visit func(name string, value Value)) {
+	for name, value := range i.properties {
+		visit(name, value)
+	}
+}
+
 // Detached returns a WAIF of no store holding a copy of the image's overrides.
 func (i *WaifImage) Detached(class, owner ObjID, identity WaifIdentity) Value {
 	v := newWaifWithIdentity(class, owner, identity)

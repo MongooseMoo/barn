@@ -38,13 +38,17 @@ func NewWaifLayout(names []string) *WaifLayout {
 	return l
 }
 
-func sameDefinition(a, b string) bool {
+// SameDefinition reports whether a and b are the same string, not equal ones.
+func SameDefinition(a, b string) bool {
 	return len(a) == len(b) && unsafe.StringData(a) == unsafe.StringData(b)
 }
 
+// Names returns the definitions, which the caller must not change.
+func (l *WaifLayout) Names() []string { return l.names }
+
 // Matches reports whether l lists exactly these definitions, in this order.
 func (l *WaifLayout) Matches(names []string) bool {
-	return slices.EqualFunc(l.names, names, sameDefinition)
+	return slices.EqualFunc(l.names, names, SameDefinition)
 }
 
 // OverflowSlots returns the keys of the slots that occupy space even while
@@ -89,7 +93,7 @@ func (l *WaifLayout) VisitDropped(current *WaifLayout, drop func(key string)) {
 			return
 		}
 		for i := next; i < len(l.names); i++ {
-			if sameDefinition(l.names[i], name) {
+			if SameDefinition(l.names[i], name) {
 				dropTo(i)
 				next++
 				break

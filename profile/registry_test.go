@@ -17,6 +17,7 @@ func TestLoadRegistryLoadsCommittedProfiles(t *testing.T) {
 	required := []string{
 		"barn-linux-testdb-outbound-on",
 		"barn-linux-testdb-outbound-off",
+		"barn-linux-testdb-commit-log",
 		"barn-linux-mongoose-outbound-on",
 		"barn-linux-mongoose-outbound-off",
 		"barn-windows-testdb-outbound-on",
