@@ -178,14 +178,21 @@ func (s *Runtime) releaseValues(ctx *task.Context, values ...types.Value) {
 	if s.lifecycle.ShutdownPublished {
 		return
 	}
+	change := dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: types.ObjNothing}
 	for _, waif := range waifs.Values {
 		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
+		// One whose verb has begun waits only to be freed, which no save keeps.
+		if !waif.WaifRecycleBegun() {
+			change.Waifs = append(change.Waifs, waif)
+		}
 	}
 	if len(anons) != 0 {
+		change.AnonymousFrom = slices.Min(slices.Collect(maps.Keys(anons)))
 		s.lifecycle.PendingAnonGC = append(s.lifecycle.PendingAnonGC, vm.AnonGCRequest{
-			Ctx: s.gcRecycleContext(ctx), MinID: slices.Min(slices.Collect(maps.Keys(anons))),
+			Ctx: s.gcRecycleContext(ctx), MinID: change.AnonymousFrom,
 		})
 	}
+	s.store.RecordFinalization(change)
 	s.noteDeferredGCQueuedLocked()
 }
 
