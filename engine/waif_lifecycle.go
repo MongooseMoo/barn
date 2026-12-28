@@ -369,7 +369,7 @@ const maintenanceBarrierPatience = 20 * time.Millisecond
 // VMs to park at their tick checkpoint and sweeps beside them.
 func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool) {
 	// Queue writers set the hint under Mu and only a drain clears it.
-	// The optional oracle has a separate, process-wide queue.
+	// The optional oracle has a separate queue.
 	if !s.lifecycle.DeferredGCPending.Load() && !s.oraclePendingLocked() {
 		return
 	}

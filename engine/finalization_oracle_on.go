@@ -21,10 +21,16 @@ import (
 
 const finalizationOracleEnabled = true
 
+// oracleVerdicts are the values one runtime's fast path recycled since that
+// runtime's last sweep. Another runtime's store reuses the object numbers.
+type oracleVerdicts struct {
+	waifs []types.Value
+	anons []types.ObjID
+}
+
 var finalizationOracle struct {
 	mu        sync.Mutex
-	waifs     []types.Value
-	anons     []types.ObjID
+	verdicts  map[*Runtime]oracleVerdicts
 	recorded  atomic.Int64
 	checked   atomic.Int64
 	disagreed atomic.Int64
@@ -32,11 +38,16 @@ var finalizationOracle struct {
 
 func (s *Runtime) oracleNoteFastDead(value types.Value) {
 	finalizationOracle.mu.Lock()
+	verdicts := finalizationOracle.verdicts[s]
 	if value.Type() == types.TYPE_WAIF {
-		finalizationOracle.waifs = append(finalizationOracle.waifs, value)
+		verdicts.waifs = append(verdicts.waifs, value)
 	} else {
-		finalizationOracle.anons = append(finalizationOracle.anons, value.ID())
+		verdicts.anons = append(verdicts.anons, value.ID())
 	}
+	if finalizationOracle.verdicts == nil {
+		finalizationOracle.verdicts = make(map[*Runtime]oracleVerdicts)
+	}
+	finalizationOracle.verdicts[s] = verdicts
 	finalizationOracle.mu.Unlock()
 	finalizationOracle.recorded.Add(1)
 	// Make sure a sweep comes to check it.
@@ -48,7 +59,8 @@ func (s *Runtime) oracleNoteFastDead(value types.Value) {
 func (s *Runtime) oraclePendingLocked() bool {
 	finalizationOracle.mu.Lock()
 	defer finalizationOracle.mu.Unlock()
-	return len(finalizationOracle.waifs) != 0 || len(finalizationOracle.anons) != 0
+	_, pending := finalizationOracle.verdicts[s]
+	return pending
 }
 
 // oracleCheck runs inside a sweep, with every VM parked or idle and the roots
@@ -56,8 +68,8 @@ func (s *Runtime) oraclePendingLocked() bool {
 // the batches carry the references of tasks that finished.
 func (s *Runtime) oracleCheck(siblingAnon map[types.ObjID]struct{}, siblingWaifs []types.Value, waifBatch []finalization.PendingWaif, anonBatch []vm.AnonGCRequest) {
 	finalizationOracle.mu.Lock()
-	waifs, anons := finalizationOracle.waifs, finalizationOracle.anons
-	finalizationOracle.waifs, finalizationOracle.anons = nil, nil
+	waifs, anons := finalizationOracle.verdicts[s].waifs, finalizationOracle.verdicts[s].anons
+	delete(finalizationOracle.verdicts, s)
 	finalizationOracle.mu.Unlock()
 	if len(waifs) == 0 && len(anons) == 0 {
 		return
