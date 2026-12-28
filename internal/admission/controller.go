@@ -69,10 +69,10 @@ type principal struct {
 	id      identity
 	index   int // position in the active slice or idle debt heap, or -1
 	classes [2]ledger
-	// awaited is the service of the principal's awaited work alone, on the scale
-	// of the principal's own ledger, and awaiting counts the active and queued
-	// requests for it. See rankOf.
-	awaited                  ledger
+	// input is the service of the principal's Input alone and awaited that of all
+	// its awaited work, on the scale of the principal's own ledger. awaiting
+	// counts the active and queued requests for awaited work. See rankOf.
+	input, awaited           ledger
 	awaiting, awaitedActive  int
 	estimate                 [2]time.Duration
 	active, queued           int
@@ -90,11 +90,16 @@ type principal struct {
 }
 
 // rankOf is the ledger a request competes with against other principals.
-// Unawaited work answers for all of the principal's service. Awaited work
-// answers only for its own, so neither a player's command nor the rest of one
-// that suspended waits out the debt of background work that the player owns.
+// Unawaited work answers for all of the principal's service, and the rest of a
+// suspended command for awaited work, so it does not wait out the debt of
+// background work that the player owns. Input answers only for Input: Command
+// also marks tasks that a suspended command waits for, which can run for
+// seconds, and a new command does not wait those out either.
 func (p *principal) rankOf(key Key) ledger {
-	if key.awaited() {
+	switch {
+	case key.Class == Input:
+		return p.input
+	case key.Command:
 		return p.awaited
 	}
 	return p.ledger
@@ -364,6 +369,9 @@ func (c *Controller) activatePrincipalLocked(key Key, p *principal) *principal {
 	cl := key.Class
 	if p.classActive[cl]+p.classQueued[cl] == 0 {
 		p.classes[cl].settled = max(p.classes[cl].settled, p.classWatermark)
+		if cl == Input {
+			p.input.settled = max(p.input.settled, c.watermark)
+		}
 	}
 	if key.awaited() {
 		c.beginAwaitedLocked(p)
@@ -707,6 +715,10 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.grants.Store(c.sequence)
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
+	if cl == Input {
+		p.input.reserved += float64(r.estimate) / w
+		p.input.last = c.sequence
+	}
 	if key.awaited() {
 		p.awaited.reserved += float64(r.estimate) / w
 		p.awaited.last = c.sequence
@@ -884,6 +896,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	if p.active == 0 {
 		p.reserved = 0
 	}
+	if cl == Input {
+		p.input.reserved -= float64(r.estimate) / r.weight
+	}
 	if r.key.awaited() {
 		p.awaited.reserved -= float64(r.estimate) / r.weight
 		p.awaiting--
@@ -894,6 +909,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	}
 	if p.classActive[cl] == 0 {
 		p.classes[cl].reserved = 0
+		if cl == Input {
+			p.input.reserved = 0
+		}
 	}
 	c.active--
 	if c.active+c.preempted == 0 {
@@ -914,6 +932,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	c.gateWait += gateWait
 	p.settled += float64(service) / r.weight
 	p.classes[cl].settled += float64(service) / r.classWeight
+	if cl == Input {
+		p.input.settled += float64(service) / r.weight
+	}
 	if r.key.awaited() {
 		p.awaited.settled += float64(service) / r.weight
 	}
@@ -986,7 +1007,8 @@ func (c *Controller) rank(keys []Key) ([]int, []ledger) {
 			continue
 		}
 		ledgers[i] = p.rankOf(key)
-		if p.active+p.queued == 0 || key.awaited() && p.awaiting == 0 {
+		if p.active+p.queued == 0 || key.awaited() && p.awaiting == 0 ||
+			key.Class == Input && p.classActive[Input]+p.classQueued[Input] == 0 {
 			ledgers[i].settled = max(ledgers[i].settled, c.watermark)
 		}
 	}

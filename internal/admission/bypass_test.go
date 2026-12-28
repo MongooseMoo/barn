@@ -486,6 +486,39 @@ func TestSuspendedCommandDoesNotWaitOutItsPlayersBackground(t *testing.T) {
 	idle.Finish(0, 0)
 }
 
+// The task that a suspended command waits for has the command's priority and can
+// run for seconds. The player it is charged to still gets new commands started.
+func TestInputDoesNotWaitOutItsPlayersSuspendedCommands(t *testing.T) {
+	c := New(Options{Limit: 2})
+	acquire := func(key Key) *Reservation {
+		t.Helper()
+		r, err := c.Acquire(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// A player that has used nothing keeps the watermark at zero.
+	idle := acquire(Key{Principal: 9, Class: Input})
+	acquire(Key{Principal: 249, Class: Background, Command: true}).Finish(10*time.Second, 0)
+	acquire(Key{Principal: 1, Class: Input}).Finish(time.Millisecond, 0)
+	busy := acquire(Key{Principal: 8, Class: Input})
+
+	input := Key{Principal: 249, Class: Input}
+	if order := c.Order([]Key{{Principal: 1, Class: Input}, input}); order[0] != 1 {
+		t.Error("the backlog puts the input behind a player that has used more on input")
+	}
+	other, own := c.Enqueue(Key{Principal: 1, Class: Input}), c.Enqueue(input)
+	busy.Finish(time.Microsecond, 0)
+	select {
+	case r := <-own.Ready():
+		r.Finish(0, 0)
+	case <-other.Ready():
+		t.Fatal("the turn went to a player that has used more on input")
+	}
+	idle.Finish(0, 0)
+}
+
 // TestBackgroundRunsBesideSuspendedCommands verifies that a principal's other
 // background work goes on while the rest of its commands always waits too.
 func TestBackgroundRunsBesideSuspendedCommands(t *testing.T) {
