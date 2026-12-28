@@ -12,14 +12,17 @@ one ranking per player level:
     count     how often each instruction ran
 
 Needs Linux and Go, on a machine or inside a Slurm job. The databases are only
-read. A ranking describes the game as of the save, so use a fresh one: the save's
-modification time is printed and heads each ranking. The output folder must be
-new, and holds verb source and player data, so keep it private. Stops at the first
-run that fails or has a failed command.
+read. A ranking describes the game as of the save, so use a fresh one. Each run's
+wall clock starts at the save's time, or everything that came due since the save
+would run at once. That is the file's modification time unless --clock-start is
+given; a plain copy loses it. The output folder must be new, and holds verb source
+and player data, so keep it private. Stops at the first run that fails or has a
+failed command.
 """
 
 import argparse
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import shutil
@@ -33,6 +36,39 @@ from goodput_series import run_results  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 LEVELS = ("1", "16")
 RUNS = ("plain", "op1", "op2", "count")
+
+
+NOW = "\tsec, nsec, mono := runtimeNow()\n"  # in time.Now
+
+
+def clock_build(start, folder):
+    """The go command, its environment and the overlay option for programs whose
+    time.Now counts from start (Unix seconds) when they start. Files go in folder."""
+    found = subprocess.run(["go", "env", "-json", "GOROOT", "GOMODCACHE"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
+    where = json.loads(found.stdout)
+    goroot, env = Path(where["GOROOT"]), dict(os.environ)
+    if Path(where["GOMODCACHE"]) in goroot.parents:
+        # Go downloaded this toolchain itself, and refuses overlays inside its
+        # module cache. Reach the same files by a path outside it.
+        link = folder / "goroot"
+        link.symlink_to(goroot, target_is_directory=True)
+        goroot = link
+        env.update(GOROOT=str(goroot), GOTOOLCHAIN="local")
+    source = goroot / "src" / "time" / "time.go"
+    text = source.read_text(encoding="utf-8")
+    if text.count(NOW) != 1:
+        raise SystemExit(f"cannot set the clock: {source} does not have the expected line {NOW.strip()!r} exactly once")
+    patched, shift, overlay = folder / "time.go", folder / "clock_shift.go", folder / "overlay.json"
+    patched.write_text(text.replace(NOW, NOW + "\tsec += clockShift\n"), encoding="utf-8")
+    shift.write_text("package time\n\nvar clockShift = func() int64 {\n\tsec, _, _ := runtimeNow()\n"
+                     f"\treturn {start} - sec\n}}()\n", encoding="utf-8")
+    overlay.write_text(json.dumps({"Replace": {str(source): str(patched), str(source.with_name(shift.name)): str(shift)}}),
+                       encoding="utf-8")
+    return str(goroot / "bin" / "go"), env, f"-overlay={overlay}"
+
+
+def utc(seconds):
+    return f"{datetime.fromtimestamp(seconds, timezone.utc):%Y-%m-%d %H:%M:%S} UTC"
 
 
 def settings(run, db, sound_db, out, measure):
@@ -84,6 +120,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new folder for the recordings and rankings")
     parser.add_argument("--measure", default="30s",
                         help="measured time per player level (default 30s; at 60s the workload outruns a queue limit and commands fail)")
+    parser.add_argument("--clock-start", type=int, metavar="UNIX_SECONDS",
+                        help="time the save was made (default: its modification time)")
     args = parser.parse_args()
     db, sound_db, out = args.db.resolve(), args.sound_db.resolve(), args.out.resolve()
     for path in (db, sound_db):
@@ -95,15 +133,18 @@ def main():
     except FileExistsError:
         parser.error(f"{out} already exists")
 
-    saved = datetime.fromtimestamp(db.stat().st_mtime, timezone.utc)
-    save = f"save: {db.name}, modified {saved:%Y-%m-%d %H:%M:%S} UTC"
+    modified = int(db.stat().st_mtime)
+    start = modified if args.clock_start is None else args.clock_start
+    save = f"save: {db.name}, modified {utc(modified)}; clock starts at {utc(start)} ({start})"
     print(save, flush=True)
     print("building", flush=True)
     plain, tagged, hotspots = out / "engine.test", out / "engine-op.test", out / "barn_hotspots"
-    for command in (["go", "test", "-c", "-o", str(plain), "./engine"],
-                    ["go", "test", "-c", "-tags", "opprofile", "-o", str(tagged), "./engine"],
-                    ["go", "build", "-o", str(hotspots), "./cmd/barn_hotspots"]):
-        if subprocess.run(command, cwd=ROOT).returncode:
+    (out / "clock").mkdir()
+    go, env, overlay = clock_build(start, out / "clock")
+    for command in ([go, "test", "-c", overlay, "-o", str(plain), "./engine"],
+                    [go, "test", "-c", overlay, "-tags", "opprofile", "-o", str(tagged), "./engine"],
+                    [go, "build", "-o", str(hotspots), "./cmd/barn_hotspots"]):
+        if subprocess.run(command, cwd=ROOT, env=env).returncode:
             raise SystemExit(f"build failed: {' '.join(command)}")
 
     for run in RUNS:
