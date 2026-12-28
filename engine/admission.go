@@ -6,6 +6,7 @@ import (
 
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/metrics"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -15,6 +16,11 @@ func inputAdmissionKey(player types.ObjID) admission.Key {
 	}
 	return admission.Key{Principal: int64(player), Class: admission.Input}
 }
+
+// answersPlayer reports whether t is a command or an eval, for whose result a
+// player waits at a connection.
+func answersPlayer(t *task.State) bool { return t.FromCommand || t.IntrinsicEval && !t.IsForked }
+
 func backgroundAdmissionKey(t *Task) admission.Key {
 	programmer, frames := t.CallStackProgrammer(0)
 	if frames == 0 {
@@ -27,13 +33,13 @@ func backgroundAdmissionKey(t *Task) admission.Key {
 	}
 	// So does the rest of a command that suspended. Charged to its programmer,
 	// it waited behind everything else that programmer's code was doing.
-	if t.FromCommand && t.Owner > 0 {
+	if answersPlayer(&t.State) && t.Owner > 0 {
 		programmer = t.Owner
 	}
 	// A command cannot resume until the first slice it readied has run.
 	// Charge that work to its programmer and preserve the command's priority
 	// until the scheduler releases the readier relation.
-	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: t.FromCommand || t.backlogMark.hurried.Load() || holdsCommand(t)}
+	return admission.Key{Principal: int64(programmer), Class: admission.Background, Command: answersPlayer(&t.State) || t.backlogMark.hurried.Load() || holdsCommand(t)}
 }
 func (s *Runtime) enterInput(player types.ObjID, system bool) (*admission.Scope, error) {
 	ctx, key := s.inputAdmissionContext, inputAdmissionKey(player)

@@ -717,7 +717,7 @@ func taskIsConflictRetryable(t *Task) bool {
 
 func holdsCommand(t *Task) bool {
 	readier := t.Readier()
-	if readier == nil || !readier.FromCommand {
+	if readier == nil || !answersPlayer(readier) {
 		return false
 	}
 	state := readier.GetState()
