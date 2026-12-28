@@ -49,6 +49,9 @@ type identity struct {
 
 func (k Key) identity() identity { return identity{k.Principal, k.Group} }
 
+// awaited reports whether a player waits for this work at a connection.
+func (k Key) awaited() bool { return k.Class == Input || k.Command }
+
 // drainsFirst reports whether a pause holds this work from its start and waits
 // for it before holding anything else (see Pause).
 func (k Key) drainsFirst() bool { return k.Class == Background && !k.Command }
@@ -66,9 +69,11 @@ type principal struct {
 	id      identity
 	index   int // position in the active slice or idle debt heap, or -1
 	classes [2]ledger
-	// input is the service of the principal's Input alone, on the scale of the
-	// principal's own ledger. See rankOf.
-	input                    ledger
+	// awaited is the service of the principal's awaited work alone, on the scale
+	// of the principal's own ledger, and awaiting counts the active and queued
+	// requests for it. See rankOf.
+	awaited                  ledger
+	awaiting, awaitedActive  int
 	estimate                 [2]time.Duration
 	active, queued           int
 	classActive, classQueued [2]int
@@ -77,20 +82,32 @@ type principal struct {
 	// slices that used up a quantum. Several long loops would otherwise make
 	// each short task wait for every loop's quantum, one after another.
 	turns [2]turn
+	// lastOther is the last grant to work that nobody awaits. See lastOf.
+	lastOther uint64
 	// overrun is the recent share of its background tasks that outlasted
 	// their first quantum.
 	overrun float64
 }
 
 // rankOf is the ledger a request competes with against other principals.
-// Background answers for all of the principal's service. Input answers only
-// for Input, so a player's commands do not wait out the debt of background
-// work that the same player owns.
-func (p *principal) rankOf(cl Class) ledger {
-	if cl == Input {
-		return p.input
+// Unawaited work answers for all of the principal's service. Awaited work
+// answers only for its own, so neither a player's command nor the rest of one
+// that suspended waits out the debt of background work that the player owns.
+func (p *principal) rankOf(key Key) ledger {
+	if key.awaited() {
+		return p.awaited
 	}
 	return p.ledger
+}
+
+// lastOf is the last grant to the principal's awaited or to its other work,
+// whichever key is. Turns for its commands do not make its other work wait
+// longer for a periodic turn.
+func (p *principal) lastOf(key Key) uint64 {
+	if key.awaited() {
+		return p.awaited.last
+	}
+	return p.lastOther
 }
 
 // finishesFirst reports whether p's paused segments go on before it starts more
@@ -315,6 +332,9 @@ func (c *Controller) enqueueLocked(key Key, resume bool) *Request {
 	p := c.activatePrincipalLocked(key, c.principals[key.identity()])
 	p.queued++
 	p.classQueued[key.Class]++
+	if key.awaited() {
+		p.awaiting++
+	}
 	if key.Class == Background {
 		p.startTurnLocked(turnOf(resume)).waiting++
 	}
@@ -344,11 +364,19 @@ func (c *Controller) activatePrincipalLocked(key Key, p *principal) *principal {
 	cl := key.Class
 	if p.classActive[cl]+p.classQueued[cl] == 0 {
 		p.classes[cl].settled = max(p.classes[cl].settled, p.classWatermark)
-		if cl == Input {
-			p.input.settled = max(p.input.settled, c.watermark)
-		}
+	}
+	if key.awaited() {
+		c.beginAwaitedLocked(p)
 	}
 	return p
+}
+
+// beginAwaitedLocked readies p for awaited work. A principal that had none earns
+// no credit for that time.
+func (c *Controller) beginAwaitedLocked(p *principal) {
+	if p.awaiting == 0 {
+		p.awaited.settled = max(p.awaited.settled, c.watermark)
+	}
 }
 
 func (c *Controller) retirePrincipalLocked(p *principal, completed bool) {
@@ -386,6 +414,11 @@ func (q *Request) Promote() {
 	q.c.mu.Lock()
 	defer q.c.mu.Unlock()
 	if q.queued && !q.key.Command {
+		p := q.c.principals[q.key.identity()]
+		if !q.key.awaited() {
+			q.c.beginAwaitedLocked(p)
+			p.awaiting++
+		}
 		q.key.Command = true
 		q.c.dispatchLocked()
 	}
@@ -411,6 +444,9 @@ func (q *Request) Cancel() bool {
 	p := c.principals[q.key.identity()]
 	p.queued--
 	p.classQueued[q.key.Class]--
+	if q.key.awaited() {
+		p.awaiting--
+	}
 	if q.key.Class == Background {
 		p.turns[turnOf(q.resume)].waiting--
 	}
@@ -507,7 +543,7 @@ func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 			continue
 		}
 		if qp != p {
-			if less(qp.rankOf(q.key.Class), p.ledger) {
+			if less(qp.rankOf(q.key), p.ledger) {
 				return chosen
 			}
 		} else if q.key.Class == Background && (best < 0 || p.before(q, c.queue[best])) {
@@ -518,6 +554,18 @@ func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 		return chosen
 	}
 	return best
+}
+
+// overdueLocked reports whether q may have a periodic turn: a pool width of
+// grants went by since it came due and since the last grant to work like it.
+// Background work that has had its weighted part is not overdue while its
+// principal's Input waits.
+func (c *Controller) overdueLocked(q *Request, p *principal) bool {
+	if !q.key.awaited() && p.classQueued[Input] != 0 && less(p.classes[Input], p.classes[Background]) {
+		return false
+	}
+	width, last := uint64(c.options.Limit), p.lastOf(q.key)
+	return c.sequence >= q.since && c.sequence-q.since >= width && c.sequence >= last && c.sequence-last >= width
 }
 func (c *Controller) dispatchLocked() {
 	for c.active < c.options.Limit {
@@ -537,9 +585,7 @@ func (c *Controller) dispatchLocked() {
 		if c.sequence-c.lastAged >= width {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
-				if c.sequence >= q.since && c.sequence-q.since >= width &&
-					c.sequence >= p.last && c.sequence-p.last >= width &&
-					p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) {
+				if c.overdueLocked(q, p) && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) {
 					if aged == nil || q.since < oldest || (q.since == oldest && p.last < agedLast) {
 						aged, oldest, agedLast = p, q.since, p.last
 					}
@@ -551,7 +597,7 @@ func (c *Controller) dispatchLocked() {
 				continue
 			}
 			p := c.principals[q.key.identity()]
-			if p.active >= c.options.PrincipalLimit || aged != nil && p != aged {
+			if p.active >= c.options.PrincipalLimit || aged != nil && (p != aged || !c.overdueLocked(q, p)) {
 				continue
 			}
 			if best < 0 {
@@ -601,7 +647,7 @@ func (c *Controller) dispatchLocked() {
 				continue
 			}
 			if p != bp {
-				if less(p.rankOf(q.key.Class), bp.rankOf(b.key.Class)) {
+				if less(p.rankOf(q.key), bp.rankOf(b.key)) {
 					best = i
 				}
 			} else if q.key.Class < b.key.Class {
@@ -626,6 +672,9 @@ func (c *Controller) dispatchLocked() {
 		p := c.principals[q.key.identity()]
 		p.queued--
 		p.classQueued[q.key.Class]--
+		if q.key.awaited() {
+			p.awaiting--
+		}
 		if q.key.Class == Background {
 			p.turns[turnOf(q.resume)].waiting--
 		}
@@ -658,9 +707,13 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 	c.grants.Store(c.sequence)
 	p.last = c.sequence
 	p.classes[cl].last = c.sequence
-	if cl == Input {
-		p.input.reserved += float64(r.estimate) / w
-		p.input.last = c.sequence
+	if key.awaited() {
+		p.awaited.reserved += float64(r.estimate) / w
+		p.awaited.last = c.sequence
+		p.awaiting++
+		p.awaitedActive++
+	} else {
+		p.lastOther = c.sequence
 	}
 	r.began, r.since = c.sequence, c.sequence
 	p.active++
@@ -723,7 +776,7 @@ func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int
 			if p.active >= c.options.PrincipalLimit || p.queued > 0 {
 				continue
 			}
-			pLast = p.last
+			pLast = p.lastOf(key)
 		}
 		if c.sequence < pLast || c.sequence-pLast < width {
 			continue
@@ -831,14 +884,16 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	if p.active == 0 {
 		p.reserved = 0
 	}
-	if cl == Input {
-		p.input.reserved -= float64(r.estimate) / r.weight
+	if r.key.awaited() {
+		p.awaited.reserved -= float64(r.estimate) / r.weight
+		p.awaiting--
+		p.awaitedActive--
+		if p.awaitedActive == 0 {
+			p.awaited.reserved = 0
+		}
 	}
 	if p.classActive[cl] == 0 {
 		p.classes[cl].reserved = 0
-		if cl == Input {
-			p.input.reserved = 0
-		}
 	}
 	c.active--
 	if c.active+c.preempted == 0 {
@@ -859,8 +914,8 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 	c.gateWait += gateWait
 	p.settled += float64(service) / r.weight
 	p.classes[cl].settled += float64(service) / r.classWeight
-	if cl == Input {
-		p.input.settled += float64(service) / r.weight
+	if r.key.awaited() {
+		p.awaited.settled += float64(service) / r.weight
 	}
 	if cl == Background {
 		t := &p.turns[turnOf(r.resume)]
@@ -930,9 +985,9 @@ func (c *Controller) rank(keys []Key) ([]int, []ledger) {
 			ledgers[i].settled = c.watermark
 			continue
 		}
-		ledgers[i] = p.ledger
-		if p.active+p.queued == 0 {
-			ledgers[i].settled = max(p.settled, c.watermark)
+		ledgers[i] = p.rankOf(key)
+		if p.active+p.queued == 0 || key.awaited() && p.awaiting == 0 {
+			ledgers[i].settled = max(ledgers[i].settled, c.watermark)
 		}
 	}
 	c.mu.Unlock()

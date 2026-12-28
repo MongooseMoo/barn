@@ -447,7 +447,77 @@ func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 	for _, n := range turns[2 : 1+players] {
 		others += n
 	}
-	if mean := others / (players - 1); turns[1] < mean*3/4 {
+	if mean := others / (players - 1); turns[1] < mean*3/4 || turns[1] > mean*5/4 {
 		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
+	}
+}
+
+// TestSuspendedCommandDoesNotWaitOutItsPlayersBackground verifies that the rest
+// of a command that suspended takes turns against other players as the player's
+// other commands do, whatever the background work that the player owns has used.
+func TestSuspendedCommandDoesNotWaitOutItsPlayersBackground(t *testing.T) {
+	c := New(Options{Limit: 2})
+	acquire := func(key Key) *Reservation {
+		t.Helper()
+		r, err := c.Acquire(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// A player that has used nothing keeps the watermark at zero.
+	idle := acquire(Key{Principal: 9, Class: Input})
+	acquire(Key{Principal: 249, Class: Background}).Finish(10*time.Second, 0)
+	acquire(Key{Principal: 1, Class: Input}).Finish(time.Millisecond, 0)
+	busy := acquire(Key{Principal: 8, Class: Input})
+
+	rest := Key{Principal: 249, Class: Background, Command: true}
+	if order := c.Order([]Key{{Principal: 1, Class: Background, Command: true}, rest}); order[0] != 1 {
+		t.Error("the backlog puts the command behind a player that has used more on commands")
+	}
+	other, command := c.Enqueue(Key{Principal: 1, Class: Input}), c.Enqueue(rest)
+	busy.Finish(time.Microsecond, 0)
+	select {
+	case r := <-command.Ready():
+		r.Finish(0, 0)
+	case <-other.Ready():
+		t.Fatal("the turn went to a player that has used more on commands")
+	}
+	idle.Finish(0, 0)
+}
+
+// TestBackgroundRunsBesideSuspendedCommands verifies that a principal's other
+// background work goes on while the rest of its commands always waits too.
+func TestBackgroundRunsBesideSuspendedCommands(t *testing.T) {
+	const steps = 2000
+	c := New(Options{Limit: 2})
+	keys := []Key{
+		{Principal: 249, Class: Background},
+		{Principal: 249, Class: Background, Command: true},
+		{Principal: 1, Class: Input},
+		{Principal: 2, Class: Input},
+	}
+	waiting := make([]*Request, len(keys))
+	for i, key := range keys {
+		waiting[i] = c.Enqueue(key)
+	}
+	turns := make([]int, len(keys))
+	var active []*Reservation
+	for range steps {
+		for i, q := range waiting {
+			select {
+			case r := <-q.Ready():
+				turns[i]++
+				active = append(active, r)
+				waiting[i] = c.Enqueue(keys[i])
+			default:
+			}
+		}
+		active[0].Finish(time.Millisecond, 0)
+		active = active[1:]
+	}
+	t.Logf("turns: background %d, suspended commands %d, other players %d and %d", turns[0], turns[1], turns[2], turns[3])
+	if turns[0] < steps/50 {
+		t.Errorf("background work got %d of %d turns beside its player's suspended commands", turns[0], steps)
 	}
 }
