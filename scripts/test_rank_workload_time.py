@@ -1,0 +1,107 @@
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import rank_workload_time as rank
+
+# Stands in for the go command: "building" writes a program that records its
+# settings and prints the harness's result lines.
+GO = r"""
+import os, sys
+target = sys.argv[sys.argv.index("-o") + 1]
+with open(target, "w") as f:
+    f.write("tagged" if "opprofile" in sys.argv else "plain")
+"""
+
+HARNESS = r"""
+import os, sys
+failed = os.environ.get("TEST_FAILED", "0") if os.environ.get("BARN_MONGOOSE_OPPROFILE") else "0"
+print("a player's name")
+for level in ("1", "16"):
+    print(f"players={level} goodput=70/s failed={failed} uncaught=0 abort=0.00% elided=0 p50=1.00ms p99=2.00ms p999=3.00ms")
+sys.exit(failed != "0")
+"""
+
+
+class RankWorkloadTimeTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name).resolve()
+        self.out = self.dir / "out"
+        for name in ("world.db", "sound.sqlite"):
+            (self.dir / name).write_text("x")
+        self.ran = []
+
+    def fake(self, command, **options):
+        """Run the stand-in for the program the script would start."""
+        self.ran.append((command, options.get("env")))
+        if command[0] == "go":
+            source, args = GO, command[1:]
+        elif "barn_hotspots" in command[0]:
+            source, args = "print('ranked')", command[1:]
+        else:
+            source, args = HARNESS, command[1:]
+        return self.real([sys.executable, "-c", source, *args], **options)
+
+    def main(self, *extra, env=None):
+        self.real = rank.subprocess.run
+        argv = ["rank", "--db", str(self.dir / "world.db"), "--sound-db", str(self.dir / "sound.sqlite"),
+                "--out", str(self.out), *extra]
+        shown = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(rank.os.environ, env or {}), \
+                mock.patch.object(rank.subprocess, "run", self.fake), \
+                contextlib.redirect_stdout(shown), contextlib.redirect_stderr(shown):
+            try:
+                rank.main()
+                return None, shown.getvalue()
+            except SystemExit as stop:
+                return stop.code, shown.getvalue()
+
+    def harness_runs(self):
+        return [(command, env) for command, env in self.ran if "-test.run" in command]
+
+    def test_runs_plain_then_tagged_then_count_and_ranks_each_level(self):
+        stop, shown = self.main(env={"BARN_MONGOOSE_OPCOUNT": "1", "BARN_MONGOOSE_RATE": "5"})
+        self.assertIsNone(stop, shown)
+        runs = self.harness_runs()
+        self.assertEqual([Path(command[0]).name for command, _ in runs], ["engine.test", "engine-op.test", "engine-op.test"])
+        self.assertEqual([Path(env.get("BARN_MONGOOSE_OPPROFILE", "none")).name for _, env in runs], ["none", "op", "count"])
+        self.assertEqual([env.get("BARN_MONGOOSE_OPCOUNT") for _, env in runs], [None, None, "1"])
+        for _, env in runs:
+            self.assertEqual(env["BARN_MONGOOSE_MEASURE"], "30s")
+            self.assertNotIn("BARN_MONGOOSE_RATE", env)
+        self.assertIn("op: players=16 goodput=70/s failed=0", shown)
+        self.assertNotIn("a player's name", shown)
+        self.assertEqual(self.ran[-1][0][1:], ["--counts", str(self.out / "count-players16.programs.jsonl"),
+                                               str(self.out / "op-players16")])
+        for level in rank.LEVELS:
+            self.assertEqual((self.out / f"ranking-players{level}.txt").read_text().strip(), "ranked")
+
+    def test_stops_at_a_run_with_failed_commands(self):
+        stop, shown = self.main(env={"TEST_FAILED": "7"})
+        self.assertIn("op run failed: 7 commands failed at 1 players, 7 commands failed at 16 players", stop)
+        self.assertIn("op: players=16 goodput=70/s failed=7", shown)
+        self.assertEqual(len(self.harness_runs()), 2)
+        self.assertEqual(list(self.out.glob("ranking-*")), [])
+
+    def test_a_missing_level_or_a_failed_exit_is_a_problem(self):
+        good = {"failed": 0}
+        self.assertIsNone(rank.problem(0, {"1": good, "16": good}))
+        self.assertEqual(rank.problem(0, {"1": good}), "no result for 16 players")
+        self.assertEqual(rank.problem(1, {"1": good, "16": good}), "the harness exited with 1")
+
+    def test_refuses_an_existing_output_folder(self):
+        self.out.mkdir()
+        stop, shown = self.main()
+        self.assertEqual(stop, 2)
+        self.assertIn("already exists", shown)
+        self.assertEqual(self.ran, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

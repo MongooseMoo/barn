@@ -228,11 +228,26 @@ with the `opprofile` tag. Each Go CPU sample then names the running MOO
 instruction, so one recording covers verbs, lines, instructions, builtins and Go
 functions. Ordinary builds do not contain this code.
 
+One command builds the harness, runs it and writes the rankings. Run it from a
+checkout on a Linux machine with Go, or as a Slurm job:
+
 ```sh
-go test -c -tags opprofile -o engine-op.test ./engine
-# in the engine directory, with the harness settings above:
-BARN_MONGOOSE_OPPROFILE=/new-evidence/op ./engine-op.test -test.run '^TestMongooseRealWorkload$' -test.v
-BARN_MONGOOSE_OPPROFILE=/new-evidence/count BARN_MONGOOSE_OPCOUNT=1 ./engine-op.test -test.run '^TestMongooseRealWorkload$' -test.v
+python3 scripts/rank_workload_time.py --db /data/world.db --sound-db /data/sound.sqlite --out /new-evidence
+```
+
+It runs the ordinary build, the tagged build, and the tagged build counting how
+often each instruction ran, one after another at 1 and 16 players. It prints each
+run's goodput and failed commands, and stops without a ranking if a command
+failed. The results are `ranking-players1.txt` and `ranking-players16.txt` in the
+output folder, beside the recordings. The scratch copies go to `TMPDIR`.
+
+Each level is measured for 30 seconds. At 60 seconds the workload outruns a queue
+limit and commands fail; `--measure` changes the time. The machine should have
+nothing else to do, or CPUs reserved for the job.
+
+To rank recordings again, or several together:
+
+```sh
 go run ./cmd/barn_hotspots --counts /new-evidence/count-players16.programs.jsonl /new-evidence/op-players16
 ```
 
