@@ -424,6 +424,7 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	}
 
 	// Stage the tombstone and reflect it in the cache (read-your-writes).
+	tx.lastAncestors = nil
 	tx.clearLastPropWrite()
 	st := tx.ensureStage()
 	lazySet(&st.recycleWrites, id, true)
