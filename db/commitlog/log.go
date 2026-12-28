@@ -63,7 +63,8 @@ type Log struct {
 
 	mu       sync.Mutex
 	arrived  sync.Cond
-	queue    []*store.Change
+	queue    []arrival
+	cuts     int64     // rotations asked for so far
 	oldest   time.Time // when the first change in queue arrived
 	writing  time.Time // the same for the changes being written, or zero
 	complete uint64    // every clock value up to here has arrived
@@ -91,9 +92,18 @@ type Log struct {
 	last        int64
 	sum         []byte
 	number      int64
+	begun       int64 // rotations dealt with; changes made after a later one wait
 	connections map[int64]store.ConnectionChange
 	batches     []store.FinalizationChange
 	pending     *[]types.Value
+}
+
+// arrival is a change and how many rotations were asked for before it. A change
+// need not move the store's clock, so the clock does not tell whether it was
+// made before a checkpoint or right after it.
+type arrival struct {
+	*store.Change
+	cuts int64
 }
 
 // New starts recording s, which must not have changed since it was loaded.
@@ -141,7 +151,7 @@ func (l *Log) record(c *store.Change) {
 	if len(l.queue) == 0 {
 		l.oldest = time.Now()
 	}
-	l.queue = append(l.queue, c)
+	l.queue = append(l.queue, arrival{c, l.cuts})
 }
 
 // Close stops recording. What is not on disk yet is written first, unless the
@@ -201,6 +211,14 @@ type binding struct {
 // Rotate starts a new file at this moment. Call it while no task runs, before
 // the checkpoint is captured; it does not wait for the disk.
 func (l *Log) Rotate() (*Rotation, error) {
+	r, err := l.cut()
+	if err == nil {
+		l.signal()
+	}
+	return r, err
+}
+
+func (l *Log) cut() (*Rotation, error) {
 	pin, err := l.store.PinForLog(l.ctx)
 	if err != nil {
 		return nil, err
@@ -213,7 +231,7 @@ func (l *Log) Rotate() (*Rotation, error) {
 		return nil, errClosed
 	}
 	l.rotation = r
-	l.signal()
+	l.cuts++
 	return r, nil
 }
 
@@ -299,6 +317,7 @@ func (l *Log) write() {
 		l.mu.Unlock()
 		if rotation != nil {
 			l.group(rotation.pin)
+			l.begun++
 			current = rotation
 			l.begin(rotation)
 			rotation.pin.Release()
@@ -340,6 +359,12 @@ func (l *Log) next() {
 		return
 	}
 	defer pin.Release()
+	l.mu.Lock()
+	rotating := l.rotation != nil
+	l.mu.Unlock()
+	if rotating {
+		return // pin may hold a later moment than the checkpoint; write comes back at once
+	}
 	l.group(pin)
 	if l.written > l.options.CheckpointBytes() && time.Since(l.asked) > checkpointRetry {
 		slog.Info("the commit log has reached its size limit; asking for a checkpoint", slog.Int64("bytes", l.written))
@@ -427,27 +452,31 @@ func (l *Log) take(clock uint64) ([]*store.Change, time.Time, error) {
 				delete(l.ahead, l.complete)
 				l.complete = next
 			}
-			taken := l.queue
-			l.queue, l.writing = nil, time.Now() // until fail says why
-			return taken, time.Time{}, fmt.Errorf("change %d of the world was not recorded", missing)
+			l.writing = time.Now() // until fail says why
+			return l.dequeue(func(arrival) bool { return true }), time.Time{}, fmt.Errorf("change %d of the world was not recorded", missing)
 		}
 	}
-	taken := l.queue
 	l.writing = l.oldest
-	l.queue = nil
-	if slices.ContainsFunc(taken, func(c *store.Change) bool { return c.Clock > clock }) {
-		all := taken
-		taken = make([]*store.Change, 0, len(all))
-		for _, c := range all {
-			if c.Clock <= clock {
-				taken = append(taken, c)
-			} else {
-				l.queue = append(l.queue, c)
-			}
+	return l.dequeue(func(c arrival) bool { return c.Clock <= clock }), l.writing, nil
+}
+
+// dequeue removes the wanted changes from the queue, but none made after a
+// rotation that has not begun. The caller holds l.mu.
+func (l *Log) dequeue(wanted func(arrival) bool) []*store.Change {
+	taken := make([]*store.Change, 0, len(l.queue))
+	var left []arrival
+	for _, c := range l.queue {
+		if c.cuts <= l.begun && wanted(c) {
+			taken = append(taken, c.Change)
+		} else {
+			left = append(left, c)
 		}
+	}
+	l.queue = left
+	if left != nil {
 		l.oldest = time.Now()
 	}
-	return taken, l.writing, nil
+	return taken
 }
 
 // group writes the changes up to the moment pin holds. Without a file it only

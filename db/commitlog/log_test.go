@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MongooseMoo/barn/bytecode"
 	"github.com/MongooseMoo/barn/config"
 	"github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -44,16 +46,27 @@ func newTestWorld(t *testing.T, options config.CommitLogOptions) *testWorld {
 
 func (w *testWorld) checkpoint() {
 	w.t.Helper()
+	w.checkpointThen(func() {})
+}
+
+// checkpointThen runs then before the log's writer knows of the checkpoint.
+func (w *testWorld) checkpointThen(then func(), tasks ...task.Snapshot) {
+	w.t.Helper()
 	c, err := format.BeginCheckpoint(w.path)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	r, err := w.log.Rotate()
+	r, err := w.log.cut()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := errors.Join(c.Capture(w.store, nil, nil, nil), c.Serialize()); err != nil {
+	if err := c.Capture(w.store, tasks, nil, nil); err != nil {
+		w.t.Fatal(err)
+	}
+	then()
+	w.log.signal()
+	if err := c.Serialize(); err != nil {
 		w.t.Fatal(err)
 	}
 	digest := c.Digest()
@@ -374,5 +387,55 @@ func TestLogFirstAnonymousObjectCollected(t *testing.T) {
 	}
 	if n := len(w.recover(w.log.options).AnonymousObjs); n != 1 {
 		t.Errorf("%d anonymous objects, want 1", n)
+	}
+}
+
+// Changes made right after a checkpoint was taken are in the file that follows
+// it, also those that leave the store's clock where it was. Here a task ends.
+func TestLogChangesRightAfterCheckpoint(t *testing.T) {
+	w := newTestWorld(t, config.CommitLogOptions{IntervalMS: 1000})
+	w.checkpoint()
+	const id = 7
+	w.store.PutTaskRow(id, store.TaskRow{Status: store.TaskRowRunning})
+	w.name("before")
+	w.checkpointThen(func() {
+		w.store.RemoveTaskRow(id)
+		w.name("after")
+	}, task.Snapshot{ID: id, StartTime: time.Now(), Fork: &task.ForkSnapshot{SourceLines: []string{"return 1;"}, FirstLine: 1}})
+	database := w.recover(w.log.options)
+	if got := database.Objects[0].Name(); got != "after" {
+		t.Errorf("recovered %q", got)
+	}
+	if n := len(database.QueuedTasks); n != 0 {
+		t.Errorf("%d tasks that had ended came back", n)
+	}
+}
+
+// A task that suspends right after a checkpoint and is resumed later has both
+// in the file that follows the checkpoint.
+func TestLogSuspendRightAfterCheckpoint(t *testing.T) {
+	w := newTestWorld(t, config.CommitLogOptions{IntervalMS: 1000})
+	w.checkpoint()
+	const id = 7
+	w.name("before")
+	w.checkpointThen(func() {
+		tx := w.store.BeginSnapshotAfter(nil)
+		defer tx.Release()
+		tx.StageTaskRow(id, store.TaskRow{Status: store.TaskRowSuspended, By: id})
+		tx.StageTaskState(id, SavedTask{Snapshot: &task.Snapshot{
+			ID: id, State: task.TaskSuspended, StartTime: time.Now(), ReadingPlayer: types.ObjNothing, VerbName: "suspended",
+			VM: &task.VMSnapshot{MaxStackDepth: 50, Frames: []task.VMFrameSnapshot{{
+				Program: bytecode.Program{Source: []string{"return 1;"}}, ThisValue: types.None, Verb: "suspended",
+			}}},
+		}})
+		if errCode := tx.Commit(); errCode != types.E_NONE {
+			t.Fatal(errCode)
+		}
+	})
+	w.store.PutTaskRow(id, store.TaskRow{Status: store.TaskRowQueued, Value: types.NewInt(1)})
+	w.name("after")
+	database := w.recover(w.log.options)
+	if n := len(database.SuspendedTasks); n != 1 {
+		t.Errorf("%d saved tasks, want 1", n)
 	}
 }
