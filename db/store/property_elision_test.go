@@ -46,7 +46,7 @@ func TestPropertyClearAndMetadataElisionsRetainDependencies(t *testing.T) {
 	clearer, metadata := store.BeginSnapshot(0), store.BeginSnapshot(0)
 	defer clearer.Release()
 	defer metadata.Release()
-	if ec := clearer.ClearLivePropertyOverride(child, "aliases", 0); ec != types.E_NONE {
+	if ec := clearer.ClearLivePropertyOverride(child, "aliases", 0, nil); ec != types.E_NONE {
 		t.Fatalf("clear inherited slot: %v", ec)
 	}
 	if ec := metadata.SetPropertyInfo(child, "aliases", nil, &rw); ec != types.E_NONE {

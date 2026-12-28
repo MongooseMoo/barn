@@ -120,7 +120,9 @@ func builtinSetTaskLocal(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	// Set task-local in task
+	previous := ctx.Task.GetTaskLocal()
 	ctx.Task.SetTaskLocal(args[0])
+	ctx.releaseFinalizable(previous)
 	return types.Ok(types.NewInt(0))
 }
 

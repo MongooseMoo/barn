@@ -472,7 +472,10 @@ type AnonGCRequest struct {
 // the engine lock. Together with each request's OwnRefs it covers the same root
 // set the inline per-task sweep saw, without walking a *VM here — so a task running
 // concurrently on another goroutine is never read.
-func RecycleOrphanAnonymousBatch(store *dbstore.Store, session *builtins.Session, requests []AnonGCRequest, siblingRefs map[types.ObjID]struct{}) {
+//
+// release is given each property value of a recycled orphan that may hold a
+// WAIF or an anonymous object.
+func RecycleOrphanAnonymousBatch(store *dbstore.Store, session *builtins.Session, requests []AnonGCRequest, siblingRefs map[types.ObjID]struct{}, release func(*task.Context, types.Value)) {
 	if store == nil || session == nil || len(requests) == 0 {
 		return
 	}
@@ -514,6 +517,9 @@ func RecycleOrphanAnonymousBatch(store *dbstore.Store, session *builtins.Session
 	recycleFrozenAnonymousCandidates(requests, frozenCandidates, func(request AnonGCRequest, id types.ObjID) {
 		// Best-effort cleanup: recycle() handles missing/already-invalid objects.
 		execution := session.NewExecution(request.Ctx, request.Task)
+		if release != nil {
+			execution.ReleaseFinalizable = func(held types.Value) { release(request.Ctx, held) }
+		}
 		_ = execution.RecycleOrphanAnonymous(recycleFn, types.NewAnon(id))
 	})
 }

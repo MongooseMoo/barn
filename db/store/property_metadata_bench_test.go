@@ -33,7 +33,7 @@ func BenchmarkPropertyMutations(b *testing.B) {
 						}
 						fallthrough
 					case "clear-noop", "direct-clear-noop":
-						ec = tx.ClearLivePropertyOverride(child, "px", parent)
+						ec = tx.ClearLivePropertyOverride(child, "px", parent, nil)
 					case "info-flip":
 						if ec := tx.SetPropertyInfo(parent, "px", nil, &r); ec != types.E_NONE {
 							b.Fatal(ec)

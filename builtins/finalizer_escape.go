@@ -16,6 +16,14 @@ func escapeFinalizers(ctx *Execution, values ...types.Value) {
 	}
 }
 
+// releaseFinalizable records a value whose holder let it go, when a VM is there
+// to keep the record.
+func (ctx *Execution) releaseFinalizable(value types.Value) {
+	if ctx.ReleaseFinalizable != nil {
+		ctx.ReleaseFinalizable(value)
+	}
+}
+
 // stampFinalizerCreator records the calling task as the creator of a new WAIF
 // or anonymous object.
 func stampFinalizerCreator(ctx *Execution, value types.Value) {

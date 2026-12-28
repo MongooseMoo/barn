@@ -150,6 +150,131 @@ func (s *Runtime) deferAnonGC(ctx *task.Context, minID types.ObjID, ownVM *vm.VM
 	s.lifecycle.Mu.Unlock()
 }
 
+// releaseValues queues every WAIF and anonymous object that values refer to
+// directly, for a holder that is gone and is not a VM settling its own slice:
+// a finished or killed task, a standalone hook, a freed WAIF, a destroyed
+// anonymous object. The sweep recycles those nothing else holds.
+func (s *Runtime) releaseValues(ctx *task.Context, values ...types.Value) {
+	waifs := types.NewWaifSet(nil)
+	anons := make(map[types.ObjID]struct{})
+	for _, value := range values {
+		value.VisitDirectFinalizationRefs(func(ref types.Value) {
+			if ref.IsAnonymous() {
+				anons[ref.ID()] = struct{}{}
+			} else if !ref.WaifRecycleBegun() || len(ref.WaifReferences()) != 0 {
+				waifs.Add(ref)
+			}
+		})
+	}
+	if ctx == nil || len(waifs.Values) == 0 && len(anons) == 0 {
+		return
+	}
+	s.lifecycle.Mu.Lock()
+	defer s.lifecycle.Mu.Unlock()
+	// Publication collects these queues, also under a shutdown.
+	if s.lifecycle.ShutdownPublished {
+		return
+	}
+	for _, waif := range waifs.Values {
+		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
+	}
+	if len(anons) != 0 {
+		s.lifecycle.PendingAnonGC = append(s.lifecycle.PendingAnonGC, vm.AnonGCRequest{
+			Ctx: s.gcRecycleContext(ctx), MinID: slices.Min(slices.Collect(maps.Keys(anons))),
+		})
+	}
+	s.noteDeferredGCQueuedLocked()
+}
+
+// releaseHookValues releases what a standalone hook's run let go: the values
+// its VM recorded, the anonymous objects it created and, when it is over, its
+// result. A suspended hook's VM still protects what it holds.
+func (s *Runtime) releaseHookValues(t *Task, ctx *task.Context, exec *vm.VM, result types.Result) {
+	if result.Flow == types.FlowSuspend {
+		exec.ReleaseDeadTemporaries()
+	}
+	exec.TakePendingWaifs()
+	released := slices.Clone(exec.PendingFinalizations)
+	for _, id := range t.TakeCreatedAnonymous() {
+		released = append(released, types.NewAnon(id))
+	}
+	if result.Flow != types.FlowSuspend {
+		released = append(released, result.Val, t.GetTaskLocal())
+	}
+	if slices.ContainsFunc(released, types.Value.MayHoldFinalizable) {
+		s.releaseValues(ctx, released...)
+	}
+}
+
+// releaseFinishedTask releases what a finished task still holds: its result,
+// its task-local value and, when it was killed, its saved VM or the
+// environment of a fork that never ran. A task whose slice is still executing
+// is left to the end of that slice.
+func (s *Runtime) releaseFinishedTask(t *Task, result types.Value) {
+	if state := t.GetState(); state != task.TaskCompleted && state != task.TaskKilled {
+		return
+	}
+	s.mu.Lock()
+	if s.lifecycle.ExecutingTasks[t.ID] != 0 {
+		s.mu.Unlock()
+		return
+	}
+	held := []types.Value{result, t.GetTaskLocal(), t.PendingWakeValue()}
+	if machine := t.VM(); machine != nil {
+		direct := vm.CollectDirectFinalizationRoots(machine)
+		held = append(held, direct.Waifs...)
+		for id := range direct.AnonRefs {
+			held = append(held, types.NewAnon(id))
+		}
+	} else if t.GetState() == task.TaskKilled && t.hasForkBody() {
+		held = append(held, t.ForkInfo.ThisValue)
+		for _, value := range t.ForkInfo.Variables {
+			held = append(held, value)
+		}
+	}
+	s.mu.Unlock()
+	if slices.ContainsFunc(held, types.Value.MayHoldFinalizable) {
+		s.releaseValues(t.ContextValue(), held...)
+	}
+}
+
+// recycleWaif runs the :recycle verb of a dead WAIF, once. The WAIF can still
+// be held afterwards, by the verb's suspended task or anything the verb stored
+// it in, so when it holds references it is queued again: a sweep that finds it
+// dead after its verb frees it (Toast's recycle_waifs, free_waif).
+func (s *Runtime) recycleWaif(ctx *task.Context, waif types.Value) types.Result {
+	result := s.callVerbWithArgstr(waif, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
+	s.releaseValues(ctx, waif)
+	return result
+}
+
+// waifsHeldByDead returns the WAIFs of batch that another dead WAIF of batch
+// still holds. Each is released when its holder is freed, as a reference count
+// would have it. The members of an unreferenced cycle are not among them.
+func waifsHeldByDead(batch []finalization.PendingWaif, live *types.WaifSet) *types.WaifSet {
+	var dead []types.Value
+	for _, entry := range batch {
+		if !live.Has(entry.Waif) && len(entry.Waif.WaifReferences()) != 0 {
+			dead = append(dead, entry.Waif)
+		}
+	}
+	if len(dead) == 0 {
+		return types.NewWaifSet(nil)
+	}
+	reach := func(holders []types.Value) *types.WaifSet {
+		reached := types.NewWaifSetOver(live)
+		for _, holder := range holders {
+			for _, value := range holder.WaifReferences() {
+				reached.AddReachable(value, false)
+			}
+		}
+		return reached
+	}
+	inner := reach(dead)
+	outermost := slices.DeleteFunc(dead, inner.Has)
+	return reach(outermost)
+}
+
 // settleCompletedTaskFinalizations chooses exactly one owner for a terminal
 // task's roots. An explicit shutdown transfers them to the checkpoint domain;
 // generic cancellation and normal completion retain the ordinary GC path.
@@ -161,6 +286,8 @@ func (s *Runtime) settleCompletedTaskFinalizations(ctx *task.Context, exec *vm.V
 	if exec == nil {
 		return
 	}
+	// A kill or an exhausted budget ends the run without unwinding it.
+	exec.ReleaseFrames()
 	if s.ShutdownRequested() {
 		roots := exec.TakePendingFinalizationValues()
 		s.lifecycle.Mu.Lock()
@@ -352,12 +479,23 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 			roots = append(roots, entry.OwnRefs...)
 		}
 		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
+		held := waifsHeldByDead(waifBatch, live)
 		for index, entry := range waifBatch {
 			// A preceding hook may have published a reference to this WAIF.
-			if live.Has(entry.Waif) || (waifHookRan && s.store.PersistentWaifRootSet().Has(entry.Waif)) || !entry.Waif.BeginWaifRecycle() {
+			if live.Has(entry.Waif) || held.Has(entry.Waif) || (waifHookRan && s.store.PersistentWaifRootSet().Has(entry.Waif)) {
 				continue
 			}
-			_ = s.callVerbWithArgstr(entry.Waif, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
+			if !entry.Waif.BeginWaifRecycle() {
+				if !waifHookRan && entry.Waif.BeginWaifFree() {
+					s.releaseValues(entry.Ctx, entry.Waif.WaifReferences()...)
+				} else if waifHookRan {
+					// The hook can also have handed it to a task, which only the
+					// next sweep's roots show.
+					s.releaseValues(entry.Ctx, entry.Waif)
+				}
+				continue
+			}
+			_ = s.recycleWaif(entry.Ctx, entry.Waif)
 			waifHookRan = true
 			s.lifecycle.Mu.Lock()
 			shutdown := s.ShutdownRequested()
@@ -368,6 +506,9 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 						// A suspended task pruned this WAIF from its ledger, so the
 						// entry is its only record. The current entry has recycled.
 						if offset == 0 {
+							continue
+						}
+						if remaining.Waif.WaifRecycleBegun() {
 							continue
 						}
 						direct = vm.DirectFinalizationRoots{Waifs: []types.Value{remaining.Waif}}
@@ -418,7 +559,8 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 				s.releaseSweepContext(ctx)
 			}
 		}()
-		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon)
+		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon,
+			func(ctx *task.Context, held types.Value) { s.releaseValues(ctx, held) })
 		completed = true
 	} else {
 		roots := s.deferredFinalizationRoots(nil, anonBatch)

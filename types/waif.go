@@ -43,6 +43,7 @@ type waifRep struct {
 	pending    *publication.Record // visibility of the last image, while being installed
 	images     []*WaifImage        // oldest to newest; each published image is immutable
 	recycled   atomic.Bool         // finalizer has started, including a suspended callback
+	freed      atomic.Bool         // unreachable after its finalizer; its references are released
 	tag        FinalizerTag        // creating task and escape state (finalizer_tag.go)
 }
 
@@ -54,6 +55,24 @@ func (v Value) BeginWaifRecycle() bool {
 
 // WaifRecycleBegun reports whether BeginWaifRecycle has claimed this identity.
 func (v Value) WaifRecycleBegun() bool { return v.waifRep().recycled.Load() }
+
+// BeginWaifFree claims the one release of what a recycled identity's
+// properties refer to. Call it once nothing can reach the WAIF any more.
+func (v Value) BeginWaifFree() bool {
+	return v.waifRep().freed.CompareAndSwap(false, true)
+}
+
+// WaifReferences returns the current property values of a WAIF that may hold
+// another WAIF or an anonymous object.
+func (v Value) WaifReferences() []Value {
+	var held []Value
+	v.visitWaifValues(false, func(value Value) {
+		if value.MayHoldFinalizable() {
+			held = append(held, value)
+		}
+	})
+	return held
+}
 
 // NewWaif creates a waif value with the given class and owner. Each call allocates
 // a distinct underlying waifRep, so two NewWaif results are independent references.

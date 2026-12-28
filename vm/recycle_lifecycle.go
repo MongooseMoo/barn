@@ -43,6 +43,7 @@ func (vm *VM) startRecycleLifecycle(request builtins.RecycleLifecycleRequest) ty
 // Only FlowAbortAttempt in the result concerns the caller.
 func (vm *VM) finishRecycleAfterUnwind(state *recycleContinuation) types.Result {
 	execution := vm.Builtins.NewExecution(vm.Context, vm.Task)
+	execution.ReleaseFinalizable = vm.collectPendingFinalizationsFromValue
 	for {
 		target, _, result := builtins.NextRecycleExit(execution, state.request.Object)
 		if result.Flow == types.FlowAbortAttempt {
@@ -76,6 +77,7 @@ func (vm *VM) abortAttempt() {
 
 func (vm *VM) resumeRecycleLifecycle(state *recycleContinuation) types.Result {
 	execution := vm.Builtins.NewExecution(vm.Context, vm.Task)
+	execution.ReleaseFinalizable = vm.collectPendingFinalizationsFromValue
 	for {
 		target, content, result := builtins.NextRecycleExit(execution, state.request.Object)
 		if result.Flow == types.FlowAbortAttempt {

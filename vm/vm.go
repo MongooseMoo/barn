@@ -114,6 +114,59 @@ func (vm *VM) popFrame() {
 	vm.recycleFrame(frame)
 }
 
+// ReleaseFrames pops every frame a finished run left, recording what they held.
+func (vm *VM) ReleaseFrames() {
+	if len(vm.Frames) != 0 && vm.Task != nil {
+		// The task's call stack still reads the frames' storage.
+		vm.Task.DetachFrames()
+	}
+	for len(vm.Frames) > 0 {
+		base := vm.CurrentFrame().BasePointer
+		vm.popFrame()
+		vm.SP = min(vm.SP, max(0, base))
+	}
+}
+
+// ReleaseDeadTemporaries empties the compiler's temporaries that a suspended
+// run will not read again, recording what they held. The construct that used
+// one leaves its value there: a map literal keeps the map it built, a loop the
+// list it went through. Toast keeps such values on the operand stack, which
+// drops them.
+func (vm *VM) ReleaseDeadTemporaries() {
+	for _, frame := range vm.Frames {
+		if frame.Program == nil {
+			continue
+		}
+		for slot := len(frame.Program.VarNames); slot < len(frame.Locals); slot++ {
+			value := frame.Locals[slot]
+			if value.MayHoldFinalizable() && !frame.mayReadLocal(slot) {
+				frame.Locals[slot] = types.Unbound
+				vm.collectPendingFinalizationsFromValue(value)
+			}
+		}
+	}
+}
+
+// mayReadLocal reports whether the frame can still read what a local holds:
+// from where it goes on, from a handler it has installed or from the target of
+// a jump that waits for a cleanup to finish.
+func (frame *StackFrame) mayReadLocal(slot int) bool {
+	ips := []int{frame.IP}
+	for index := range frame.ExceptStack {
+		handler := &frame.ExceptStack[index]
+		if codes, ok := handler.CodesLocal(); ok && codes == slot {
+			return true
+		}
+		ips = append(ips, handler.HandlerIP)
+	}
+	for _, pending := range frame.PendingReasons {
+		if pending.Kind == task.PendingJump {
+			ips = append(ips, pending.TargetIP)
+		}
+	}
+	return frame.Program.ReadsLocalFrom(slot, ips...)
+}
+
 // maxFramePool bounds the recycled-frame list kept per VM.
 const maxFramePool = 64
 
@@ -854,6 +907,14 @@ func (vm *VM) Resume() types.Result {
 	vm.ensureContextDependencies()
 	if vm.Task != nil && vm.Task.BeginCPUExecution() {
 		defer vm.Task.EndCPUExecution()
+	}
+	if vm.yieldResult.Flow == types.FlowSuspend {
+		// The consumer of an operand records nothing. The suspend settled what
+		// was recorded before it, so record what the stack still holds, the
+		// value suspend() returns included.
+		for _, value := range vm.Stack[:vm.SP] {
+			vm.collectPendingFinalizationsFromValue(value)
+		}
 	}
 	vm.profileEnter()
 	result := vm.resume()

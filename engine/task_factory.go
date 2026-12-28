@@ -439,6 +439,7 @@ func (s *Runtime) KillTask(taskID int64, killerID types.ObjID) error {
 
 	t.Kill()
 	s.session.CancelHTTPReadTask(taskID)
+	s.releaseFinishedTask(t, types.None)
 	return nil
 }
 

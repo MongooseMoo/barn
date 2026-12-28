@@ -164,6 +164,7 @@ func (s *Runtime) runTaskAdmittedWithContext(t *Task, scope *admission.Scope, ow
 		if completion.roots != nil {
 			completion.roots.release()
 		}
+		s.releaseFinishedTask(t, completion.result.Val)
 	}()
 	// The callback below has run or been dropped; the caller's settle may now
 	// acknowledge Done (task.State.CloseDoneIfSettled).
@@ -286,6 +287,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 		// then settle deferred GC while the just-finished VM is safe to inspect.
 		// If another task remains active the flush fails closed and that task's
 		// corresponding lifecycle boundary will retry it.
+		slice.dropUnpublished()
 		if slice.bcVM != nil {
 			sliceTicks = slice.bcVM.Ticks
 			slice.bcVM.DetachSlice()
@@ -536,6 +538,7 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 	// boundary. Values overwritten before the yield are no longer live in the
 	// saved VM, so they are settled now; the flush-time scan of the registered
 	// VM protects any waifs that remain reachable when execution resumes.
+	bcVM.ReleaseDeadTemporaries()
 	releasedWaifs := bcVM.TakePendingWaifs()
 	// Match Toast lifecycle semantics more closely: a scheduler yield/suspend
 	// is a GC boundary for newly-created orphan anonymous objects. The sweep is
@@ -800,6 +803,31 @@ func (state *taskRetryState) restore(t *Task) {
 		saved.Context = &ctx
 	}
 	t.RestoreRetryState(saved)
+}
+
+// canDropUnpublished reports that the last attempt published nothing and that
+// the task's state from before it can be restored.
+func (slice *taskSliceExecution) canDropUnpublished() bool {
+	ctx := slice.executionCtx
+	return slice.unpublished && slice.retryState.canRetry && ctx != nil && !ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect
+}
+
+// dropUnpublished puts back what a killed task held before an attempt that did
+// not commit. The values the attempt made never existed, so the end of the task
+// must not release them.
+func (slice *taskSliceExecution) dropUnpublished() {
+	t, state := slice.task, &slice.retryState
+	if t.GetState() != task.TaskKilled || !slice.canDropUnpublished() {
+		return
+	}
+	var machine *vm.VM
+	if state.rebuildVM != nil {
+		machine = state.rebuildVM()
+	}
+	t.SetVM(machine)
+	t.SetTaskLocal(state.saved.TaskLocal)
+	t.SetWakeValue(state.saved.WakeValue)
+	t.Result.Val = types.None
 }
 
 func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, stack []types.ActivationFrame, resource string) bool {

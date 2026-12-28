@@ -32,6 +32,7 @@ func (s *Runtime) applyTaskRows(rows []dbstore.PublishedTaskRow) {
 				t.dropWaiting()
 				s.session.Coverage().Finished(row.ID)
 				s.session.CancelHTTPReadTask(row.ID)
+				s.releaseFinishedTask(t, types.None)
 			}
 		case dbstore.TaskRowQueued:
 			var readier *task.State

@@ -320,7 +320,7 @@ func builtinDeleteProperty(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PROPNF)
 	}
 
-	deleteErr := readTxn(ctx).DeleteDefinedProperty(objID, propName)
+	deleteErr := readTxn(ctx).DeleteDefinedPropertyReleasing(objID, propName, ctx.ReleaseFinalizable)
 	if deleteErr != types.E_NONE {
 		return types.Err(deleteErr)
 	}
@@ -358,7 +358,7 @@ func builtinClearProperty(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	clearErr := txn.ClearLivePropertyOverride(objID, propName, ctx.Programmer)
+	clearErr := txn.ClearLivePropertyOverride(objID, propName, ctx.Programmer, ctx.ReleaseFinalizable)
 	if clearErr != types.E_NONE {
 		return types.Err(clearErr)
 	}
