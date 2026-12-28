@@ -73,6 +73,14 @@ func (s *Store) publishAnonymousMembership(obj *Object, add bool, ts uint64) {
 	trim := s.publishObjectImages(&writes, ts)
 	s.lastGap.Store(ts)
 	s.clock.Store(ts)
+	if s.recording() {
+		c := &Change{Clock: ts, Steps: 1, Objects: []ChangedObject{{ID: obj.id}}}
+		if add {
+			c.Objects[0].Image = obj
+		}
+		s.recordObjects(c, &writes)
+		s.record(c)
+	}
 	s.commitMu.Unlock()
 	if !add {
 		s.pruneAnonymousRetirements()
@@ -239,6 +247,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		s.forgetFinalizerTag(id)
 		if outOfBand {
 			s.anonObjects.remove(id)
+			s.noteObjectChanged(id)
 			s.recordAnonymousRetirement(id, ts)
 			s.pruneAnonymousRetirements()
 		}
@@ -842,6 +851,7 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 		}
 		if objectVersion(anon) == ts {
 			slot.ptr.Store(anon)
+			s.noteObjectChanged(anon.id)
 			s.recordNumberedHistory(old, ts)
 			s.pruneObjectHistory(old.id, floor)
 		}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"strconv"
 	"testing"
 
 	"github.com/MongooseMoo/barn/types"
@@ -301,8 +302,9 @@ func TestPropertyResolveReadsOwnStagedWrite(t *testing.T) {
 	}
 }
 
-// A memo step keeps only the version it read; with conflict diagnostics on,
-// a hit must still record the value read, as the walk does.
+// A memo step keeps only the version it read; with conflict diagnostics on, a
+// writing transaction's store memo hit must still record the value read, as the
+// walk does.
 func TestPropertyResolveCacheHitRecordsReadValueForDiagnostics(t *testing.T) {
 	s := testChainStore(t)
 	s.SetConflictCensusTracking(true)
@@ -318,15 +320,19 @@ func TestPropertyResolveCacheHitRecordsReadValueForDiagnostics(t *testing.T) {
 		t.Fatalf("walk: %v", ec)
 	}
 	walked := maps.Clone(tx.diag.readValues)
-	// Forget what the walk recorded, keeping the memo, so the hit records it.
-	tx.propertyReads, tx.ensureMeta().readClocks, tx.diag.readValues = flatReads[propertyReadKey, uint64]{}, nil, nil
-	if _, _, ec := tx.findProperty(2, "desc"); ec != types.E_NONE {
+	writer := s.BeginSnapshot(0)
+	defer writer.Release()
+	writer.mutableObject(2)
+	if !propMemoHas(s, 2, "desc") {
+		t.Fatal("the walk left no store memo entry")
+	}
+	if _, _, ec := writer.findProperty(2, "desc"); ec != types.E_NONE {
 		t.Fatalf("hit: %v", ec)
 	}
-	if len(walked) == 0 || !maps.EqualFunc(walked, tx.diag.readValues, func(a, b conflictReadValue) bool {
+	if len(walked) == 0 || !maps.EqualFunc(walked, writer.diag.readValues, func(a, b conflictReadValue) bool {
 		return a.clear == b.clear && a.value.Equal(b.value)
 	}) {
-		t.Fatalf("hit recorded read values %v, want the walk's %v", tx.diag.readValues, walked)
+		t.Fatalf("hit recorded read values %v, want the walk's %v", writer.diag.readValues, walked)
 	}
 }
 
@@ -372,10 +378,10 @@ func TestPropertyResolveFilingDoesNotAllocatePerWalk(t *testing.T) {
 	second := propResolveKey{objID: 1, name: "desc"}
 	tx.storePropResolve(first, "desc", steps, nil, Property{}, types.E_NONE)
 	tx.storePropResolve(second, "desc", steps[1:], nil, Property{}, types.E_NONE)
-	if got := tx.propResolve.entries[first].steps; len(got) != 3 || cap(got) != 3 || got[0].id != 2 {
+	if got := tx.propResolve.entryForTest(first).steps; len(got) != 3 || cap(got) != 3 || got[0].id != 2 {
 		t.Fatalf("first entry steps = %+v (cap %d), want its own three steps", got, cap(got))
 	}
-	if got := tx.propResolve.entries[second].steps; len(got) != 2 || got[0].id != 1 {
+	if got := tx.propResolve.entryForTest(second).steps; len(got) != 2 || got[0].id != 1 {
 		t.Fatalf("second entry steps = %+v, want its own two steps", got)
 	}
 	tx.propResolve.steps = make([]propWalkStep, 0, 4096)
@@ -535,13 +541,20 @@ func TestResolveCacheIsBounded(t *testing.T) {
 		name := "missing_" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26)) + string(rune('a'+(i/676)%26))
 		tx.findVerb(2, name, false)
 		tx.findProperty(2, name)
-		if verbs, props := tx.resolveCacheLenForTest(); verbs > resolveCacheCap || props > resolveCacheCap {
-			t.Fatalf("memo exceeded cap %d: verbs=%d props=%d", resolveCacheCap, verbs, props)
+		if verbs, _ := tx.resolveCacheLenForTest(); verbs > resolveCacheCap {
+			t.Fatalf("memo exceeded cap %d: verbs=%d", resolveCacheCap, verbs)
+		}
+	}
+	tx.clearPropResolve()
+	for i := range propResolveCap + 100 {
+		tx.findProperty(2, "missing_"+strconv.Itoa(i))
+		if props := len(tx.propResolve.entries); props > propResolveCap {
+			t.Fatalf("memo exceeded cap %d: props=%d", propResolveCap, props)
 		}
 	}
 	verbs, props := tx.resolveCacheLenForTest()
-	if verbs == 0 || props == 0 {
-		t.Fatalf("memo empty after %d distinct lookups (verbs=%d props=%d)", resolveCacheCap*3, verbs, props)
+	if verbs == 0 || props != 100 {
+		t.Fatalf("memo wrong after %d distinct lookups (verbs=%d props=%d)", resolveCacheCap*3, verbs, props)
 	}
 }
 

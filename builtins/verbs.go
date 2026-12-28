@@ -110,7 +110,7 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	// Try to find the verb that would actually answer obj:verb() — a
 	// non-executable same-named verb does not shadow an executable one
 	// defined further up the ancestry chain.
-	verb, definingObj, err := findCallableVerbForRead(ctx, objID, name)
+	names, definingObj, err := readTxn(ctx).FindCallableVerbNames(objID, name)
 	if err != nil {
 		return types.Ok(types.NewInt(0))
 	}
@@ -126,7 +126,7 @@ func builtinRespondTo(ctx *Execution, args []types.Value) types.Result {
 	if readable {
 		// verb_info(@respond_to(o, name)) uses the same descriptor identity
 		// as verbs(o). Interning or rejoining the aliases loses that identity.
-		return types.Ok(types.NewList2(types.NewObj(definingObj), types.NewStr(verb.NamesString)))
+		return types.Ok(types.NewList2(types.NewObj(definingObj), types.NewStr(names)))
 	}
 
 	return types.Ok(types.NewInt(1))

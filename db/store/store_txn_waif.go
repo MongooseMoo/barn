@@ -31,6 +31,8 @@ type waifTxnImage struct {
 	layout       *types.WaifLayout
 	checkedClass *types.WaifLayout
 	invalidClass bool
+	// listedBy is the last measurement that listed this image in its waifs.
+	listedBy *quotaCollectionEntry
 }
 
 type waifReadMemo struct {
@@ -121,8 +123,8 @@ func (tx *StoreTxn) FindWaifClassProperty(value types.Value, name string, readOv
 	// on a copy, while a write leaves the field untouched until assignment.
 	memo := waifReadMemo{image: image, classID: classID, name: name, view: prop.View(actualName)}
 	if cache := tx.propResolve; cacheable && cache != nil {
-		entry, recorded := cache.entries[propResolveKey{objID: classID, name: name}]
-		if recorded && entry.ownedGeneration == cache.ownedGeneration &&
+		entry, _ := cache.find(propResolveKey{objID: classID, name: name})
+		if entry != nil && entry.ownedGeneration == cache.ownedGeneration &&
 			(entry.ownedGeneration != 0 || len(tx.owned) == 0) {
 			memo.generation = entry.ownedGeneration
 			cache.waifRead = memo
@@ -743,15 +745,11 @@ func (tx *StoreTxn) applyQuotaEntry(entry *quotaCollectionEntry, value types.Val
 
 func (tx *StoreTxn) measureQuotaValue(v types.Value) *quotaCollectionEntry {
 	var sizer types.ValueSizer
-	var visited []*waifTxnImage
-	var seen map[*waifTxnImage]struct{}
+	entry := &quotaCollectionEntry{minShare: -1}
 	record := func(image *waifTxnImage) {
-		if _, ok := seen[image]; !ok {
-			if seen == nil {
-				seen = make(map[*waifTxnImage]struct{}, 4)
-			}
-			seen[image] = struct{}{}
-			visited = append(visited, image)
+		if image.listedBy != entry {
+			image.listedBy = entry
+			entry.waifs = append(entry.waifs, image)
 		}
 	}
 	waifSize := func(w types.Value) (int, bool) {
@@ -771,14 +769,9 @@ func (tx *StoreTxn) measureQuotaValue(v types.Value) *quotaCollectionEntry {
 		record(image)
 		return waifSizeProperties(image)
 	}
-	size := sizer.BytesWithWaifSizer(v, waifSize, props)
-	return &quotaCollectionEntry{
-		size:      size,
-		totalRefs: sizer.WaifRefs(),
-		cyclic:    sizer.Cyclic(),
-		minShare:  -1,
-		waifs:     visited,
-	}
+	entry.size = sizer.BytesOnce(v, waifSize, props)
+	entry.totalRefs, entry.cyclic = sizer.WaifRefs(), sizer.Cyclic()
+	return entry
 }
 
 func applyQuotaCeiling(image *waifTxnImage, share int) {
@@ -996,7 +989,7 @@ func (tx *StoreTxn) moveWaifValues(objID types.ObjID, from, to string) {
 // WAIF class properties, at ts, on the WAIFs it did not read: one another
 // task published after this txn walked the class. The definitions are already
 // published, so the live subtrees are this commit's.
-func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
+func (tx *StoreTxn) moveUnstagedWaifValuesLocked(change *Change, ts uint64) {
 	if tx.staged == nil || len(tx.staged.propertyRenames) == 0 {
 		return
 	}
@@ -1045,6 +1038,7 @@ func (tx *StoreTxn) moveUnstagedWaifValuesLocked(ts uint64) {
 				image.stage()
 				moveWaifProperties(image, classMoves, renamed)
 				s.recordWaifPublication(image, ts)
+				change.recordWaif(image)
 			}
 		})
 	}
@@ -1166,6 +1160,9 @@ func (image *waifTxnImage) fieldConflict(live *types.WaifImage, allowReplay bool
 
 func (s *Store) publishWaifLocked(image *waifTxnImage, ts uint64) {
 	s.recordWaifPublication(image, ts)
+	if s.held != nil {
+		s.held.waifs = append(s.held.waifs, ChangedWaif{Value: image.value, Image: image.base})
+	}
 	s.waifs.mu.Lock()
 	defer s.waifs.mu.Unlock()
 	floor := s.historyFloor()

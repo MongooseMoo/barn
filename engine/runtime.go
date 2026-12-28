@@ -609,6 +609,8 @@ func (s *Runtime) publishShutdown() {
 			return
 		}
 		waifs, anons := s.lifecycle.PendingWaifs, s.lifecycle.PendingAnonGC
+		settled := s.lifecycle.Batch
+		s.lifecycle.Batch++
 		s.lifecycle.PendingWaifs = nil
 		s.lifecycle.PendingAnonGC = nil
 		s.lifecycle.DeferredGCPending.Store(false)
@@ -619,6 +621,7 @@ func (s *Runtime) publishShutdown() {
 		s.appendPendingFinalizations(append(deferred, pending...))
 
 		s.lifecycle.Mu.Lock()
+		s.store.RecordFinalization(dbstore.FinalizationChange{Batch: settled, Settled: true, AnonymousFrom: types.ObjNothing})
 		if len(s.lifecycle.PendingShutdownRoots) != 0 || len(s.lifecycle.PendingWaifs) != 0 || len(s.lifecycle.PendingAnonGC) != 0 {
 			s.lifecycle.Mu.Unlock()
 			continue

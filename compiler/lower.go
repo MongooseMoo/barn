@@ -217,6 +217,7 @@ func (c *lowerer) compileProgram(program *ir.Program) (*bytecode.Program, error)
 func (c *lowerer) compileValidatedProgram(program *ir.Program) (*bytecode.Program, error) {
 	stmts := program.Statements
 	c.verbBody = stmts
+	c.program.EntryLookup = isEntryLookup(stmts)
 
 	if len(stmts) > 0 {
 		// Compile all but the last statement using compileBlock (which pops loop results)

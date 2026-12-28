@@ -68,14 +68,20 @@ this.count = this.count + 1;
 
 Other forms can make the task depend on the whole map, so that any change to it
 loses the task: looping over it, using its `length()` in a result, handing it to
-another verb, `:get()`, or naming the property at run time with `this.(name)`.
+another verb, or naming the property at run time with `this.(name)`.
+`this.table:get(key, default)` depends on that one entry when the map prototype's
+`get` starts with `{key, default} = args;` and returns
+`maphaskey(this, key) ? this[key] | default` for a key that is not a list
+(`isEntryLookup` in `compiler/property_plan.go`). The key must be a variable or a
+constant, and the call must not be made from `#0`.
 `TestSemanticPropertyPair` in `vm/semantic_property_test.go` lists forms that do
 and do not merge, including maps held in a variable. Add the form there when
 unsure.
 
 Barn follows at most 64 changes *inside* entries (`this.table[a][b] = value`) and
 other narrow questions on one property in one task. After that the task depends
-on the whole property. Replacing whole entries (`this.table[a] = row`) has no
+on the whole property. Adding a line to a list and trimming it to the same length
+counts once however often a task does it. Replacing whole entries (`this.table[a] = row`) has no
 such limit, so a task that fills a table should do that. Changing Mongoose's
 fixture index from the second form to the first doubled the share of lost work
 it had a part in.

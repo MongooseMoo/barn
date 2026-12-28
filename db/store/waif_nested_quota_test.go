@@ -103,3 +103,37 @@ func TestNestedWaifQuotaNeverAdmitsOversize(t *testing.T) {
 		}
 	}
 }
+
+// Building a list of WAIFs measures each new list once.
+func BenchmarkWaifListQuota(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		waifs  int
+		nested bool
+	}{{"flat/4", 4, false}, {"flat/40", 40, false}, {"nested/40", 40, true}} {
+		b.Run(tc.name, func(b *testing.B) {
+			s := atomicityFixture(b, 2)
+			direct := s.DirectTxn()
+			for _, slot := range []string{":load", ":child"} {
+				mustDefine(b, direct, 0, slot, 0)
+			}
+			waifs := make([]types.Value, tc.waifs)
+			for i := range waifs {
+				waifs[i] = types.NewWaif(0, 0)
+				requireNone(b, "seed", direct.SetWaifProperty(waifs[i], "load", types.NewFloat(1)))
+				if tc.nested {
+					requireNone(b, "seed child", direct.SetWaifProperty(waifs[i], "child", types.NewWaif(0, 0)))
+				}
+			}
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				if !tx.ValueBytesWithin(types.NewList(waifs), 1<<20) {
+					b.Fatal("the list did not fit")
+				}
+				tx.invalidateWaifSizes()
+			}
+		})
+	}
+}

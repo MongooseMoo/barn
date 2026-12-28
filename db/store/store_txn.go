@@ -48,14 +48,13 @@ func (a propertyAccess) holds(live Property) bool {
 	return !live.clear && live.owner == a.owner && live.perms == a.perms && live.defined == a.defined
 }
 
-// txnWalkScratch holds the lazily-allocated ancestry-walk buffers and
-// per-writer repeat-read bloom filter for a transaction. Keeping these out of
-// StoreTxn shrinks every short-lived snapshot by ~360 bytes.
+// txnWalkScratch holds the lazily-allocated ancestry-walk buffers of a
+// transaction. Keeping these out of StoreTxn shrinks every short-lived snapshot
+// by ~360 bytes.
 type txnWalkScratch struct {
 	verb        verbScratch
 	prop        propScratch
 	descendants plainScratch
-	propSeen    *[16]uint64
 }
 
 // txnStagedWrites holds staged write maps other than propertyWrites (which stays
@@ -224,15 +223,20 @@ type StoreTxn struct {
 	verbSites      *[verbSiteSlots]verbSiteRecord
 	// Immutable scalar reads kept hot across repeated calls. See Valid and
 	// ObjectFlags. Rebinding the view or dropping marks invalidates both.
-	lastValid, lastFlags *Object
-	lastAncestors        *ancestorListMemo
-	walk                 *txnWalkScratch
-	staged               *txnStagedWrites
-	meta                 *txnMeta
-	commitControl        *CommitControl
+	seenValid     seenObjects
+	lastFlags     *Object
+	lastAncestors *ancestorListMemo
+	ancestry      *ancestryMemo
+	walk          *txnWalkScratch
+	staged        *txnStagedWrites
+	meta          *txnMeta
+	commitControl *CommitControl
 	// A normal task reads and finishes its own row even on a read-only
 	// slice. Keep those entries inline without allocating meta or staged.
 	taskReads, taskWrites taskRowSet
+	// taskStates are the saved forms of tasks this commit stops or starts.
+	taskStates []TaskState
+	recycled   []types.Value // StageRecycled
 	// diag records sites and values for the census; it is set only on a
 	// transaction begun with tracking on (store_conflict_diag.go).
 	diag        *txnConflictDiag
@@ -483,6 +487,7 @@ func (s *Store) writeNow(op func(w *StoreTxn) types.ErrorCode) types.ErrorCode {
 		// the definer's children as they are now, under this lock.
 		writes := w.writesByObject()
 		w.publishStagedLocked(&writes, s.clock.Load()+1, true, nil)
+		s.recordPublished(&writes, nil, nil)
 	}
 	if wide {
 		s.writer = StoreTxn{}

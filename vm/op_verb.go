@@ -137,8 +137,6 @@ func (vm *VM) startVerbCall(objVal types.Value, verbName string, args []types.Va
 type resolvedVerb struct {
 	verb    dbstore.VerbView
 	definer types.ObjID
-	// knownWizard and wizard carry dbstore.CallTarget's verb owner flag.
-	knownWizard, wizard bool
 }
 
 // startVerbCallResolved is startVerbCall with the verb lookup optionally done
@@ -204,7 +202,6 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 	var code types.ErrorCode
 	if resolved != nil {
 		target.Verb, target.Definer = resolved.verb, resolved.definer
-		target.KnownWizard, target.Wizard = resolved.knownWizard, resolved.wizard
 		if !txn.Valid(objID) {
 			code = types.E_INVIND
 		}
@@ -447,7 +444,7 @@ func (vm *VM) pushInitialize(created types.Value, args []types.Value, builtin st
 			vm.Pop()
 			return types.Ok(created)
 		case types.E_NONE:
-			resolved = &resolvedVerb{verb: target.Verb, definer: target.Definer, knownWizard: target.KnownWizard, wizard: target.Wizard}
+			resolved = &resolvedVerb{verb: target.Verb, definer: target.Definer}
 		}
 	}
 	if err := vm.startVerbCallResolved(created, "initialize", types.None, args, types.None, false, resolved, nil, callbackCall); err != nil {
@@ -467,16 +464,21 @@ func (vm *VM) pushInitialize(created types.Value, args []types.Value, builtin st
 // slot, the protected builtin's own, so repeated calls reuse the site's lookup
 // record and compiled program; found is false, with nothing pushed, when #0
 // has no callable verb by that name. args belongs to the builtin dispatcher and
-// is copied for the wrapper's frame.
+// is copied for the wrapper's frame. A short wrapper that only screens its
+// arguments and forwards them gives its value at once, without a frame
+// (framelessWrapper).
 func (vm *VM) pushProtectedVerb(name types.Value, slot *atomic.Value, args []types.Value) (types.Result, bool) {
-	site := callSiteIn(slot)
-	verb, definer, err := vm.Context.StoreTxn.FindCallableVerbAt(site.lookup, types.ObjID(0), name.Str())
+	site := protectedSiteIn(slot)
+	verb, definer, err := vm.Context.StoreTxn.FindCallableVerbAt(site.call.lookup, types.ObjID(0), name.Str())
 	if err != nil {
 		return types.Result{}, false
 	}
+	if value, ok := vm.framelessWrapper(site, &verb, name.Str(), args); ok {
+		return types.Ok(value), true
+	}
 	threadMode := vm.Context.ThreadMode
 	resolved := resolvedVerb{verb: verb, definer: definer}
-	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, site, callbackCall); err != nil {
+	if err := vm.startVerbCallResolved(types.NewObj(0), name.Str(), name, args, types.None, true, &resolved, &site.call, callbackCall); err != nil {
 		result := types.Err(errorCode(err))
 		result.Reason = exceptionReason(err)
 		return result, true
@@ -754,13 +756,13 @@ func (vm *VM) borrowCallArgs(argc int) []types.Value {
 	return args
 }
 
-// indexedArguments only defers a scalar argument list starting with a
-// direct indexed read. A whole-list use or an observer builds the ordinary
+// indexedArguments only defers a scalar argument list the program never needs
+// (bytecode.DirectArgs) or first uses in a direct indexed read. A whole-list use or an observer builds the ordinary
 // immutable list. Values in the local stack must never escape by alias.
 func indexedArguments(p *bytecode.Program, args []types.Value) bool {
 	c := p.Code
-	if len(c) < 4 || c[0] != byte(bytecode.OP_GET_VAR) || int(c[1])+1 != p.BuiltinSlots.Args ||
-		!bytecode.IsImmediateInt(bytecode.OpCode(c[2])) || c[3] != byte(bytecode.OP_INDEX) {
+	if p.FrameBindings&bytecode.DirectArgs == 0 && (len(c) < 4 || c[0] != byte(bytecode.OP_GET_VAR) || int(c[1])+1 != p.BuiltinSlots.Args ||
+		!bytecode.IsImmediateInt(bytecode.OpCode(c[2])) || c[3] != byte(bytecode.OP_INDEX)) {
 		return false
 	}
 	for _, v := range args {
@@ -778,7 +780,17 @@ func (vm *VM) keepArguments(frame *StackFrame, args []types.Value) []types.Value
 	return slots
 }
 
-func (frame *StackFrame) materializeArgs() {
+// materializeArgs builds a deferred argument list before op, unless op cannot
+// read it: a DirectArgs program names args only in GET_VAR, bare or behind a
+// tick prefix.
+func (frame *StackFrame) materializeArgs(op bytecode.OpCode) {
+	if frame.argsOnStack && (op == bytecode.OP_GET_VAR || op == bytecode.OP_TICKS || frame.Program.FrameBindings&bytecode.DirectArgs == 0) {
+		frame.publishArgs()
+	}
+}
+
+// publishArgs builds a deferred argument list for any reader of Locals.
+func (frame *StackFrame) publishArgs() {
 	if frame.argsOnStack {
 		if s := frame.Program.BuiltinSlots.Args; s != 0 && frame.Locals[s-1].IsUnbound() {
 			frame.setLocal(s-1, argumentList(frame.Args))

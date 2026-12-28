@@ -99,12 +99,17 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if p.Escapes && !isolationprobe.Fault("map-alias-escape") {
 		return PropertyView{}, false
 	}
+	if p.Kind == slotop.Discard {
+		if entry := tx.accessRecord(id, name); entry != nil {
+			return entry.prop.View(entry.key), entry.ec == types.E_NONE
+		}
+	}
 	obj := tx.object(id)
 	if !validLiveObject(obj) || obj.anonymous {
 		return PropertyView{}, false
 	}
 	if p.Kind == slotop.Discard {
-		prop, key, ec, _ := tx.walkPropertyFromSlot(id, obj, propertyNameKey(name), nil, true)
+		prop, key, _, ec := tx.resolveAccess(id, obj, name, false)
 		return prop.View(key), ec == types.E_NONE
 	}
 	key, prop, ok := obj.properties.find(name)
@@ -155,7 +160,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 	if p.Kind.Writes() {
 		st.pending = &op
 	} else if !st.asked(op) {
-		st.ops = append(st.ops, op)
+		st.queue(op)
 	}
 	return prop.View(key), true
 }
@@ -240,9 +245,68 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 		return false
 	}
 	st.pending = nil
-	st.ops = append(st.ops, op)
+	st.queue(op)
 	st.hasDelta = true
 	return true
+}
+
+// queue adds op to the replay and folds a repeated append, length test and
+// trim into the one before it, so a task that prints many lines keeps a short
+// replay. A folded replay refuses every value the full one refuses and gives
+// the same result otherwise:
+//
+//   - Appends only lengthen a list, so when it is not over K after the last of
+//     them it was not after an earlier one, and it was no larger either.
+//   - A trim to K leaves exactly K elements. What a length test says after
+//     further appends is then fixed, and one trim at the end keeps the same
+//     last K. The list the folded append builds is larger than any the task
+//     built, which can only refuse a value near the size limit.
+func (st *mapKeyState) queue(op projection) {
+	st.ops = append(st.ops, op)
+	n := len(st.ops)
+	switch op.plan.Kind {
+	case slotop.Length:
+		if n < 4 || op.present || op.plan.Compare != slotop.GT && op.plan.Compare != slotop.GE {
+			return
+		}
+		first, test, second := &st.ops[n-4], &st.ops[n-3], &st.ops[n-2]
+		if second.plan.Kind == slotop.Append && test.plan.Kind == slotop.Length && test.plan.Compare == op.plan.Compare &&
+			!test.present && test.arg.Identical(op.arg) && first.extend(second) {
+			st.drop(n-2, n)
+		}
+	case slotop.Trim:
+		tail := n - 2
+		for tail >= 0 && st.ops[tail].plan.Kind == slotop.Length {
+			tail--
+		}
+		if tail < 1 || st.ops[tail].plan.Kind != slotop.Append || !st.ops[tail-1].trimsTo(op) {
+			return
+		}
+		st.drop(tail+1, n-1)
+		if tail >= 3 && st.ops[tail-3].trimsTo(op) && st.ops[tail-2].extend(&st.ops[tail]) {
+			st.drop(tail, tail+2)
+		}
+	}
+}
+
+func (op *projection) trimsTo(next projection) bool {
+	return op.plan.Kind == slotop.Trim && op.arg.Identical(next.arg) && op.limit == next.limit
+}
+
+// extend makes op, an append, also append what next appends.
+func (op *projection) extend(next *projection) bool {
+	if op.plan.Kind != slotop.Append || op.limit != next.limit {
+		return false
+	}
+	op.value = op.value.Concat(next.value)
+	return true
+}
+
+// drop removes ops[from:to] and lets go of the values they held.
+func (st *mapKeyState) drop(from, to int) {
+	n := from + copy(st.ops[from:], st.ops[to:])
+	clear(st.ops[n:])
+	st.ops = st.ops[:n]
 }
 
 // cancelEntryEdits handles entry assignments and deletions whose net result is

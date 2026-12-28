@@ -153,31 +153,29 @@ func (s *Store) HotReadStats() (renewed, refused, declined uint64) {
 // renewed one (tx is then released) when this lookup read a hot property at a
 // superseded version and tx could be moved to the current clock.
 func (tx *StoreTxn) FindPropertyRenewing(objID types.ObjID, name string) (PropertyView, types.ErrorCode, *StoreTxn) {
-	return tx.findPropertyRenewing(objID, nil, name, 0)
+	return tx.findPropertyRenewing(objID, nil, name)
 }
 
 // FindLivePropertyRenewing is ObjectExists(objID) and then, when objID exists,
 // FindPropertyRenewing(objID, name), with one fetch of objID for both. A
 // missing or recycled objID returns ObjectExists's code and tx.
 func (tx *StoreTxn) FindLivePropertyRenewing(objID types.ObjID, name string) (PropertyView, types.ErrorCode, *StoreTxn) {
-	return tx.FindLivePropertyAtRenewing(objID, name, 0)
-}
-
-// FindLivePropertyAtRenewing keeps the ordinary hot-read renewal path while
-// looking up the current transaction's memo at a static VM read site.
-func (tx *StoreTxn) FindLivePropertyAtRenewing(objID types.ObjID, name string, site int) (PropertyView, types.ErrorCode, *StoreTxn) {
+	// A repeated read finds nothing new to renew for.
+	if view, ec, ok := tx.liveProperty(objID, name); ok {
+		return view, ec, tx
+	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec, tx
 	}
-	return tx.findPropertyRenewing(objID, obj, name, site)
+	return tx.findPropertyRenewing(objID, obj, name)
 }
 
 // findPropertyRenewing is FindPropertyRenewing given root, tx's view of objID,
 // or nil to fetch it.
-func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name string, site int) (PropertyView, types.ErrorCode, *StoreTxn) {
+func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name string) (PropertyView, types.ErrorCode, *StoreTxn) {
 	if tx.readOnlyMode || tx.direct || len(tx.store.hotPropertySet()) == 0 {
-		prop, actualName, errCode := tx.resolvePropertyFromAt(objID, root, name, false, site)
+		prop, actualName, errCode := tx.resolvePropertyFrom(objID, root, name, false)
 		if errCode != types.E_NONE {
 			return PropertyView{}, errCode, tx
 		}
@@ -187,7 +185,7 @@ func (tx *StoreTxn) findPropertyRenewing(objID types.ObjID, root *Object, name s
 		tx.meta.newReads = tx.meta.newReads[:0]
 	}
 	tx.trackNewReads = true
-	prop, actualName, errCode := tx.resolvePropertyFromAt(objID, root, name, false, site)
+	prop, actualName, errCode := tx.resolvePropertyFrom(objID, root, name, false)
 	tx.trackNewReads = false
 	var newReads []propertyReadKey
 	if tx.meta != nil {
@@ -297,7 +295,7 @@ func debugHotRead(outcome string, key propertyReadKey) {
 func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 	return !tx.direct && !tx.gateExempt && !tx.liveMutated && !tx.validationFail &&
 		tx.terminalErr == types.E_NONE && !tx.privateVerbShape &&
-		!tx.taskWrites.have && (tx.staged == nil || !tx.staged.hasObjectWrites())
+		!tx.taskWrites.have && tx.taskStates == nil && tx.recycled == nil && (tx.staged == nil || !tx.staged.hasObjectWrites())
 }
 
 // renewAtCurrentClock returns a transaction at the current clock that carries

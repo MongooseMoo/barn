@@ -526,19 +526,19 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"direct": declines, "gateExempt": declines, "validationFail": declines, "privateVerbShape": declines,
 		"terminalErr": declines, "liveMutated": declines, "maxObjID": declines, "highWaterID": declines, "mapKeys": carried,
 		"verbResolve": fresh, "verbResolveGen": fresh, "verbSites": fresh, "propResolve": fresh,
-		"lastValid": fresh, "lastFlags": fresh, // Cached pointers belong to the original snapshot.
-		"lastAncestors": fresh, // Only the parent read dependencies carry over.
+		"seenValid": fresh, "lastFlags": fresh, // Cached pointers belong to the original snapshot.
+		"lastAncestors": fresh, "ancestry": fresh, // Only the parent read dependencies carry over.
 		"trackNewReads": fresh, "carriedReads": carried, "lossCounted": fresh, "sampleReadClocks": fresh,
 		"readPlayers":   carried,  // Renewal is declined when players() changed after either clock.
 		"walk":          fresh,    // Every field of txnWalkScratch is accounted for below.
 		"staged":        declines, // Every field of txnStagedWrites is accounted for below.
 		"meta":          carried,  // Every field of txnMeta is accounted for individually below.
 		"commitControl": carried,
-		"taskReads":     carried, "taskWrites": declines,
+		"taskReads":     carried, "taskWrites": declines, "taskStates": declines, "recycled": declines,
 		"diag": carried,
 	})
 	checkStruct("txnWalkScratch", reflect.TypeFor[txnWalkScratch](), map[string]string{
-		"verb": fresh, "prop": fresh, "descendants": fresh, "propSeen": fresh,
+		"verb": fresh, "prop": fresh, "descendants": fresh,
 	})
 	checkStruct("txnStagedWrites", reflect.TypeFor[txnStagedWrites](), map[string]string{
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
@@ -633,7 +633,7 @@ func TestRenewalRebuildsScalarObservations(t *testing.T) {
 		t.Fatal("missing fixture")
 	}
 	flags, ec := tx.ObjectFlags(2)
-	if ec != types.E_NONE || tx.lastValid == nil || tx.lastFlags == nil {
+	if ec != types.E_NONE || !tx.sawValid(2) || tx.lastFlags == nil {
 		t.Fatal("cold scalar observations")
 	}
 	next := tx.renewAtCurrentClock(nil)
@@ -641,7 +641,7 @@ func TestRenewalRebuildsScalarObservations(t *testing.T) {
 		t.Fatal("unchanged renewal declined")
 	}
 	defer next.Release()
-	if next.lastValid != nil || next.lastFlags != nil {
+	if next.seenValid != (seenObjects{}) || next.lastFlags != nil {
 		t.Fatal("renewal retained image pointers")
 	}
 	if got, ec := next.ObjectFlags(2); ec != types.E_NONE || got != flags || !next.Valid(2) {

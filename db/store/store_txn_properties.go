@@ -179,18 +179,14 @@ func (tx *StoreTxn) CanReusePropertyRead() bool {
 // FindProperty(objID, name), with one fetch of objID for both. A missing or
 // recycled objID returns ObjectExists's code; a property it lacks, E_PROPNF.
 func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyView, types.ErrorCode) {
-	return tx.FindLivePropertyAt(objID, name, 0)
-}
-
-// FindLivePropertyAt uses a VM operand offset to locate the same transaction
-// memo record before attempting a string-keyed lookup. Zero is the ordinary
-// lookup path and supplies no site hint.
-func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int) (PropertyView, types.ErrorCode) {
+	if view, ec, ok := tx.liveProperty(objID, name); ok {
+		return view, ec
+	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
-	prop, actualName, ec := tx.resolvePropertyFromAt(objID, obj, name, false, site)
+	prop, actualName, ec := tx.resolvePropertyFrom(objID, obj, name, false)
 	if ec != types.E_NONE {
 		return PropertyView{}, ec
 	}
@@ -201,34 +197,62 @@ func (tx *StoreTxn) FindLivePropertyAt(objID types.ObjID, name string, site int)
 // and the clear state of the receiver's slot in one object image. It depends on
 // those, not on the property's value, so the view it returns holds none.
 func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
+	if entry := tx.accessRecord(objID, name); entry != nil && entry.exists {
+		return clearStateView(entry.key, entry.prop, entry.slotClear, entry.ec)
+	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
 	if obj.anonymous {
 		prop, key, ec := tx.findPropertyFrom(objID, obj, name)
-		if ec != types.E_NONE {
-			return PropertyView{}, false, ec
-		}
-		return clearStateView(obj, key, prop)
+		return clearStateView(key, prop, slotIsClear(obj, key), ec)
 	}
-	key, first, ok := obj.properties.find(name)
-	if !ok {
+	prop, key, slotClear, ec := tx.resolveAccess(objID, obj, name, true)
+	return clearStateView(key, prop, slotClear, ec)
+}
+
+func clearStateView(key string, prop Property, slotClear bool, ec types.ErrorCode) (PropertyView, bool, types.ErrorCode) {
+	if ec != types.E_NONE {
+		return PropertyView{}, false, ec
+	}
+	prop.value = types.None
+	return prop.View(key), slotClear, types.E_NONE
+}
+
+// slotIsClear reports whether obj takes the property from an ancestor.
+// Resolution has already marked obj's slot or the missing shape.
+func slotIsClear(obj *Object, key string) bool {
+	local, exists := obj.properties.lookup(key)
+	return !exists || (!local.defined && local.clear)
+}
+
+// resolveAccess resolves name on numbered object obj for a caller that depends
+// on the property's owner, permissions and presence but not on its value, and
+// reports whether obj's own slot is clear. exists says that the transaction
+// has recorded obj's existence.
+func (tx *StoreTxn) resolveAccess(objID types.ObjID, obj *Object, name string, exists bool) (Property, string, bool, types.ErrorCode) {
+	key, first, found := obj.properties.find(name)
+	if !found {
 		key = propertyNameKey(name)
 	}
+	slotClear := !found || (!first.defined && first.clear)
 	// Follow single parents to the slot that holds the value. Anything else is
 	// left to the general walk, which makes the same marks again.
-	id, from, prop := objID, obj, first
-	for ; ok; prop, ok = from.properties.lookup(key) {
-		if !prop.clear {
-			if !tx.markPropertyAccess(id, key, prop) {
-				tx.markPropertyReadKey(id, key, prop)
+	var path [8]propWalkStep
+	steps := path[:0]
+	id, from, slot := objID, obj, first
+	for ok := found; ok; slot, ok = from.properties.lookup(key) {
+		steps = append(steps, propWalkStep{id: id, obj: from, version: slot.version, valid: true, found: true})
+		if !slot.clear {
+			if !tx.markPropertyAccess(id, key, slot) {
+				tx.markPropertyReadKey(id, key, slot)
 			}
-			view := first.View(key)
-			view.Value = types.None
-			return view, !first.defined && first.clear, types.E_NONE
+			first.value, first.clear = slot.value, false
+			tx.storeAccess(objID, name, key, steps, first, slotClear, types.E_NONE, exists)
+			return first, key, slotClear, types.E_NONE
 		}
-		tx.markPropertyReadKey(id, key, prop)
+		tx.markPropertyReadKey(id, key, slot)
 		if len(from.parents) != 1 {
 			break
 		}
@@ -237,18 +261,20 @@ func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name strin
 			break
 		}
 	}
-	prop, key, ec, _ = tx.walkPropertyFromSlot(objID, obj, key, nil, true)
-	if ec != types.E_NONE {
-		return PropertyView{}, false, ec
-	}
-	return clearStateView(obj, key, prop)
+	prop, _, ec, steps := tx.walkPropertyFromSlot(objID, obj, key, nil, true)
+	tx.storeAccess(objID, name, key, steps, prop, slotClear, ec, exists)
+	return prop, key, slotClear, ec
 }
 
-func clearStateView(obj *Object, key string, prop Property) (PropertyView, bool, types.ErrorCode) {
-	prop.value = types.None
-	// Resolution has already marked the receiver's slot or the missing shape.
-	local, exists := obj.properties.lookup(key)
-	return prop.View(key), !exists || (!local.defined && local.clear), types.E_NONE
+// storeAccess files an access-only resolution through immutable objects.
+func (tx *StoreTxn) storeAccess(objID types.ObjID, name, nameKey string, steps []propWalkStep, prop Property, slotClear bool, ec types.ErrorCode, exists bool) {
+	if tx.live() || len(tx.owned) != 0 && tx.anyPropStepOwned(steps) {
+		return
+	}
+	key := propResolveKey{objID: objID, name: name, access: true}
+	tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
+	entry, _ := tx.propResolve.find(key)
+	entry.exists, entry.slotClear = exists, slotClear
 }
 
 func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, string, types.ErrorCode) {
@@ -262,10 +288,6 @@ func (tx *StoreTxn) findPropertyFrom(objID types.ObjID, root *Object, name strin
 }
 
 func (tx *StoreTxn) resolvePropertyFrom(objID types.ObjID, root *Object, name string, preferMemo bool) (Property, string, types.ErrorCode) {
-	return tx.resolvePropertyFromAt(objID, root, name, preferMemo, 0)
-}
-
-func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name string, preferMemo bool, site int) (Property, string, types.ErrorCode) {
 	ownedRoot := len(tx.owned) != 0 && tx.owned[objID] != 0
 	var local *propertySlotLookup
 	// A direct read already has the current receiver from the existence
@@ -295,27 +317,20 @@ func (tx *StoreTxn) resolvePropertyFromAt(objID types.ObjID, root *Object, name 
 	}
 	key := propResolveKey{objID: objID, name: name}
 	if cacheable && cache != nil {
-		if entry, ok := cache.lookup(key, site); ok {
-			if !entry.current(tx, root) {
-				delete(cache.entries, key)
-				clear(cache.sites[:])
-			} else {
-				// The marks a hit would replay are already recorded: the entry
-				// was filed by the walk or replay that made them, and every path
-				// that removes a property mark drops the memo first (ForgetObject,
-				// ReseedInheritedProperties). A writer's hit, which holds a mark on
-				// every step of the path, skips the replay; a reader's hit replays
-				// as it always has.
-				if len(tx.owned) == 0 {
-					tx.replayPropSteps(entry.key, entry.steps)
-				} else {
-					isolationprobe.Note("property_writer_memo")
-				}
-				if entry.ec != types.E_NONE {
-					return Property{}, "", entry.ec
-				}
-				return entry.prop, entry.key, types.E_NONE
+		// A record that is no longer current is replaced below.
+		if entry, _ := cache.find(key); entry != nil && entry.current(tx, root) {
+			// The marks this hit depends on are already recorded: the entry
+			// was filed by the walk or replay that made them, and every path
+			// that removes a property mark drops the memo first (ForgetObject,
+			// ReseedInheritedProperties).
+			entry.exists = entry.exists || root != nil
+			if len(tx.owned) != 0 {
+				isolationprobe.Note("property_writer_memo")
 			}
+			if entry.ec != types.E_NONE {
+				return Property{}, "", entry.ec
+			}
+			return entry.prop, entry.key, types.E_NONE
 		}
 	}
 

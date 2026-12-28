@@ -11,6 +11,7 @@ import (
 
 func (slice *taskSliceExecution) bindVM(machine *vm.VM) {
 	machine.Preempt = slice.preempt
+	slice.machine = machine
 	if slice.retryState.canRetry && slice.task.playback == nil && slice.attempt < maxConflictRetryAttempts {
 		machine.ExternalIO = slice
 	}
@@ -31,6 +32,9 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 		return false
 	}
 	tx.NoteBoundary(builtin)
+	if ok {
+		s.stageInterrupted(t, tx, slice.machine)
+	}
 	if ec := tx.CommitPrefix(); ec != types.E_NONE {
 		ctx.ConflictRetryRequested = tx.ValidationFailed() || slice.taskCtx.Err() != nil
 		return false

@@ -34,6 +34,12 @@ func Parse(r io.Reader, source string) (Options, error) {
 		"ADMISSION_SYSTEM_WEIGHT":     &options.AdmissionSystemWeight,
 	}
 
+	commitLog := map[string]*int{
+		"COMMIT_LOG_INTERVAL_MS":    &options.CommitLog.IntervalMS,
+		"COMMIT_LOG_WARN_BEHIND_MS": &options.CommitLog.WarnBehindMS,
+		"COMMIT_LOG_CHECKPOINT_MIB": &options.CommitLog.CheckpointMiB,
+	}
+
 	scanner := bufio.NewScanner(r)
 	lineNumber := 0
 	for scanner.Scan() {
@@ -85,6 +91,18 @@ func Parse(r io.Reader, source string) (Options, error) {
 			*target = parsed
 			continue
 		}
+		if target := commitLog[key]; target != nil {
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return Options{}, parseError(source, lineNumber, key+" must be an integer")
+			}
+			*target = parsed
+			continue
+		}
+		if key == "COMMIT_LOG_DIRECTORY" {
+			options.CommitLog.Directory = value
+			continue
+		}
 		if key == "SQLITE_CACHE_KIB" {
 			parsed, err := strconv.Atoi(value)
 			if err != nil {
@@ -109,6 +127,10 @@ func Parse(r io.Reader, source string) (Options, error) {
 			booleanOption = &options.RespondToWaifs
 		case "CONFLICT_CENSUS":
 			booleanOption = &options.ConflictCensus
+		case "COMMIT_LOG":
+			booleanOption = &options.CommitLog.Enabled
+		case "COMMIT_LOG_IGNORE_DAMAGE":
+			booleanOption = &options.CommitLog.IgnoreDamage
 		case "WEBSOCKET_COMPRESSION":
 			booleanOption = &options.WebSocketCompression
 		default:

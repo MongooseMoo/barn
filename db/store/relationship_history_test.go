@@ -1,6 +1,8 @@
 package store
 
 import (
+	"maps"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -140,5 +142,83 @@ func assertRelationshipHistory(t *testing.T, s *Store, id types.ObjID, before *O
 	}
 	if entries[0].obj != before || entries[0].ts != objectVersion(before) {
 		t.Errorf("object #%d did not retain the original image at version %d", id, objectVersion(before))
+	}
+}
+
+func TestAncestorsListAfterOwnRecycle(t *testing.T) {
+	s := atomicityFixture(t, 1)
+	id, ec := s.DirectTxn().CreateObject([]types.ObjID{0}, 0)
+	requireNone(t, "create", ec)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	_, ec = tx.AncestorsList(id, false, types.NewObj(id))
+	requireNone(t, "ancestors", ec)
+	if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
+		t.Fatalf("recycle: %v %v", handled, ec)
+	}
+	if list, ec := tx.AncestorsList(id, false, types.NewObj(id)); ec != types.E_INVIND {
+		t.Fatalf("ancestors of a recycled object: %v %v", list, ec)
+	}
+}
+
+// A remembered HasAncestor answer always equals a new walk's, whatever the task
+// did to the hierarchy in between, and leaves the same read marks.
+func TestHasAncestorMemoMatchesWalk(t *testing.T) {
+	hits := 0
+	for seed := range uint64(300) {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		s := atomicityFixture(t, 6)
+		tx, plain := s.BeginSnapshot(0), s.BeginSnapshot(0)
+		ids := []types.ObjID{0, 1, 2, 3, 4, 5, 99}
+		pick := func() types.ObjID { return ids[len(ids)-1-rng.IntN(5)] } // recent ones, asked about often
+		for step := range 150 {
+			switch rng.IntN(24) {
+			case 0:
+				id, ec := tx.CreateObject([]types.ObjID{types.ObjID(rng.IntN(6))}, 0)
+				if ec == types.E_NONE {
+					ids = append(ids, id)
+				}
+				plain = nil
+			case 1:
+				if _, ec := tx.RecycleObject(pick()); ec == types.E_NONE {
+					plain = nil
+				}
+			case 2:
+				id, parent := pick(), pick()
+				if id == parent || s.DirectTxn().HasAncestor(parent, id) || tx.FlushStagedToLive() != types.E_NONE {
+					continue
+				}
+				plain = nil
+				if s.ChangeParents(id, []types.ObjID{parent}) == types.E_NONE {
+					tx.MarkLiveMutated()
+					tx.AdoptLiveObject(id)
+				}
+			default:
+				id, ancestor := pick(), pick()
+				if tx.ancestry != nil {
+					for _, slot := range tx.ancestry {
+						if slot.known && slot.id == id && slot.ancestor == ancestor {
+							hits++
+						}
+					}
+				}
+				got := tx.HasAncestor(id, ancestor)
+				if want := tx.walkForAncestor(id, ancestor); got != want {
+					t.Fatalf("seed %d step %d: #%d under #%d = %v, want %v", seed, step, id, ancestor, got, want)
+				}
+				if plain != nil {
+					plain.walkForAncestor(id, ancestor)
+				}
+			}
+			if plain != nil {
+				if got, want := maps.Collect(tx.parentsReads.all), maps.Collect(plain.parentsReads.all); !maps.Equal(got, want) {
+					t.Fatalf("seed %d step %d: parent reads %v, want %v", seed, step, got, want)
+				}
+			}
+		}
+		tx.Release()
+	}
+	if hits < 100 {
+		t.Fatalf("only %d repeated questions", hits)
 	}
 }

@@ -86,6 +86,12 @@ import mongoose_barn_process as barn_process
 import memory_check
 
 PROFILE_ID = "barn-linux-testdb-outbound-on"
+COMMIT_LOG_CONFIG = barn_process.ROOT / "profiles" / "barn" / "commit-log.conf"
+COMMIT_LOG_PROFILE_ID = "barn-linux-testdb-commit-log"
+# With the commit log a crash may lose only what completed this shortly before
+# it: COMMIT_LOG_INTERVAL_MS (100) and the time one write takes on a busy runner.
+COMMIT_LOG_LOSS_NS = 1_000_000_000
+COMMIT_LOG_CRASH_SECONDS = 3.0
 CONFIG = barn_process.ROOT / "profiles" / "barn" / "outbound-on.conf"
 JVM_HEAP = "-Xmx2g"  # Same bound as tests/jepsen-checkpoint/project.clj.
 # Ceiling for a post-heal/restart probe or a final observation. Not a measured
@@ -163,6 +169,15 @@ STAGE_SCHEDULE = {
                      "cut": "completed", "recovery": "checkpoint/recovery-database-restored:1"},
 }
 STOP_ENV = "BARN_ELLE_CHECKPOINT_STOP"
+
+
+def stage_stop(step, commit_log):
+    """The stop spec of a STAGE_SCHEDULE step. With the commit log, Barn writes
+    one checkpoint at start-up, before the step's own."""
+    spec = STAGE_SCHEDULE[step]
+    return f"{spec['point']}:{spec['occurrence'] + (1 if commit_log else 0)}"
+
+
 FAULT_ENV = "BARN_ELLE_FAULT"
 # Ceiling for a requested checkpoint to reach its stop point. Not measured.
 STOP_DEADLINE = 60.0
@@ -1164,6 +1179,11 @@ class _EofWatch:
         return getattr(self.sock, name)
 
 
+def sync_file(path):
+    with open(path, "rb+") as file:
+        os.fsync(file.fileno())
+
+
 def recording_transport_class(base):
     """SocketTransport keeping each raw framed reply; EOF before the frame ends raises.
 
@@ -1317,12 +1337,34 @@ def free_port():
         return probe.getsockname()[1]
 
 
+class PowerCut:
+    """Drops every byte that no sync has reached, as a power cut does. directory
+    holds a mounted LazyFS (https://github.com/dsrhaslab/lazyfs) in mnt and its
+    two FIFOs, faults.fifo and completed.fifo. LazyFS keeps renames and
+    deletions, so it does not show a missing directory sync."""
+
+    def __init__(self, directory):
+        self.databases = directory / "mnt"
+        if not os.path.ismount(self.databases):
+            raise RuntimeError(f"no LazyFS is mounted on {self.databases}")
+        self.commands = directory / "faults.fifo"
+        self.completed = os.open(directory / "completed.fifo", os.O_RDWR)
+
+    def cut(self):
+        self.commands.write_text("lazyfs::clear-cache\n")
+        if not select.select([self.completed], [], [], 60)[0]:
+            raise TimeoutError("LazyFS did not report that it dropped its cache")
+        return os.read(self.completed, 4096).decode().strip()
+
+
 class Campaign:
     def __init__(self, executable, source_db, output, transport_factory, *, server_class=None, port_source=free_port,
                  probe_deadline=PROBE_DEADLINE, seed=1, stages=(), control=None, tasks=False, effects=False,
                  receiver_class=Receiver, release_deadline=RELEASE_DEADLINE, shaped=(), dwell=0,
                  recovery_bound=RECOVERY_BOUND, pause_hold=PAUSE_HOLD, arm_deadline=ARM_DEADLINE,
-                 leak_check=False):
+                 leak_check=False, commit_log=False, power_cut=None):
+        self.commit_log = commit_log
+        self.power_cut = None if power_cut is None else PowerCut(power_cut)
         self.executable, self.output = executable, output
         self.recovery_bound, self.pause_hold, self.arm_deadline = recovery_bound, pause_hold, arm_deadline
         self.armed_transport = None         # the client transport kind the next transaction applies
@@ -1350,7 +1392,8 @@ class Campaign:
         self.last_checkpoint_seconds = None
         self.transport_factory = transport_factory
         self.server_class = server_class or (lambda *args, **kwargs: barn_process.OwnedBarnServer(
-            *args, config=CONFIG, profile_id=PROFILE_ID, **kwargs))
+            *args, config=COMMIT_LOG_CONFIG if commit_log else CONFIG,
+            profile_id=COMMIT_LOG_PROFILE_ID if commit_log else PROFILE_ID, **kwargs))
         self.port_source = port_source
         self.probe_deadline = probe_deadline
         self.lock = threading.Lock()        # guards live, touched, fault_seq, active_fault
@@ -1666,11 +1709,13 @@ class Campaign:
     @staticmethod
     def _copy_pair(database, sidecar, sha256, sidecar_sha256, target):
         shutil.copyfile(database, target)
+        sync_file(target)
         if barn_process.bench.sha256_file(target) != sha256:
             raise RuntimeError("generation database copy does not match its verified source")
         if sidecar is not None:
             copied = Path(str(target) + ".waifids")
             shutil.copyfile(sidecar, copied)
+            sync_file(copied)
             if barn_process.bench.sha256_file(copied) != sidecar_sha256:
                 raise RuntimeError("generation WAIF identity copy does not match its verified source")
 
@@ -1688,6 +1733,9 @@ class Campaign:
         run_dir = self.output / f"gen-{generation:03d}"
         run_dir.mkdir()
         database = run_dir / "input.db"
+        if self.power_cut is not None:
+            (self.power_cut.databases / run_dir.name).mkdir()
+            database = self.power_cut.databases / run_dir.name / "input.db"
         extra = {}
         if restart is None:
             self._copy_pair(source["database"], source["waif_identities"], source["database_sha256"],
@@ -1702,12 +1750,15 @@ class Campaign:
                 self._copy_pair(restart["database"], sidecar, pair["database"], pair["waif_identities"], database)
         if restart is not None and restart.get("recovery_stop"):
             self.recovery_stop(generation, database, restart)
+        if restart is not None and self.commit_log:
+            database = Path(restart["crashed_database"])
+            barn_process.adopt_checkpoint(self.executable, database)
         environment = self.environment()
         if self.next_stage < len(self.stages):
             step = self.stages[self.next_stage]
             self.next_stage += 1
             self.armed[generation] = step
-            environment[STOP_ENV] = f"{STAGE_SCHEDULE[step]['point']}:{STAGE_SCHEDULE[step]['occurrence']}"
+            environment[STOP_ENV] = stage_stop(step, self.commit_log)
         if environment:
             extra["environment"] = environment
         port = self.port_source()
@@ -1785,12 +1836,18 @@ class Campaign:
         self.capture_memory("resumed")
         return {"generation": self.generation}
 
+    def kill(self):
+        result = self.server.crash()
+        if self.power_cut is not None:
+            result["power_cut"] = self.power_cut.cut()
+        return result
+
     def crash(self):
         generation = self.generation
         self.observe("crash")
         self._quiesce()
         self.capture_memory("pre-crash")
-        result = self.server.crash()
+        result = self.kill()
         self.record({"event": "crash", "generation": generation, "result": result})
         return {"crashed": generation, "generation": self.launch("crash")}
 
@@ -1890,6 +1947,8 @@ class Campaign:
             self.server.resume()
         self.observe("checkpoint-crash")
         span = DELAY_SPAN * (self.last_checkpoint_seconds if self.last_checkpoint_seconds else FIRST_DELAY_SECONDS)
+        if self.commit_log and self.random.random() < 0.5:
+            span = COMMIT_LOG_CRASH_SECONDS     # after the checkpoint, so the log holds commits
         delay = self.random.uniform(0, span)
         seq, boundary = self._request_checkpoint("crash", delay_seconds=delay, delay_span_seconds=span)
         time.sleep(delay)
@@ -1911,7 +1970,7 @@ class Campaign:
         for _ in range(spec["occurrence"] - 1):
             self.live_checkpoint()
         self.observe("checkpoint-crash")
-        requested = f"{spec['point']}:{spec['occurrence']}"
+        requested = stage_stop(step, self.commit_log)
         seq, boundary = self._request_checkpoint("stage", stage=step, requested_stop=requested)
         try:
             stopped = self.server.wait_stop(boundary, requested, STOP_DEADLINE)
@@ -1934,9 +1993,9 @@ class Campaign:
         except Exception as error:
             log = {"unavailable": f"{type(error).__name__}: {error}"}
         self.record(dict(stop, event="checkpoint-stop", generation=generation, seq=seq, stopped_ns=stopped_ns,
-                         artifacts=artifacts, log=log))
+                         artifacts=artifacts, log=log, commit_log=self.commit_log))
         self.capture_memory("stopped-checkpoint")
-        result = self.server.crash()
+        result = self.kill()
         forensic = barn_process.preserve_artifacts(database, self.output / f"gen-{generation:03d}-forensic")
         if artifacts["output"] is not None or artifacts["journal"] is not None:
             restart = {"kind": "interrupted-checkpoint-output", "database": str(Path(str(database) + ".new"))}
@@ -2116,7 +2175,7 @@ class Campaign:
         stopped = server.start_until_stop(restart["recovery_stop"], STOP_DEADLINE)
         crashed = Path(restart["crashed_database"])
         artifacts = barn_process.checkpoint_artifacts(crashed)
-        result = server.crash()
+        result = self.kill()
         forensic = barn_process.preserve_artifacts(crashed, self.output / f"gen-{generation:03d}-recovery-forensic")
         self.record(dict(stopped, event="recovery-stop", generation=generation,
                          crashed_generation=restart["generation"], seq=restart["seq"], artifacts=artifacts,
@@ -2841,6 +2900,16 @@ def snapshot_checks(lifecycle, journal):
             cuts.append({"name": f"pending checkpoint {seq}", "pair": pair,
                          "request_ns": request["boundary"]["signal_ns"], "ack_ns": None})
         matching = [cut for cut in cuts if cut["pair"] == recovered]
+        if stop.get("commit_log") and expected == recovered:
+            # The log goes on where whichever pair was recovered ends. That can
+            # be the start-up checkpoint, which no request asked for.
+            matching = [{"name": "commit log", "pair": recovered, "ack_ns": None,
+                         "request_ns": stop["stopped_ns"] - COMMIT_LOG_LOSS_NS}]
+            lost = [txn["complete_ns"] for txn in epoch_transactions(journal, generation)
+                    if txn["type"] == "ok" and txn["writes"] and observation.get("rows") is not None
+                    and not all(item in dict(zip(observation["keys"], observation["rows"])).get(key, ())
+                                for key, item in txn["writes"])]
+            row["lost_ms"] = max(0, stop["stopped_ns"] - min(lost)) / 1e6 if lost else 0
         row["candidate_cuts"] = [cut["name"] for cut in matching]
         if not matching:
             find(row, RECOVERY, "no-permitted-cut", f"{where}: recovered pair {recovered} matches no permitted cut "
@@ -2882,7 +2951,10 @@ def snapshot_checks(lifecycle, journal):
 
 
 def _table_cut(name, recovery):
-    """Whether a selected cut name is the plan table's cut kind for a stage step."""
+    """Whether a selected cut name is the plan table's cut kind for a stage step.
+    With the commit log it is always the log's end, wherever the crash was."""
+    if name == "commit log":
+        return True
     return {"unchanged input": name == "unchanged input",
             "completed": name.startswith("completed checkpoint"),
             "pending": name.startswith("pending checkpoint")}[recovery]
@@ -2907,7 +2979,7 @@ def stage_coverage(lifecycle, selected, recoveries):
     second = {row.get("seq"): row for row in lifecycle if row.get("event") == "recovery-stop"}
     for step in STAGE_SCHEDULE:
         spec = STAGE_SCHEDULE[step]
-        requested = f"{spec['point']}:{spec['occurrence']}"
+        requested = stage_stop(step, (stops.get(step) or {}).get("commit_log"))
         row = {"stage": step, "requested": requested, "plan_cut": spec["cut"]}
         rows.append(row)
         if step not in selected:
@@ -4117,7 +4189,8 @@ def run_campaign(args, output):
                         stages=args.stages, control=args.control, tasks=args.tasks,
                         effects="effects" in args.workloads,
                         shaped=[name for name in args.workloads if name in SHAPED], dwell=args.dwell,
-                        leak_check=args.leak_check)
+                        leak_check=args.leak_check, commit_log=args.commit_log,
+                        power_cut=args.power_cut)
     adapter = None
     try:
         (output / "provenance.json").write_text(json.dumps(provenance(args, output), indent=2, default=str) + "\n",
@@ -4178,6 +4251,12 @@ def main(argv=None):
                              "generation's first live checkpoint, release them after the restart's recovery read")
     parser.add_argument("--leak-check", action="store_true",
                         help="capture native goroutine leak, heap, stacks and process resources per generation")
+    parser.add_argument("--commit-log", action="store_true",
+                        help="run Barn with COMMIT_LOG on: a crash may lose only the last "
+                             f"{COMMIT_LOG_LOSS_NS // 1_000_000} ms, whatever checkpoint was published last")
+    parser.add_argument("--power-cut", type=Path, metavar="DIR",
+                        help="keep the databases on the LazyFS mounted on DIR/mnt and drop what is not synced at "
+                             "every kill (see PowerCut)")
     parser.add_argument("--dwell", type=int, default=0,
                         help="string_hash calls over a 1 MiB string (about 1.7 ms each) between each "
                              "authority/topology verb's reads and writes, so concurrent transactions overlap "
@@ -4252,7 +4331,8 @@ def main(argv=None):
     print(f"checkpoint-crash stages: {results.get('checkpoint_stages')}", flush=True)
     for row in results.get("recoveries", []):
         print(f"recovery after generation {row['generation']} (stage {row.get('stage')}): "
-              f"{row.get('selected_cut', row.get('skipped', 'no permitted cut'))}", flush=True)
+              f"{row.get('selected_cut', row.get('skipped', 'no permitted cut'))}"
+              + (f", lost the last {row['lost_ms']:.0f} ms" if "lost_ms" in row else ""), flush=True)
     for row in results.get("tasks", []):
         print(f"task plant {row['plant']} ({row['point']}, generation {row['generation']}): launches "
               f"{[(item['generation'], item['status']) for item in row['launches']]}, releases "

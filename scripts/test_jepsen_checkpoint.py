@@ -1149,6 +1149,24 @@ class SnapshotOracleTests(unittest.TestCase):
         case.journal[-1]["error"] = {"kind": "native-error"}
         self.assertClean(case.build(F, rows={1: [1, 2, 3], 2: []}, keys=(1, 2)))
 
+    def logged(self, rows, stopped_ns):
+        case = self.lawful()
+        case.build(A, rows=rows)
+        stop = next(row for row in case.lifecycle if row["event"] == "checkpoint-stop")
+        stop.update(commit_log=True, stopped_ns=stopped_ns)
+        return jc.snapshot_checks(case.lifecycle, case.journal)
+
+    def test_the_commit_log_may_lose_only_what_just_completed(self):
+        # Operation 2 completed at 260, after the last checkpoint.
+        row = self.assertClean(self.logged({1: [1, 2]}, 260 + 2 * jc.COMMIT_LOG_LOSS_NS))
+        self.assertEqual((row["selected_cut"], row["lost_ms"]), ("commit log", 0))
+        row = self.assertClean(self.logged({1: [1]}, 260 + 5_000_000))
+        self.assertEqual((row["selected_cut"], row["lost_ms"]), ("commit log", 5))
+        found = self.messages(self.logged({1: [1]}, 261 + jc.COMMIT_LOG_LOSS_NS), jc.CORRECTNESS)
+        self.assertEqual(found, ["checkpoint-crash of generation 0: no permitted cut fits; as commit log: "
+                                 "operation 2 completed before the checkpoint request; its writes [(1, 2)] "
+                                 "are missing"])
+
     def test_mixed_snapshot_cut_fits_neither_checkpoint(self):
         case = self.lawful()
         case.txn([["append", 2, 5]], send=210, complete=220)  # between A's acknowledgment and F's request
@@ -2304,7 +2322,7 @@ class TransportCheckTests(unittest.TestCase):
         (root / "barn").write_bytes(b"")
         (root / "jepsen.jar").write_bytes(b"")
         args = SimpleNamespace(barn=root / "barn", db=root / "db", seed=1, stages=[], control=None, tasks=False,
-                               workloads=["smoke"], dwell=0, leak_check=False, java="java",
+                               workloads=["smoke"], dwell=0, leak_check=False, commit_log=False, power_cut=None, java="java",
                                jepsen_jar=root / "jepsen.jar", phase1=0, phase3=0, phase_live=0, rate=1,
                                phase_transport=20, transport_kinds=["pause"], stage_seconds=10, concurrency=1,
                                jepsen_timeout=1)

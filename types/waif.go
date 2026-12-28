@@ -160,6 +160,21 @@ func (v Value) SetLoadedWaifLayout(layout *WaifLayout) {
 	w.layout = layout
 }
 
+// SetLoadedWaifImage replaces everything a restored WAIF was loaded with but
+// its identity and owner.
+func (v Value) SetLoadedWaifImage(class ObjID, properties map[string]Value, layout *WaifLayout) {
+	w := v.waifRep()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.domain != nil {
+		panic("SetLoadedWaifImage on store-owned WAIF")
+	}
+	w.class, w.layout, w.properties = class, layout, nil
+	for name, value := range properties {
+		w.setLocked(name, value)
+	}
+}
+
 func (w *waifRep) setLocked(name string, value Value) {
 	if w.properties == nil {
 		w.properties = make(map[string]Value)

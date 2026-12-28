@@ -15,6 +15,19 @@ three seeds, five times the phases and twice the rate.
   (`.github/actions/elle-cli`, serializable), and checks the recovered ledger
   against each explicit checkpoint baseline.
 
+With `--commit-log` Barn runs profile `barn-linux-testdb-commit-log`. Half of the
+crashes then come up to 3 s after the checkpoint request instead of near it, the
+restart renames the published checkpoint to the input name as an operator does,
+and the recovered world must hold every transaction acknowledged more than one
+second before the stop, whichever checkpoint was published last. All other rules
+of the snapshot oracle, the task checks and the stage schedule apply unchanged.
+
+With `--power-cut DIR` the databases are on a [LazyFS](https://github.com/dsrhaslab/lazyfs)
+mounted on `DIR/mnt`, and every kill also drops the bytes no sync has reached.
+LazyFS keeps renames and deletions, so a missing directory sync does not show.
+Its configuration names `DIR/faults.fifo` as `fifo_path` and `DIR/completed.fifo`
+as `fifo_path_completed`.
+
 `--workloads` selects the row families the clients mix (default `smoke`; the
 ordinary CI campaign runs `smoke,props,keyed,effects,authority,topology`). Each family has its own Elle list-append generator
 over its own key range (`FAMILIES` in `scripts/jepsen_checkpoint.py`, passed to

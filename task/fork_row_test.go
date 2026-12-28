@@ -72,7 +72,7 @@ func BenchmarkQueuedForkRows(b *testing.B) {
 	const count = 4000
 	tasks := make([]*State, count)
 	for i := range tasks {
-		tasks[i] = &State{ID: int64(i) + 1, Kind: TaskForked, IsForked: true, Programmer: 10, VerbName: "tick",
+		tasks[i] = &State{ID: int64(i) + 1, Kind: TaskForked, Status: TaskQueued, IsForked: true, Programmer: 10, VerbName: "tick",
 			ForkInfo: &types.ForkInfo{Variables: map[string]types.Value{"a": types.NewStr("a"), "b": types.NewInt(4)}}}
 	}
 	for _, keep := range []bool{false, true} {

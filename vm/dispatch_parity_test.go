@@ -1,9 +1,11 @@
 package vm
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/coverage"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -61,6 +63,20 @@ var dispatchParityCorpus = []struct {
 	{"break_continue", "c = 0; for i in [1..50]; if (i == 10) break; endif; if (i % 2) continue; endif; c = c + i; endfor; return c;"},
 	{"try_in_loop", "c = 0; for i in [1..10]; try; c = c + i / (i - 5); except (E_DIV); c = c - 1; endtry; endfor; return c;"},
 	{"return_in_loop", "for i in [1..100]; if (i == 42) return i; endif; endfor; return -1;"},
+	{"comment_statements", `"one"; "two"; x = 1; "three"; return x;`},
+	{"equality_types", `v = {1, 1.0, #1, E_TYPE, "a", "A", {1, "b"}, {1, "B"}, [1 -> 2], true}; r = {}; for a in (v) for b in (v) r = {@r, a == b, a != b}; endfor endfor return r;`},
+	{"membership", "v = {1, 1.0, #1, E_TYPE, \"a\", {\"B\"}, [1 -> 2]}; r = {}; for a in ({@v, \"A\", {\"b\"}, 7, \"z\"}) r = {@r, a in v, a in {}, a in [\"k\" -> a]}; endfor return {r, \"b\" in \"abc\", `1 in 2 ! E_TYPE'};"},
+	{"splice_operand", "x = {1, 2}; return {max(@x), {@x, 3}, `max(@3) ! E_TYPE'};"},
+	{"catch_expressions", "r = {}; for i in [1..5] r = {@r, `1 / 0 ! E_DIV => i', `1 / 0 ! ANY', `1 / 0 ! E_TYPE, E_DIV => 2', `i ! E_DIV'}; endfor return r;"},
+	{"catch_computed_codes", "c = {E_DIV}; r = {}; for i in [1..3] r = {@r, `1 / 0 ! @c => i'}; endfor return r;"},
+	{"try_named_and_nested", `r = {}; try try x = 1 / 0; except (E_TYPE) r = 1; endtry except e (E_DIV, E_RANGE) r = {e[1], e[2]}; endtry return r;`},
+	{"try_two_clauses", `try x = 1 / 0; except (E_TYPE) return 1; except e (ANY) return e[1]; endtry`},
+	{"scatter", `r = {}; for v in ({{1, 2}, {3, 4}}) {a, b} = v; r = {@r, b, a}; endfor {a, ?b = 9, @c} = {1}; {d, ?e = 8, @f} = {1, 2, 3, 4}; {g} = {{5}}; return {r, a, b, c, d, e, f, g};`},
+	{"scatter_value_and_repeat", `v = {1, 2}; x = ({a, a} = v); {v, b} = v; return {x, a, v, b};`},
+	{"scatter_count_error", `v = {1}; {a, b} = v; return a;`},
+	{"scatter_type_error", "a = 5; v = 1; x = `({a, b} = v) ! ANY'; return {x, a};"},
+	{"loop_setup_reuse", `r = {}; for i in [1..3] for x in ({i, {i}}) for y in ({}) r = 0; endfor r = {@r, x}; endfor endfor for x in ("ab") r = {@r, x}; endfor return r;`},
+	{"loop_over_scalar", `for x in (5) return 1; endfor return 2;`},
 }
 
 type parityState struct {
@@ -313,6 +329,51 @@ func TestDispatchFastPathTickLimitExact(t *testing.T) {
 			}
 			if m.Context.TicksRemaining != 0 {
 				t.Fatalf("context TicksRemaining = %d, want 0", m.Context.TicksRemaining)
+			}
+		})
+	}
+}
+
+// Line coverage sends every instruction to the generic path of the same loop,
+// which tests the tick budget too, so stopping at every tick pins where each
+// fast path charges and what it has done by then.
+func TestDispatchFastPathStopsAtEveryTick(t *testing.T) {
+	run := func(t *testing.T, code string, limit int64, generic bool) (types.Result, *VM, *StackFrame) {
+		m, compile := newParityVM(t)
+		prog := compile(code)
+		m.TickLimit = limit
+		if generic {
+			m.Context.Coverage = new(coverage.Recording)
+		}
+		m.beginProgram(prog)
+		frame := m.frame
+		return m.executeLoop(), m, frame
+	}
+	for _, c := range dispatchParityCorpus {
+		_, whole, _ := run(t, c.code, 1<<40, true)
+		if whole.Ticks > 300 {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			for limit := int64(1); limit <= whole.Ticks+1; limit++ {
+				fast, fastVM, fastFrame := run(t, c.code, limit, false)
+				slow, slowVM, slowFrame := run(t, c.code, limit, true)
+				if fast.Flow != slow.Flow || fast.Error != slow.Error || fast.Reason != slow.Reason || fast.Val.String() != slow.Val.String() {
+					t.Fatalf("limit %d: result differs: fast=%+v slow=%+v", limit, fast, slow)
+				}
+				if fastVM.Ticks != slowVM.Ticks || fastVM.SP != slowVM.SP || len(fastVM.Frames) != len(slowVM.Frames) {
+					t.Fatalf("limit %d: ticks, stack or frames differ: fast=%d/%d/%d slow=%d/%d/%d", limit,
+						fastVM.Ticks, fastVM.SP, len(fastVM.Frames), slowVM.Ticks, slowVM.SP, len(slowVM.Frames))
+				}
+				if fastFrame.IP != slowFrame.IP || !reflect.DeepEqual(fastFrame.ExceptStack, slowFrame.ExceptStack) {
+					t.Fatalf("limit %d: stopped at %d with handlers %v, want %d with %v", limit,
+						fastFrame.IP, fastFrame.ExceptStack, slowFrame.IP, slowFrame.ExceptStack)
+				}
+				for i := range fastFrame.Locals {
+					if fastFrame.Locals[i].String() != slowFrame.Locals[i].String() {
+						t.Fatalf("limit %d: local %d = %v, want %v", limit, i, fastFrame.Locals[i], slowFrame.Locals[i])
+					}
+				}
 			}
 		})
 	}

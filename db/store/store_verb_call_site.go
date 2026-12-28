@@ -29,9 +29,11 @@ import (
 // shared by every task can retain immutable walk descriptors, never a verb,
 // object image, transaction, read mark or Store.
 
-// A call site now identifies an instruction, not a shared name. Allow a
-// wider working set before two distinct instructions evict each other.
-const verbSiteSlots = 128
+// A call site identifies an instruction. Slots come from a process-wide
+// counter, so sites that run together collide by chance. On the real workload
+// 128 slots missed 27% of lookups, 256 23%, and 4096 still 17%: the rest are
+// first uses in a slice.
+const verbSiteSlots = 256
 
 // VerbCallSite names one verb call instruction. Two descriptors survive
 // suspension and are checked against the actual name and receiver as well as
@@ -100,15 +102,11 @@ func (tx *StoreTxn) releaseVerbSites() {
 	}
 }
 
-// CallTarget holds one dispatch result within the current slice. Reuse the
-// owner's scalar read only if this transaction has already observed it.
-// Cold calls read the owner after compilation and the stack limit check,
-// so a refused activation still records exactly the original dependencies.
+// CallTarget holds one dispatch result within the current slice. Resolving it
+// does not read the verb's owner.
 type CallTarget struct {
-	Verb        VerbView
-	Definer     types.ObjID
-	KnownWizard bool
-	Wizard      bool
+	Verb    VerbView
+	Definer types.ObjID
 }
 
 // ResolveCallAt distinguishes an invalid receiver (eligible for obj_proto)
@@ -122,11 +120,8 @@ func (tx *StoreTxn) ResolveCallAt(site *VerbCallSite, objID types.ObjID, name st
 	if err != nil {
 		return types.E_VERBNF
 	}
-	*result = CallTarget{Verb: verb.View(), Definer: definer}
-	if owner := tx.lastFlags; owner != nil && owner.id == verb.owner && tx.owned[verb.owner] == 0 {
-		result.KnownWizard = true
-		result.Wizard = owner.flags.Has(FlagWizard)
-	}
+	verb.viewInto(&result.Verb)
+	result.Definer = definer
 	return types.E_NONE
 }
 
@@ -152,7 +147,7 @@ func (tx *StoreTxn) markedVerb(local *verbResolveEntry) *Verb {
 		return nil
 	}
 	last := tx.store.dispatch.shapeChangeTS.Load()
-	if last > tx.readTS || last > local.memo.checkedThrough.Load() {
+	if last != local.provenAt && (last > tx.readTS || last > local.memo.checkedThrough.Load()) {
 		return nil
 	}
 	return local.verb
@@ -163,7 +158,7 @@ func (tx *StoreTxn) markedVerb(local *verbResolveEntry) *Verb {
 // speculative read. Parent calls use the defining object as the lookup key.
 func (tx *StoreTxn) MarkedCall(site *VerbCallSite, id types.ObjID, name string, parent bool) (sourcekey.Key, types.ObjID, bool) {
 	if site != nil && tx.verbSites != nil && tx.diag == nil && (tx.meta == nil || tx.meta.replayReads == nil) &&
-		(parent || (tx.lastValid != nil && tx.lastValid.id == id && tx.owned[id] == 0)) {
+		(parent || tx.sawValid(id)) {
 		key := verbResolveKey{objID: id, name: name, requireExecute: true, parentOnly: parent}
 		record := tx.verbSite(site, key)
 		if record.site == site && record.gen == tx.verbResolveGen && record.key == key && tx.verbMemoActive(key) {
@@ -210,21 +205,36 @@ func (tx *StoreTxn) findVerbAt(site *VerbCallSite, key verbResolveKey) (*Verb, t
 		}
 		return tx.resolveVerbByWalk(key, true)
 	}
-	if tx.verbMemoActive(key) && tx.store != nil && tx.verbResolve[key].walk == nil {
-		for i := range site.paths {
-			path := site.paths[i].Load()
-			if path != nil && path.domain == tx.store.dispatchDomain && path.key == key {
-				// A different slice must acquire its own marks. Respect any
-				// repeated lookup already recorded through another instruction.
-				local := tx.verbResolve[key]
-				if local.memo == nil {
+	if tx.store != nil && tx.verbMemoActive(key) {
+		// Another instruction, or this one before a second site took its
+		// slot, may already have resolved the key in this transaction.
+		local := tx.verbResolve[key]
+		known := local.memo != nil
+		if known {
+			if v := tx.markedVerb(&local); v != nil {
+				*record = verbSiteRecord{site: site, gen: tx.verbResolveGen, key: key, local: local}
+				return v, local.definer, nil
+			}
+		} else if local.walk == nil {
+			for i := range site.paths {
+				path := site.paths[i].Load()
+				if path != nil && path.domain == tx.store.dispatchDomain && path.key == key {
+					// A different slice must acquire its own marks.
 					local.memo = path.memo
-					if verb, definer, next, err, ok := tx.lookupVerbDispatchMemo(key, local); ok {
-						*record = verbSiteRecord{site: site, gen: tx.verbResolveGen, key: key, local: next}
-						return verb, definer, err
-					}
+					break
 				}
-				break
+			}
+		}
+		if local.memo != nil {
+			if verb, definer, next, err, ok := tx.lookupVerbDispatchMemo(key, local); ok {
+				if known {
+					site.remember(tx.store.dispatchDomain, key, next.memo)
+				}
+				*record = verbSiteRecord{site: site, gen: tx.verbResolveGen, key: key, local: next}
+				return verb, definer, err
+			}
+			if known {
+				return tx.resolveVerbByWalk(key, true)
 			}
 		}
 	}

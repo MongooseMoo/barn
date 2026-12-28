@@ -403,6 +403,7 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	}
 	if parentTxn != nil {
 		parentTxn.StageTaskRow(taskID, dbstore.TaskRow{Owner: programmer, Status: dbstore.TaskRowRunning, By: parent.ID})
+		s.stageForked(t, parentTxn)
 	}
 	if parent != nil {
 		parent.CreatedForks = append(parent.CreatedForks, taskID)

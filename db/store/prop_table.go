@@ -150,6 +150,31 @@ func (t propTable) lookup(key string) (Property, bool) {
 	return slot.prop, ok
 }
 
+// slotHint is where a name sits in a shape. Objects rarely change shape, so a
+// memoized walk can reach a slot of the same object again without hashing the
+// name. The zero slotHint matches no table.
+type slotHint struct {
+	shape *propShape
+	index int32
+}
+
+func (t propTable) hint(key string) slotHint {
+	if t.s != nil {
+		if i, ok := t.s.baseIndex(key); ok {
+			return slotHint{shape: t.s.base.shape, index: i}
+		}
+	}
+	return slotHint{}
+}
+
+// lookupHinted is lookup given an earlier hint for the same key.
+func (t propTable) lookupHinted(key string, hint slotHint) (Property, bool) {
+	if hint.shape != nil && t.s != nil && t.s.base != nil && t.s.base.shape == hint.shape {
+		return t.s.lookupBase(hint.index)
+	}
+	return t.lookup(key)
+}
+
 func (s *propState) lookupBase(i int32) (Property, bool) {
 	if slot, found := s.set.lookup(i); found {
 		return slot.prop, !slot.removed

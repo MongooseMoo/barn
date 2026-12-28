@@ -94,6 +94,115 @@ func (c *lowerer) planPresence(n *ir.BuiltinCallExpr, id int) {
 	}
 }
 
+// planLookup plans the property read of x.p:get(key, default). Which verb that
+// calls is known only when it runs, so the VM follows the plan only when the
+// verb's program is an EntryLookup. Nothing between the read and the call may
+// run other code, which could change the verb or the map's prototype.
+func (c *lowerer) planLookup(n *ir.VerbCallExpr) *slotop.Plan {
+	p, ok := n.Expr.(*ir.PropertyExpr)
+	if !ok || p.Property == "" || canonicalIdentifier(n.Verb) != "GET" || len(n.Args) != 2 || !runsNoCode(n.Args[1]) {
+		return nil
+	}
+	return c.plan(p, slotop.Plan{Kind: slotop.Lookup, Builtin: c.registry["MAPHASKEY"] + 1, Typeof: c.registry["TYPEOF"] + 1}, n.Args[0])
+}
+
+// runsNoCode reports whether e can neither call anything nor assign anything.
+func runsNoCode(e ir.Expr) bool {
+	switch n := e.(type) {
+	case *ir.LiteralExpr, *ir.IdentifierExpr:
+		return true
+	case *ir.PropertyExpr:
+		return n.Property != "" && runsNoCode(n.Expr)
+	case *ir.ListExpr:
+		for _, item := range n.Elements {
+			if !runsNoCode(item) {
+				return false
+			}
+		}
+		return true
+	case *ir.MapExpr:
+		return len(n.Pairs) == 0
+	}
+	return false
+}
+
+// isEntryLookup recognizes a verb body that starts, after any comments, with
+//
+//	{k, d} = args;
+//	if (typeof(k) != LIST)
+//	  return maphaskey(this, k) ? this[k] | d;
+//	endif
+//
+// or with the same return outside an if. Whatever follows does not run for a
+// key that is not a list.
+func isEntryLookup(stmts []ir.Stmt) bool {
+	next := func() ir.Stmt {
+		for len(stmts) > 0 {
+			s := stmts[0]
+			stmts = stmts[1:]
+			if e, ok := s.(*ir.ExprStmt); ok {
+				if _, comment := e.Expr.(*ir.LiteralExpr); comment {
+					continue
+				}
+			}
+			return s
+		}
+		return nil
+	}
+	is := func(e ir.Expr, name string) bool {
+		id, ok := e.(*ir.IdentifierExpr)
+		return ok && canonicalIdentifier(id.Name) == name
+	}
+	a := plainAssignment(next())
+	if a == nil || !is(a.Value, "ARGS") {
+		return false
+	}
+	t, ok := a.Target.(*ir.DestructuringTarget)
+	if !ok || len(t.Bindings) != 2 {
+		return false
+	}
+	first, ok1 := t.Bindings[0].(*ir.RequiredBinding)
+	second, ok2 := t.Bindings[1].(*ir.RequiredBinding)
+	if !ok1 || !ok2 {
+		return false
+	}
+	key, def := canonicalIdentifier(first.Name), canonicalIdentifier(second.Name)
+	if key == def {
+		return false
+	}
+	for _, name := range []string{key, def} {
+		if name == "THIS" || name == "LIST" {
+			return false
+		}
+	}
+	s := next()
+	if branch, ok := s.(*ir.IfStmt); ok {
+		test, ok := branch.Condition.(*ir.BinaryExpr)
+		if !ok || test.Operator != ir.BinaryNotEqual || !is(test.Right, "LIST") {
+			return false
+		}
+		call, ok := test.Left.(*ir.BuiltinCallExpr)
+		if !ok || canonicalIdentifier(call.Name) != "TYPEOF" || len(call.Args) != 1 || !is(call.Args[0], key) || len(branch.Body) != 1 {
+			return false
+		}
+		s = branch.Body[0]
+	}
+	ret, ok := s.(*ir.ReturnStmt)
+	if !ok {
+		return false
+	}
+	choice, ok := ret.Value.(*ir.TernaryExpr)
+	if !ok || !is(choice.ElseExpr, def) {
+		return false
+	}
+	call, ok := choice.Condition.(*ir.BuiltinCallExpr)
+	if !ok || canonicalIdentifier(call.Name) != "MAPHASKEY" || len(call.Args) != 2 || !is(call.Args[0], "THIS") || !is(call.Args[1], key) {
+		return false
+	}
+	read, ok := choice.ThenExpr.(*ir.IndexExpr)
+	return ok && is(read.Expr, "THIS") && is(read.Index, key)
+}
+
 // planCondition plans the property reads of e, of which only the truth is used.
 func (c *lowerer) planCondition(e ir.Expr) {
 	for {

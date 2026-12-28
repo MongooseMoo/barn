@@ -98,7 +98,11 @@ type Descriptor struct {
 	// suspends, pushes a frame, calls a verb or charges ticks, and does not
 	// depend on the caller's line or remaining ticks. A Pure builtin is
 	// repeatable without the mark.
-	Repeatable  bool
+	Repeatable bool
+	// Frameless marks a repeatable call that depends only on its arguments,
+	// the task's Context and the transaction, never on the activation stack.
+	// The VM may run it for a verb that has no frame of its own.
+	Frameless   bool
 	Capability  config.Capabilities
 	unavailable bool
 	// Like Pure except for the runtime options and output quotas in the
@@ -123,6 +127,7 @@ func (d Descriptor) withCapability(capability config.Capabilities) Descriptor {
 }
 func (d Descriptor) hidden() Descriptor     { d.Visibility = Hidden; return d }
 func (d Descriptor) repeatable() Descriptor { d.Repeatable = true; return d }
+func (d Descriptor) frameless() Descriptor  { d.Frameless = true; return d.repeatable() }
 func (d Descriptor) uncached() Descriptor   { d.skipMemo = true; return d }
 func (d Descriptor) memoized() Descriptor {
 	d.memoImplementation = d.Implementation

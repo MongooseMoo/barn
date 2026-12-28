@@ -21,6 +21,7 @@ import (
 // taskSliceExecution carries the execution lease's state across attempts.
 // The slice owns the cleanup; an attempt can replace its context and VM.
 type taskSliceExecution struct {
+	machine              *vm.VM // the VM of this attempt
 	runtime              *Runtime
 	task                 *Task
 	attempt              int
@@ -393,6 +394,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			return false, context.Canceled
 		}
 		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
+		if result.Flow == types.FlowSuspend {
+			s.stageSuspended(t, ctx.StoreTxn, slice.bcVM)
+		}
 	}
 	committed := true
 	if ctx.StoreTxn.HasWrites() || result.Flow == types.FlowAbortAttempt {

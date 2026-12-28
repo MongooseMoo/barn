@@ -166,7 +166,8 @@ jobs:
       # its argv): five times the PR phases
       # (1350 s of clients) at twice the rate, with more clients and a longer
       # dwell, all seven transport kinds (the default). About 30 minutes per
-      # seed; the PR campaign takes 6.6 minutes for 270 s of phases.
+      # seed. One more run has the commit log on and spends its time on crashes.
+      # The PR campaign takes 6.6 minutes for 270 s of phases.
       - name: Run campaign
         env:
           ELLE_JAR: ${{ steps.checker.outputs.jar }}
@@ -192,6 +193,9 @@ jobs:
                     --phase1 300 --phase3 450 --phase-live 300 --phase-transport 300 \
                     --output "jepsen-evidence/seed-$seed" --jepsen-timeout 3600 || status=1
                 done
+                run "${lane[@]}" --commit-log --seed "$first" --rate 60 --concurrency 16 --dwell 4 \
+                  --phase1 60 --phase3 60 --phase-live 600 --phase-transport 60 \
+                  --output jepsen-evidence/commit-log --jepsen-timeout 3600 || status=1
               else
                 run "${lane[@]}" --rate 30 --dwell 1 \
                   --phase-transport 60 --output jepsen-evidence --jepsen-timeout 600 || status=1

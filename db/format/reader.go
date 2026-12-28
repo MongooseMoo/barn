@@ -56,6 +56,9 @@ type Database struct {
 	// attaching verb programs, without putting them in the numbered object map.
 	loadedAnonymous map[types.ObjID]*store.ObjectBuilder
 
+	// log is set while a commit log is applied to this Database.
+	log *logReplay
+
 	// propPool interns the shared property bases of the loaded objects. The
 	// store keeps it so objects created later share the same bases.
 	propPool *store.PropSharePool
