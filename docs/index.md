@@ -10,6 +10,7 @@ running a server and the command-line tools.
 
 - [Operator and debug HTTP listeners](operator-http.md): Prometheus metrics, health probes, debug routes
 - [Workload diagnostics](workload-diagnostics.md): diagnosing slow or failing workloads
+- [Reducing wasted ticks](reducing-wasted-ticks.md): finding and removing the work Barn throws away and runs again
 - [Execution tracing](TRACING.md)
 - [Checkpoint recovery](checkpoint-recovery.md)
 - [Builtin capabilities and outbound policy](builtin-descriptors.md)
