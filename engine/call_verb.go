@@ -577,9 +577,11 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 		vm.ReleaseVM(bcVM)
 		return result, true
 	}
+	if committed {
+		s.releaseHookValues(t, ctx, bcVM, result)
+	}
 	if ownership == vmOwnershipSweep {
 		t.Result = result
-		s.deferPendingWaifs(ctx, bcVM.TakePendingWaifs(), nil)
 		if result.Flow == types.FlowSuspend && committed {
 			ctx.DeferredGC = false
 			t.SetVM(bcVM)

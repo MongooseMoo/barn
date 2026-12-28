@@ -1102,9 +1102,13 @@ func (tx *StoreTxn) ClearPropertyOverride(objID types.ObjID, name string) types.
 
 // ClearLivePropertyOverride checks authority against the resolved property and
 // clears the receiver's slot. A missing receiver is reported as E_INVARG.
-func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, programmer types.ObjID) types.ErrorCode {
+// release, when not nil, is given the cleared value if it may hold a WAIF or an
+// anonymous object.
+func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, programmer types.ObjID, release func(types.Value)) types.ErrorCode {
 	if tx.direct {
-		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.ClearLivePropertyOverride(objID, name, programmer) })
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode {
+			return w.ClearLivePropertyOverride(objID, name, programmer, release)
+		})
 	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
@@ -1130,8 +1134,17 @@ func (tx *StoreTxn) ClearLivePropertyOverride(objID types.ObjID, name string, pr
 	if local.clear {
 		return types.E_NONE
 	}
+	releaseSlot(release, local)
 	tx.stagePropertyClear(objID, obj, key, local)
 	return types.E_NONE
+}
+
+// releaseSlot gives release a dropped slot's value when it may hold a WAIF or
+// an anonymous object.
+func releaseSlot(release func(types.Value), slot Property) {
+	if release != nil && slot.value.MayHoldFinalizable() {
+		release(slot.value)
+	}
 }
 
 // AllowsProperty checks live wizard authority only when the slot's owner or

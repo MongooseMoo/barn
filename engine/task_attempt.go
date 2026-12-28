@@ -53,6 +53,8 @@ type taskSliceExecution struct {
 	// sliceEntryCPU is the CPU charged when the slice (or its suffix after
 	// external I/O) started. A rerun starts from it, as from sliceEntryTicks.
 	sliceEntryCPU time.Duration
+	// unpublished is set while an attempt has run and has not committed.
+	unpublished bool
 }
 
 var taskSlicePool = sync.Pool{New: func() any {
@@ -296,6 +298,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	vmStarted := time.Now()
 	slice.suffixStart = vmStarted
 	startTicks := slice.sliceEntryTicks
+	slice.unpublished = true
 	func() {
 		// The VM leaves and re-enters at every fork. Reading the thread's CPU
 		// clock is a system call, so measure the whole run as one interval.
@@ -473,6 +476,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			t.rowFinished.Store(true)
 		}
 	}
+	slice.unpublished = !committed
 	if tl != nil {
 		outcome := "commit"
 		switch {
@@ -526,6 +530,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// Check context deadline
 	select {
 	case <-taskCtx.Done():
+		if slice.canDropUnpublished() {
+			t.SetState(task.TaskKilled)
+			return false, taskCtx.Err()
+		}
 		s.settleCompletedTaskFinalizations(ctx, slice.bcVM, anonGCFloor, s.store.AnonCreationCount() != anonFloor, committed, nil)
 		t.SetState(task.TaskKilled)
 		t.SetVM(nil)

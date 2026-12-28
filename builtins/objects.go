@@ -470,6 +470,10 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		if errCode != types.E_NONE {
 			return types.Err(types.E_INVARG)
 		}
+		// Its children lose their overrides of the properties it defines.
+		for _, child := range request.OldChildren {
+			store.VisitSubtreeFinalizableValues(child, ctx.ReleaseFinalizable)
+		}
 	}
 
 	for _, contentID := range oldContents {

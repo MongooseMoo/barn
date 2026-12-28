@@ -440,28 +440,35 @@ func decodeInstructions(code []byte) (map[int]bool, []decodedInstruction, error)
 	boundaries := make(map[int]bool)
 	var instructions []decodedInstruction
 	for ip := 0; ip < len(code); {
-		start := ip
-		op := OpCode(code[ip])
-		if op.String() == "UNKNOWN" {
-			return nil, nil, fmt.Errorf("unknown opcode %d at byte %d", op, ip)
+		instruction, err := decodeInstruction(code, ip)
+		if err != nil {
+			return nil, nil, err
 		}
-		ip++
-		count := instructionOperandCount(op, code[ip:])
-		if count > len(code)-ip || variableOperandsTruncated(op, code[ip:], count) {
-			return nil, nil, fmt.Errorf("truncated operands for %s at byte %d", op, start)
-		}
-		ip += count
-		boundaries[start] = true
-		if op == OP_WIDE_LOCALS {
-			if count == 0 || !WideLocalsInner(OpCode(code[start+1])) {
-				return nil, nil, fmt.Errorf("%s at byte %d does not prefix an instruction with locals", op, start)
-			}
-			instructions = append(instructions, decodedInstruction{start, ip, OpCode(code[start+1]), code[start+2 : ip], true})
-			continue
-		}
-		instructions = append(instructions, decodedInstruction{start, ip, op, code[start+1 : ip], false})
+		boundaries[ip] = true
+		instructions = append(instructions, instruction)
+		ip = instruction.next
 	}
 	return boundaries, instructions, nil
+}
+
+func decodeInstruction(code []byte, start int) (decodedInstruction, error) {
+	op := OpCode(code[start])
+	if op.String() == "UNKNOWN" {
+		return decodedInstruction{}, fmt.Errorf("unknown opcode %d at byte %d", op, start)
+	}
+	ip := start + 1
+	count := instructionOperandCount(op, code[ip:])
+	if count > len(code)-ip || variableOperandsTruncated(op, code[ip:], count) {
+		return decodedInstruction{}, fmt.Errorf("truncated operands for %s at byte %d", op, start)
+	}
+	ip += count
+	if op == OP_WIDE_LOCALS {
+		if count == 0 || !WideLocalsInner(OpCode(code[start+1])) {
+			return decodedInstruction{}, fmt.Errorf("%s at byte %d does not prefix an instruction with locals", op, start)
+		}
+		return decodedInstruction{start, ip, OpCode(code[start+1]), code[start+2 : ip], true}, nil
+	}
+	return decodedInstruction{start, ip, op, code[start+1 : ip], false}, nil
 }
 
 func variableOperandsTruncated(op OpCode, remaining []byte, count int) bool {

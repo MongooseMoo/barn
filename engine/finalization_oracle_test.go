@@ -50,3 +50,18 @@ func TestFinalizationOracleAgreesOnConfinedValue(t *testing.T) {
 		})
 	}
 }
+
+// Anonymous object numbers repeat between stores, so a sweep checks only the
+// verdicts of its own runtime.
+func TestFinalizationOracleKeepsRuntimesApart(t *testing.T) {
+	holder := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 4)
+	other := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 4)
+	runSuspendOrderTask(t, holder, escapeFixtureSetup)
+	held := runSuspendOrderTask(t, holder, "#0.h.slot = create(#0.c, 1); return #0.h.slot;").Result.Val
+	// Not other's maintenance worker: it would settle the verdict first.
+	other.lifecycle.Mu.Lock()
+	other.lifecycle.FinalizationHeld = true
+	other.lifecycle.Mu.Unlock()
+	other.oracleNoteFastDead(held)
+	holder.oracleCheck(map[types.ObjID]struct{}{}, nil, nil, nil)
+}

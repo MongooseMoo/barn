@@ -133,6 +133,9 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 	waif := types.NewWaif(callerID, owner)
 	readTxn(ctx).RegisterWaif(waif)
 	stampFinalizerCreator(ctx, waif)
+	// Most ways to discard a value record nothing, so each new WAIF is a
+	// candidate from the start: the boundary decision finds whether it is held.
+	ctx.releaseFinalizable(waif)
 	return types.Ok(waif)
 }
 

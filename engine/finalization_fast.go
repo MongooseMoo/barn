@@ -162,7 +162,7 @@ func (s *Runtime) recycleConfinedDead(ctx *task.Context, dead []types.Value) {
 			if !value.BeginWaifRecycle() {
 				continue
 			}
-			result := s.callVerbWithArgstr(value, ":recycle", nil, types.ObjNothing, "", vmOwnershipSweep, 0, nil)
+			result := s.recycleWaif(ctx, value)
 			if result.Flow != types.FlowSuspend {
 				s.oracleNoteFastDead(value)
 			}
@@ -173,6 +173,7 @@ func (s *Runtime) recycleConfinedDead(ctx *task.Context, dead []types.Value) {
 			gcCtx := s.gcRecycleContext(ctx)
 			s.acquireSweepContext(gcCtx)
 			execution := s.session.NewExecution(gcCtx, nil)
+			execution.ReleaseFinalizable = func(held types.Value) { s.releaseValues(ctx, held) }
 			_ = execution.RecycleOrphanAnonymous(recycleFn, value)
 			s.releaseSweepContext(gcCtx)
 			if view, ok := s.store.Get(value.ID()); !ok || !view.Anonymous {

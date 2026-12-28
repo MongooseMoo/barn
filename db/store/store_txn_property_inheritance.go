@@ -448,8 +448,15 @@ func (tx *StoreTxn) HasDefinedPropertyInDescendants(objID types.ObjID, name stri
 }
 
 func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.ErrorCode {
+	return tx.DeleteDefinedPropertyReleasing(objID, name, nil)
+}
+
+// DeleteDefinedPropertyReleasing is DeleteDefinedProperty that also gives
+// release, when not nil, each deleted value that may hold a WAIF or an
+// anonymous object: the definition's and its descendants' overrides.
+func (tx *StoreTxn) DeleteDefinedPropertyReleasing(objID types.ObjID, name string, release func(types.Value)) types.ErrorCode {
 	if tx.direct {
-		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.DeleteDefinedProperty(objID, name) })
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.DeleteDefinedPropertyReleasing(objID, name, release) })
 	}
 	tx.clearLastPropWrite()
 	obj := tx.mutableFacets(objID, facetProperties)
@@ -466,6 +473,7 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 		return types.E_PROPNF
 	}
 
+	releaseSlot(release, prop)
 	obj.properties.remove(actualName)
 	obj.propOrder = removeStringFold(obj.propOrder, actualName)
 	if strings.HasPrefix(actualName, ":") {
@@ -492,7 +500,7 @@ func (tx *StoreTxn) DeleteDefinedProperty(objID types.ObjID, name string) types.
 	}
 
 	tx.uncoverOwnSlot(objID, obj, actualName)
-	tx.removeInheritedProperty(objID, actualName, stagedDefine)
+	tx.removeInheritedProperty(objID, actualName, stagedDefine, release)
 	return types.E_NONE
 }
 
@@ -541,7 +549,7 @@ func (tx *StoreTxn) renameInheritedProperty(objID types.ObjID, from, to string, 
 
 // removeInheritedProperty removes each descendant's inherited slot in the
 // private view. The direct writer leaves the descendants to publication.
-func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stagedDefine bool) {
+func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stagedDefine bool, release func(types.Value)) {
 	if tx.locked {
 		return
 	}
@@ -557,6 +565,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stag
 		if child.properties.shadows() {
 			slots, slot, ok := takeSlot(tx.readNamedSlots(id, child, canonical), tx.definerRank(id, objID, canonical))
 			if ok && !slot.defined {
+				releaseSlot(release, slot)
 				tx.stageNamedSlots(id, tx.mutableFacetsOf(id, child, facetProperties), canonical, slots, stagedDefine)
 			}
 			return false
@@ -564,6 +573,7 @@ func (tx *StoreTxn) removeInheritedProperty(objID types.ObjID, name string, stag
 		if prop.defined {
 			return false
 		}
+		releaseSlot(release, prop)
 		child = tx.mutableFacetsOf(id, child, facetProperties)
 		child.properties.remove(canonical)
 		key := propertyWriteKey{objID: id, name: canonical}

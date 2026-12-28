@@ -216,6 +216,9 @@ func changeParentsLive(ctx *Execution, objID types.ObjID, newParents []types.Obj
 	if errCode != types.E_NONE {
 		return errCode
 	}
+	if ctx.ReleaseFinalizable != nil {
+		ctx.Store.VisitSubtreeFinalizableValues(objID, ctx.ReleaseFinalizable)
+	}
 	if errCode := ctx.Store.ChangeParents(objID, newParents); errCode != types.E_NONE {
 		return errCode
 	}
