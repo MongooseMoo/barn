@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/MongooseMoo/barn/compiler"
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -83,6 +84,14 @@ type waifLoadData struct {
 
 // NewStoreFromDatabase creates a Store from a loaded database.
 func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
+	if database.Version < compiler.CurrentLanguageVersion {
+		for _, b := range database.Objects {
+			b.SetLoadedLanguageVersion(database.Version)
+		}
+		for _, b := range database.AnonymousObjs {
+			b.SetLoadedLanguageVersion(database.Version)
+		}
+	}
 	s := store.NewStore()
 	if err := s.AddLoaded(slices.Collect(maps.Values(database.Objects))); err != nil {
 		return nil, err

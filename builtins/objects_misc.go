@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"github.com/MongooseMoo/barn/compiler"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -140,7 +141,7 @@ func builtinNewWaif(ctx *Execution, args []types.Value) types.Result {
 }
 
 // builtinObjectBytes implements object_bytes(object)
-// Returns the approximate memory size of an object in bytes
+// Returns the size Toast reports for the object, in bytes
 // Requires wizard permissions
 func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 	// Check argument type
@@ -162,11 +163,25 @@ func builtinObjectBytes(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	bytes, errCode := readTxn(ctx).ObjectByteEstimate(objID)
+	bytes, errCode := readTxn(ctx).ObjectBytes(objID, nativeProgramBytes)
 	if errCode != types.E_NONE {
 		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewInt(int64(bytes)))
+}
+
+// nativeProgramBytes is the size of the program Toast compiles from a verb's
+// source. Source that does not compile has no program to count; only a loaded
+// database can hold any, and Toast refuses to load it.
+func nativeProgramBytes(source []string, loadedVersion int) int {
+	if loadedVersion == 0 {
+		loadedVersion = compiler.CurrentLanguageVersion
+	}
+	size, err := compiler.NativeProgramBytes(source, loadedVersion)
+	if err != nil {
+		return 0
+	}
+	return size
 }
 
 func objectsMiscDescriptors() []Descriptor {

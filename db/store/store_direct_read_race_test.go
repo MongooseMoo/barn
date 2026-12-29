@@ -81,7 +81,7 @@ func TestDirectReadsRaceWritersAndCommits(t *testing.T) {
 					d.VerbByIndex(id, 0)
 					d.ResolveVerbByIndex(id, 0)
 					d.FindParentVerb(id, "go")
-					d.ObjectByteEstimate(id)
+					d.ObjectBytes(id, sourceBytes)
 				}
 				d.HasDuplicatePropertyInAncestry([]types.ObjID{parent, room})
 				d.MaxObject()

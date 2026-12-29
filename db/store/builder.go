@@ -117,6 +117,16 @@ func (b *ObjectBuilder) SetVerbCodeByIndex(index int, code []string) bool {
 	return true
 }
 
+// SetLoadedLanguageVersion records the language version of the database this
+// object's verb code was loaded from.
+func (b *ObjectBuilder) SetLoadedLanguageVersion(version int) {
+	for _, verb := range b.obj.verbList {
+		if verb.hasProgram {
+			verb.install = types.NewLoadedCodeInstall(version)
+		}
+	}
+}
+
 // VerbCodeByIndex returns the source of a previously appended verb.
 func (b *ObjectBuilder) VerbCodeByIndex(index int) ([]string, bool) {
 	if index < 0 || index >= len(b.obj.verbList) {

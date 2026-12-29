@@ -109,4 +109,6 @@ type NativeLabelOrigin struct {
 type NativeProgramLayout struct {
 	VariableNames []string
 	Vectors       []NativeVectorLayout
+	// LiteralBytes is value_bytes() summed over the distinct literals.
+	LiteralBytes int
 }

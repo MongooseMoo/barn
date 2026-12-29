@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"github.com/MongooseMoo/barn/ir"
+	"github.com/MongooseMoo/barn/types"
 )
 
 func (s *nativeVector) block(stmts []ir.Stmt) {
@@ -84,7 +85,7 @@ func (s *nativeVector) stmt(stmt ir.Stmt) {
 		s.expr(n.Collection)
 		s.result(n, 1)
 		s.stack[len(s.stack)-1].Kind = NativeLoopContainer
-		s.literal("none")
+		s.literal("none", types.ValueBytes(types.None))
 		s.push(NativeValueOrigin{Kind: NativeLoopCursor, Node: n})
 		top, end := s.label(), s.label()
 		s.markLabel(top, n, NativeLoopTop, 0)
