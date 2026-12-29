@@ -8,9 +8,9 @@ mongoose_barn_process.OwnedBarnServer (registered public Test.db profile) and
 reaches MOO through moo-conformance-tests' SocketTransport.
 
 Durability is judged only against explicit completed checkpoints: a graceful
-owned SIGTERM whose database/WAIF pair the owner verified, preceded by a
+owned SIGTERM whose database the owner verified, preceded by a
 frozen ledger read (the baseline). Every later generation launches from a copy
-of the most recent verified pair. A command reply is never a durability
+of the most recent verified database. A command reply is never a durability
 acknowledgment. Disconnects and timeouts are :info unknowns. Histories are
 split per process generation and checked with the pinned Elle CLI, so Elle
 never treats uncheckpointed replies as durable.
@@ -32,11 +32,11 @@ classes (see EXIT_CODES) with every finding.
 The live lane (plan section 2) checkpoints while clients continue: SIGALRM
 requests one checkpoint at a time and its completion is acknowledged only by
 Barn's `checkpoint complete` record plus the stable digest of the published
-pair. A checkpoint-crash requests another checkpoint, waits a seeded random
-delay, stops the owned process, classifies the frozen publication files,
+database. A checkpoint-crash requests another checkpoint, waits a seeded random
+delay, stops the owned process, classifies the frozen checkpoint files,
 kills it, copies the artifacts for forensics and restarts from the
-interrupted checkpoint's actual output path, whose journal Barn's loader
-recovers. Before admitting that generation, one task reads the recovered
+interrupted checkpoint's actual output path, or the unchanged input when it
+has none. Before admitting that generation, one task reads the recovered
 rows; the snapshot oracle (snapshot_checks) checks them against the
 generation's history and its completed (A) and pending (F) checkpoints.
 
@@ -145,28 +145,19 @@ TRANSPORT_TAIL = max(ARM_DEADLINE + ARM_GRACE, PAUSE_HOLD) + RECOVERY_BOUND
 # elle build's stop points (internal/isolationprobe/checkpoint.go). Each step
 # names the point and its occurrence in one process: a restart from P.new
 # publishes to P.new.new, so occurrence 1 is the process's first publication
-# and occurrence 2 follows one completed live checkpoint (a previous pair).
-# "recovery" arms a second stop in the restarted process's startup recovery,
-# between the restore renames, for the double crash. "frozen" is the stage
+# and occurrence 2 follows one completed live checkpoint. "frozen" is the stage
 # mongoose_barn_process.checkpoint_artifacts must classify from the files the
-# stop leaves; "cut" is the snapshot cut the plan table requires recovery to
-# select (unchanged input, the completed checkpoint A, or the pending F).
+# stop leaves; "cut" is the snapshot cut recovery must select (unchanged input,
+# the completed checkpoint A, or the pending F, once its one rename is done).
 STAGE_SCHEDULE = {
     "capture-1": {"point": "checkpoint/capture", "occurrence": 1, "frozen": "staging", "cut": "unchanged input"},
     "serialize-1": {"point": "checkpoint/serialize", "occurrence": 1, "frozen": "staging", "cut": "unchanged input"},
-    "staged-2": {"point": "checkpoint/staged", "occurrence": 2, "frozen": "sidecar-prepared", "cut": "completed"},
-    "journal-published-1": {"point": "checkpoint/journal-published", "occurrence": 1, "frozen": "journal-published",
-                            "cut": "pending"},
-    "journal-published-2": {"point": "checkpoint/journal-published", "occurrence": 2, "frozen": "journal-published",
-                            "cut": "completed"},
-    "database-renamed-1": {"point": "checkpoint/database-renamed", "occurrence": 1, "frozen": "database-renamed",
+    "staged-1": {"point": "checkpoint/staged", "occurrence": 1, "frozen": "staging", "cut": "unchanged input"},
+    "staged-2": {"point": "checkpoint/staged", "occurrence": 2, "frozen": "staging", "cut": "completed"},
+    "database-renamed-1": {"point": "checkpoint/database-renamed", "occurrence": 1, "frozen": "not-staging",
                            "cut": "pending"},
-    "database-renamed-2": {"point": "checkpoint/database-renamed", "occurrence": 2, "frozen": "database-renamed",
-                           "cut": "completed"},
-    "pair-renamed-1": {"point": "checkpoint/pair-renamed", "occurrence": 1, "frozen": "both-renamed",
-                       "cut": "pending"},
-    "double-crash": {"point": "checkpoint/database-renamed", "occurrence": 2, "frozen": "database-renamed",
-                     "cut": "completed", "recovery": "checkpoint/recovery-database-restored:1"},
+    "database-renamed-2": {"point": "checkpoint/database-renamed", "occurrence": 2, "frozen": "not-staging",
+                           "cut": "pending"},
 }
 STOP_ENV = "BARN_ELLE_CHECKPOINT_STOP"
 
@@ -184,9 +175,8 @@ STOP_DEADLINE = 60.0
 # Negative controls: the elle-only fault, the one stage step that exposes it,
 # and the witness the analysis must report (findings' "witness").
 CONTROLS = {
-    "checkpoint-mixed-pair": {"stage": "database-renamed-1", "witness": "mixed-pair"},
-    "checkpoint-drop-append": {"stage": "pair-renamed-1", "witness": "lost-checkpointed-update", "family": "props"},
-    "checkpoint-duplicate-append": {"stage": "pair-renamed-1", "witness": "duplicate-token", "family": "props"},
+    "checkpoint-drop-append": {"stage": "database-renamed-1", "witness": "lost-checkpointed-update", "family": "props"},
+    "checkpoint-duplicate-append": {"stage": "database-renamed-1", "witness": "duplicate-token", "family": "props"},
     # No stage step: engine/task_runtime.go's commit-conflict retry publishes
     # the lost attempt's deferred notifications instead of discarding them, so
     # the effects receiver sees an operation's notification twice.
@@ -1316,7 +1306,7 @@ def provenance(args, output):
         "jepsen": {"jar": _file_row(args.jepsen_jar),
                    "project_clj": _file_row(barn_process.ROOT / "tests" / "jepsen-checkpoint" / "project.clj")},
         "java": _command_output([args.java, "-version"]),
-        "fixture": {"database": _file_row(db), "waif_identities": _file_row(str(db) + ".waifids"),
+        "fixture": {"database": _file_row(db),
                     "conformance_revision": _command_output(["git", "rev-parse", "HEAD"], db.parent),
                     "transport": transport},
         "runner": {"uname": platform.uname()._asdict(), "os_release": os_release,
@@ -1409,10 +1399,9 @@ class Campaign:
         self.failures = []
         self.leak_check = leak_check
         self.memory_seq = 0
-        # The launch source: the original fixture, then each verified pair.
+        # The launch source: the original fixture, then each verified checkpoint.
         self.source = {"database": str(source_db.resolve()),
                        "database_sha256": barn_process.bench.sha256_file(source_db),
-                       "waif_identities": None, "waif_identities_sha256": None,
                        "baseline": None, "baseline_generation": None}
         self.log_path = output / "lifecycle.jsonl"
         self.journal_path = output / "journal.jsonl"
@@ -1619,7 +1608,7 @@ class Campaign:
         return plant
 
     def retire(self, generation, baseline):
-        """generation launches from the verified pair of generation baseline (None:
+        """generation launches from the verified checkpoint of generation baseline (None:
         the original fixture), so every plant made after baseline was rolled back
         with its world: Barn reissues its task ids and object numbers there, so
         it is never read or judged again (task_retirements)."""
@@ -1707,25 +1696,19 @@ class Campaign:
                          "deadline_seconds": self.release_deadline})
 
     @staticmethod
-    def _copy_pair(database, sidecar, sha256, sidecar_sha256, target):
+    def _copy_database(database, sha256, target):
         shutil.copyfile(database, target)
         sync_file(target)
         if barn_process.bench.sha256_file(target) != sha256:
             raise RuntimeError("generation database copy does not match its verified source")
-        if sidecar is not None:
-            copied = Path(str(target) + ".waifids")
-            shutil.copyfile(sidecar, copied)
-            sync_file(copied)
-            if barn_process.bench.sha256_file(copied) != sidecar_sha256:
-                raise RuntimeError("generation WAIF identity copy does not match its verified source")
 
     def launch(self, kind, restart=None):
         """Start the next generation.
 
         Without restart, from an exact copy of the launch source. With a
         checkpoint-crash restart, from the interrupted checkpoint's actual
-        output path in place (Barn's loader recovers its journal), or from a
-        copy of the unchanged input when no checkpoint output existed.
+        output path in place, or from a copy of the unchanged input when no
+        checkpoint output existed.
         """
         self.close_connections()
         self.generation += 1
@@ -1738,21 +1721,14 @@ class Campaign:
             database = self.power_cut.databases / run_dir.name / "input.db"
         extra = {}
         if restart is None:
-            self._copy_pair(source["database"], source["waif_identities"], source["database_sha256"],
-                            source["waif_identities_sha256"], database)
-        else:
-            extra["recovered_input"] = restart
-            if restart["kind"] == "interrupted-checkpoint-output":
-                database = Path(restart["database"])
-            else:
-                pair = restart["input_pair"]
-                sidecar = Path(restart["database"] + ".waifids") if pair["waif_identities"] else None
-                self._copy_pair(restart["database"], sidecar, pair["database"], pair["waif_identities"], database)
-        if restart is not None and restart.get("recovery_stop"):
-            self.recovery_stop(generation, database, restart)
-        if restart is not None and self.commit_log:
+            self._copy_database(source["database"], source["database_sha256"], database)
+        elif self.commit_log:
             database = Path(restart["crashed_database"])
-            barn_process.adopt_checkpoint(self.executable, database)
+            barn_process.adopt_checkpoint(database)
+        elif restart["kind"] == "interrupted-checkpoint-output":
+            database = Path(restart["database"])
+        else:
+            self._copy_database(restart["database"], restart["database_sha256"], database)
         environment = self.environment()
         if self.next_stage < len(self.stages):
             step = self.stages[self.next_stage]
@@ -1871,44 +1847,34 @@ class Campaign:
         outputs = verdict["outputs"]
         self.source = {"database": outputs["database"]["path"],
                        "database_sha256": outputs["database"]["sha256"],
-                       "waif_identities": outputs["waif_identities"]["path"],
-                       "waif_identities_sha256": outputs["waif_identities"]["sha256"],
                        "baseline": baseline, "baseline_generation": generation}
         if self.tasks and not self.invalidated:
             self.invalidate(generation)
         return {"checkpointed": generation, "generation": self.launch("checkpoint")}
 
     def invalidate(self, generation):
-        """Once per campaign: copy the verified pair, flip the saved program
-        fingerprint of the latest plant's "invalid" task, rewrite the sidecar's
-        database digest header to match, and make that pair the launch source.
+        """Once per campaign: copy the verified database, flip the saved program
+        fingerprint of the latest plant's "invalid" task, and make that copy the launch source.
         Barn must drop exactly that task and restore the rest (plan section 4:
         a deliberately invalid task is not a lost valid task)."""
         plant = self.plants[-1]
         task = next(item for item in plant["tasks"] if item["kind"] == "invalid")
         directory = self.output / f"gen-{generation:03d}-invalidated"
         directory.mkdir()
-        database, sidecar = directory / "input.db", directory / "input.db.waifids"
+        database = directory / "input.db"
         # Bytes throughout: no newline translation inside saved strings.
         original = Path(self.source["database"]).read_bytes().decode("utf-8", "surrogateescape")
         text, line = invalidate_task_fingerprint(original, task["tid"])
         database.write_bytes(text.encode("utf-8", "surrogateescape"))
         digest = barn_process.bench.sha256_file(database)
-        header, _, rest = Path(self.source["waif_identities"]).read_bytes().partition(b"\n")
-        if not header.startswith(b"barn-waif-identities-v1 "):
-            raise RuntimeError(f"unexpected WAIF identity sidecar header {header!r}")
-        sidecar.write_bytes(f"barn-waif-identities-v1 {digest}\n".encode() + rest)
         before = dict(self.source)
-        self.source.update(database=str(database), database_sha256=digest, waif_identities=str(sidecar),
-                           waif_identities_sha256=barn_process.bench.sha256_file(sidecar))
+        self.source.update(database=str(database), database_sha256=digest)
         task["invalidated"] = True
         self.invalidated = True
         self.record({"event": "task-invalidate", "generation": generation, "plant": plant["seq"], "tid": task["tid"],
                      "token": task["token"], "line": line,
-                     "from": {key: before[key] for key in ("database", "database_sha256", "waif_identities",
-                                                           "waif_identities_sha256")},
-                     "to": {key: self.source[key] for key in ("database", "database_sha256", "waif_identities",
-                                                              "waif_identities_sha256")}})
+                     "from": {key: before[key] for key in ("database", "database_sha256")},
+                     "to": {key: self.source[key] for key in ("database", "database_sha256")}})
 
     def _request_checkpoint(self, purpose, **extra):
         """SIGALRM one checkpoint; the previous one was acknowledged or its process is gone."""
@@ -1921,12 +1887,12 @@ class Campaign:
         return self.checkpoint_seq, boundary
 
     def live_checkpoint(self):
-        """Checkpoint while clients continue; acknowledged by `checkpoint complete` and the published pair."""
+        """Checkpoint while clients continue; acknowledged by `checkpoint complete` and the published database."""
         generation = self.generation
         if self.tasks and not self.stages and generation not in self.live_planted:
             # Held through this checkpoint A and the generation's checkpoint-crash,
-            # so recovery runs the real journal path (task_checks: present iff the
-            # selected cut is A or F).
+            # so recovery restores it (task_checks: present iff the selected cut
+            # is A or F).
             if self.server.paused:
                 self.server.resume()
             self.live_planted.add(generation)
@@ -1979,10 +1945,9 @@ class Campaign:
                          "requested_stop": requested, "error": f"{type(error).__name__}: {error}"})
             raise
         self._quiesce()
-        return self._kill_and_restart(generation, seq, boundary, dict(stopped, stage=step),
-                                      recovery_stop=spec.get("recovery"))
+        return self._kill_and_restart(generation, seq, boundary, dict(stopped, stage=step))
 
-    def _kill_and_restart(self, generation, seq, boundary, stop, recovery_stop=None):
+    def _kill_and_restart(self, generation, seq, boundary, stop):
         """The owned process is stopped: classify the frozen files, SIGKILL it,
         preserve the artifacts and restart from them."""
         stopped_ns = time.monotonic_ns()
@@ -1997,14 +1962,12 @@ class Campaign:
         self.capture_memory("stopped-checkpoint")
         result = self.kill()
         forensic = barn_process.preserve_artifacts(database, self.output / f"gen-{generation:03d}-forensic")
-        if artifacts["output"] is not None or artifacts["journal"] is not None:
+        if artifacts["output"] is not None:
             restart = {"kind": "interrupted-checkpoint-output", "database": str(Path(str(database) + ".new"))}
         else:
             restart = {"kind": "no-checkpoint-output", "database": str(database),
-                       "input_pair": barn_process.pair_digest(database)}
+                       "database_sha256": barn_process.bench.sha256_file(database)}
         restart.update(generation=generation, seq=seq, stage=artifacts["stage"], crashed_database=str(database))
-        if recovery_stop is not None and restart["kind"] == "interrupted-checkpoint-output":
-            restart["recovery_stop"] = recovery_stop
         self.record({"event": "checkpoint-crash", "generation": generation, "seq": seq, "result": result,
                      "forensic": forensic, "restart": restart})
         return {"crashed": generation, "generation": self.launch("checkpoint-crash", restart)}
@@ -2161,25 +2124,6 @@ class Campaign:
         if not result["ok"]:
             result["owned_state"] = self._owned_state()
         return result
-
-    def recovery_stop(self, generation, database, restart):
-        """Double crash: start Barn on the interrupted output with a stop between
-        the restore renames of its startup recovery, kill it there, and keep the
-        second artifact set; the caller then recovers the same files again."""
-        run_dir = self.output / f"gen-{generation:03d}-recovery-stop"
-        run_dir.mkdir()
-        environment = dict(self.environment(), **{STOP_ENV: restart["recovery_stop"]})
-        server = self.server_class(Path(self.executable), database, run_dir, self.port_source(),
-                                   recovered_input=restart, environment=environment)
-        self.server = server
-        stopped = server.start_until_stop(restart["recovery_stop"], STOP_DEADLINE)
-        crashed = Path(restart["crashed_database"])
-        artifacts = barn_process.checkpoint_artifacts(crashed)
-        result = self.kill()
-        forensic = barn_process.preserve_artifacts(crashed, self.output / f"gen-{generation:03d}-recovery-forensic")
-        self.record(dict(stopped, event="recovery-stop", generation=generation,
-                         crashed_generation=restart["generation"], seq=restart["seq"], artifacts=artifacts,
-                         result=result, forensic=forensic, server=server.identity))
 
     def fault(self, name, value=None):
         """Run one nemesis operation; value is its argument (the transport kind)."""
@@ -2631,46 +2575,9 @@ def checkpoint_comparisons(buckets, lifecycle):
 # ---------------------------------------------------------------------------
 # Snapshot oracle for checkpoint-crash recovery (plan section 2 rules 1-6)
 
-def _pair(outputs):
-    """{database, waif_identities} sha256 from published-pair evidence (stable_file_digest rows)."""
-    if not outputs or "database" not in outputs:
-        return None
-    sidecar = outputs.get("waif_identities")
-    return {"database": outputs["database"]["sha256"], "waif_identities": sidecar["sha256"] if sidecar else None}
-
-
-def launch_pair(admit):
-    """The pair a generation actually ran from: what recovery selected, else its input."""
-    identity = admit.get("server") or {}
-    return _pair(identity.get("recovered_pair")) or identity.get("input_pair")
-
-
-def pending_pairs(artifacts, completed):
-    """Every pair the frozen files identify as the pending checkpoint F: the
-    journal's next pair, a staged temp pair with its sidecar, a recovery
-    directory's next pair, or a published output that is not A.
-
-    While a journal is present the output is a published pair only when it is
-    the journal's next pair: between the two renames it holds the next
-    database with the previous (or no) sidecar, a mixed pair that is never a
-    permitted cut (plan section 2 table)."""
-    pairs = []
-    journal = artifacts.get("journal") or {}
-    if journal.get("next"):
-        pairs.append(journal["next"])
-    if artifacts.get("temp") and artifacts["temp"].get("waif_identities"):
-        pairs.append(artifacts["temp"])
-    for members in (artifacts.get("recovery_directories") or {}).values():
-        if members.get("next"):
-            pairs.append(members["next"])
-    output = artifacts.get("output")
-    if output and output != completed and (not artifacts.get("journal") or output == journal.get("next")):
-        pairs.append(output)
-    unique = []
-    for pair in pairs:
-        if pair not in unique:
-            unique.append(pair)
-    return unique
+def loaded_database(admit):
+    """The sha256 of the database a generation started from."""
+    return (admit.get("server") or {}).get("loaded_database_sha256")
 
 
 def epoch_transactions(journal, generation):
@@ -2869,41 +2776,42 @@ def snapshot_checks(lifecycle, journal):
         if None in (admit, observation, stop, request, start, admits.get(generation)) or not observation.get("ok"):
             row["skipped"] = "recovery evidence incomplete (see obligations)"
             continue
-        recovered = launch_pair(admit) if (admit.get("server") or {}).get("recovered_pair") else None
+        recovered = loaded_database(admit)
         if recovered is None:
-            find(row, INCOMPLETE, "no-recovered-pair", f"{where}: the recovered generation recorded no recovered pair")
-            row["skipped"] = "no recovered pair"
+            find(row, INCOMPLETE, "no-recovered-database",
+                 f"{where}: the recovered generation recorded no loaded database")
+            row["skipped"] = "no recovered database"
             continue
-        start_pair = launch_pair(admits[generation])
+        started_from = loaded_database(admits[generation])
         completed = [item for item in by_event.get("checkpoint-complete", [])
                      if item["generation"] == generation and item["seq"] < seq]
         latest = completed[-1] if completed else None
-        latest_pair = _pair(latest.get("outputs")) if latest else None
-        if latest is not None and latest_pair is None:
+        latest_digest = (((latest or {}).get("outputs") or {}).get("database") or {}).get("sha256")
+        if latest is not None and latest_digest is None:
             find(row, INCOMPLETE, "no-checkpoint-digest",
-                 f"{where}: completed checkpoint {latest['seq']} has no captured pair digest")
-        try:
-            expected = barn_process.expected_recovery(stop["artifacts"]) or start_pair
-        except ValueError as error:
-            find(row, RECOVERY, "unreadable-journal", f"{where}: {error}")
-            expected = None
+                 f"{where}: completed checkpoint {latest['seq']} has no captured digest")
+        output = stop["artifacts"]["output"]
+        expected = output or started_from
         row.update(recovered=recovered, expected=expected)
-        if expected is not None and expected != recovered:
-            find(row, RECOVERY, "recovery-stage-mismatch", f"{where}: recovery selected {recovered}; frozen stage "
-                                                           f"{row['stage']} requires {expected}")
-        cuts = [{"name": "unchanged input", "pair": start_pair}]
-        if latest_pair is not None:
-            cuts.append({"name": f"completed checkpoint {latest['seq']}", "pair": latest_pair,
+        if expected != recovered:
+            find(row, RECOVERY, "recovery-stage-mismatch", f"{where}: recovery loaded {recovered}; the frozen files "
+                                                           f"({row['stage']}) require {expected}")
+        cuts = [{"name": "unchanged input", "sha256": started_from}]
+        if latest_digest is not None:
+            cuts.append({"name": f"completed checkpoint {latest['seq']}", "sha256": latest_digest,
                          "request_ns": requests[latest["seq"]]["boundary"]["signal_ns"],
                          "ack_ns": latest["observed_ns"]})
-        for pair in pending_pairs(stop["artifacts"], latest_pair):
-            cuts.append({"name": f"pending checkpoint {seq}", "pair": pair,
+        # An output that is not A is the pending F. F can equal A when nothing
+        # changed between them; then the stop after the rename says it is F's.
+        renamed = (stop.get("record") or {}).get("point") == "checkpoint/database-renamed"
+        if output is not None and (output != latest_digest or renamed):
+            cuts.append({"name": f"pending checkpoint {seq}", "sha256": output,
                          "request_ns": request["boundary"]["signal_ns"], "ack_ns": None})
-        matching = [cut for cut in cuts if cut["pair"] == recovered]
+        matching = [cut for cut in cuts if cut["sha256"] == recovered]
         if stop.get("commit_log") and expected == recovered:
-            # The log goes on where whichever pair was recovered ends. That can
+            # The log goes on where whichever database was recovered ends. That can
             # be the start-up checkpoint, which no request asked for.
-            matching = [{"name": "commit log", "pair": recovered, "ack_ns": None,
+            matching = [{"name": "commit log", "sha256": recovered, "ack_ns": None,
                          "request_ns": stop["stopped_ns"] - COMMIT_LOG_LOSS_NS}]
             lost = [txn["complete_ns"] for txn in epoch_transactions(journal, generation)
                     if txn["type"] == "ok" and txn["writes"] and observation.get("rows") is not None
@@ -2912,16 +2820,8 @@ def snapshot_checks(lifecycle, journal):
             row["lost_ms"] = max(0, stop["stopped_ns"] - min(lost)) / 1e6 if lost else 0
         row["candidate_cuts"] = [cut["name"] for cut in matching]
         if not matching:
-            find(row, RECOVERY, "no-permitted-cut", f"{where}: recovered pair {recovered} matches no permitted cut "
+            find(row, RECOVERY, "no-permitted-cut", f"{where}: recovered {recovered} matches no permitted cut "
                                                     f"({[cut['name'] for cut in cuts]})")
-            # The publication contract never accepts a database with WAIF
-            # identities other than its own pair's (plan section 2 table).
-            mixed = next((cut for cut in cuts if cut["pair"] and cut["pair"]["database"] == recovered["database"]
-                          and cut["pair"]["waif_identities"] != recovered["waif_identities"]), None)
-            if mixed is not None:
-                find(row, CORRECTNESS, "mixed-pair",
-                     f"{where}: mixed pair accepted: the recovered database is {mixed['name']}'s, but its WAIF "
-                     f"identities are {recovered['waif_identities']}, not {mixed['pair']['waif_identities']}")
             continue
         # Task-lane plants are held behind their driver (they cannot change the
         # rows before release) and task_checks judges them; count only the rest.
@@ -2967,8 +2867,8 @@ def stage_coverage(lifecycle, selected, recoveries):
     The reached point is the process's own boundary record, never the request.
     A step without a record, a stop, a kill and a recovery is incomplete; a
     record from another process or point, or frozen files of another stage,
-    is invalid evidence; recovery that is not the plan table's cut, or a double
-    crash that does not converge, is a recovery failure. recoveries are
+    is invalid evidence; recovery that is not the step's cut is a recovery
+    failure. recoveries are
     snapshot_checks rows, whose findings the caller reports separately.
     """
     findings, rows = [], []
@@ -2976,7 +2876,6 @@ def stage_coverage(lifecycle, selected, recoveries):
     stops = {row.get("stage"): row for row in lifecycle if row.get("event") == "checkpoint-stop" and row.get("stage")}
     unreached = {row.get("stage"): row for row in lifecycle if row.get("event") == "stage-unreached"}
     crashes = {row.get("seq"): row for row in lifecycle if row.get("event") == "checkpoint-crash"}
-    second = {row.get("seq"): row for row in lifecycle if row.get("event") == "recovery-stop"}
     for step in STAGE_SCHEDULE:
         spec = STAGE_SCHEDULE[step]
         requested = stage_stop(step, (stops.get(step) or {}).get("commit_log"))
@@ -3017,39 +2916,11 @@ def stage_coverage(lifecycle, selected, recoveries):
                              f"not {spec['frozen']!r}")
         if row["killed_exit"] != -9:
             problem(INCOMPLETE, f"SIGKILL was not observed (exit code {row['killed_exit']})")
-        if "recovery" in spec:
-            again = second.get(seq)
-            if again is None:
-                problem(INCOMPLETE, f"no second stop during recovery ({spec['recovery']}) was recorded")
-            else:
-                second_record = again.get("record") or {}
-                row.update(second_reached=f"{second_record.get('point')}:{second_record.get('occurrence')}",
-                           second_stopped_state=again.get("observed_state"),
-                           second_killed_exit=(again.get("result") or {}).get("exit_code"),
-                           second_frozen_stage=(again.get("artifacts") or {}).get("stage"))
-                if row["second_reached"] != spec["recovery"] or second_record.get("pid") != again.get("owned_pid"):
-                    problem(INVALID, f"recovery boundary record {second_record} is not {spec['recovery']} from "
-                                     f"owned PID {again.get('owned_pid')}")
-                if again.get("observed_state") != "T" or row["second_killed_exit"] != -9:
-                    problem(INCOMPLETE, f"second crash not observed: state {again.get('observed_state')!r}, "
-                                        f"exit {row['second_killed_exit']}")
-                if not again.get("forensic"):
-                    problem(INCOMPLETE, "the second crash's artifact set was not preserved")
-                try:
-                    first = barn_process.expected_recovery(stop.get("artifacts") or {})
-                    then = barn_process.expected_recovery(again.get("artifacts") or {})
-                except (ValueError, KeyError, TypeError) as error:
-                    problem(RECOVERY, f"double crash artifacts are unreadable: {error}")
-                else:
-                    row.update(first_expected=first, second_expected=then)
-                    if first != then or (recovery.get("recovered") is not None and recovery["recovered"] != first):
-                        problem(RECOVERY, f"repeated recovery does not converge: first crash requires {first}, "
-                                          f"second crash requires {then}, recovered {recovery.get('recovered')}")
         if not recovery or recovery.get("skipped") or recovery.get("recovered") is None:
             problem(INCOMPLETE, f"no recovery was checked ({recovery.get('skipped', 'no recovery row')})")
         elif recovery.get("candidate_cuts") and not any(_table_cut(name, spec["cut"])
                                                         for name in recovery["candidate_cuts"]):
-            problem(RECOVERY, f"recovered pair {recovery['recovered']} is {recovery['candidate_cuts']}, not the "
+            problem(RECOVERY, f"recovered {recovery['recovered']} is {recovery['candidate_cuts']}, not the "
                               f"plan table's {spec['cut']} cut")
         failed = [kind for kind in PRECEDENCE if kind in problems or kind in recovery.get("classes", [])]
         row["verdict"] = failed[0] if failed else "healthy"
@@ -3112,7 +2983,7 @@ def task_retirements(plants, admits, lifecycle=()):
 
     A rolled-back plant's world, and with it its task ids and object numbers,
     is gone, and Barn reissues those numbers, so it is not judged from then on:
-    - a generation launched from a verified pair (no restart; kind crash or
+    - a generation launched from a verified checkpoint (no restart; kind crash or
       checkpoint) of baseline generation B, or from the original fixture
       (B = -1), rolls back every plant made after B: not judged at that launch
       or later. A plant at or before B stays fully judged;
@@ -3917,8 +3788,8 @@ def obligations(buckets, lifecycle, families=("smoke",), live=False, staged=Fals
                 missing.append((INCOMPLETE, f"{what}: generation {generation + 1} was not admitted from its "
                                             f"interrupted checkpoint"))
             else:
-                if not (admitted.get("server") or {}).get("recovered_pair"):
-                    missing.append((INCOMPLETE, f"{what}: generation {generation + 1} recorded no recovered pair"))
+                if loaded_database(admitted) is None:
+                    missing.append((INCOMPLETE, f"{what}: generation {generation + 1} recorded no loaded database"))
                 observation = next((item for item in lifecycle if item.get("event") == "recovery-observation"
                                     and item.get("generation") == generation + 1), None)
                 checked(observation, "recovery observation of", what)
@@ -3926,7 +3797,7 @@ def obligations(buckets, lifecycle, families=("smoke",), live=False, staged=Fals
             if not any(item.get("event") == "checkpoint-complete" and item.get("seq") == row.get("seq")
                        and item.get("outputs") for item in lifecycle):
                 missing.append((INCOMPLETE, f"live checkpoint {row.get('seq')} of generation {generation}: no "
-                                            f"completion with a published pair digest"))
+                                            f"completion with a published digest"))
     if live:
         for event, what in (("checkpoint-complete", "completed live checkpoints"),
                             ("checkpoint-crash", "checkpoint-crash faults")):

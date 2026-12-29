@@ -278,8 +278,8 @@ jobs:
         run: |
           set -euo pipefail
           go test -tags elle ./internal/isolationprobe ./db/format -run 'Checkpoint|SavedText' -count=1
-          for fault in checkpoint-mixed-pair checkpoint-drop-append checkpoint-duplicate-append; do
-            BARN_ELLE_FAULT="$fault" go test -tags elle ./db/format -run 'TestCheckpoint(RowFaults|MixedPairFault)' -count=1 -v
+          for fault in checkpoint-drop-append checkpoint-duplicate-append; do
+            BARN_ELLE_FAULT="$fault" go test -tags elle ./db/format -run TestCheckpointRowFaults -count=1 -v
           done
       - name: Build Jepsen workload
         uses: ./.github/actions/jepsen-build
@@ -343,7 +343,7 @@ jobs:
               fi
               ;;
             checkpoint-controls)
-              for control in checkpoint-mixed-pair checkpoint-drop-append checkpoint-duplicate-append; do
+              for control in checkpoint-drop-append checkpoint-duplicate-append; do
                 run --control "$control" --output "jepsen-stage-evidence/control-$control" --jepsen-timeout 180 || status=1
               done
               ;;

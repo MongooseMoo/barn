@@ -47,15 +47,13 @@ def stable_file_digest(path):
         opened = os.fstat(stream.fileno())
         if (opened.st_dev, opened.st_ino) != (before["device"], before["inode"]):
             raise RuntimeError("checkpoint output changed before reading")
-        header = stream.readline(256)
-        stream.seek(0)
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
         after = file_identity(path)
         if before != after:
             raise RuntimeError("checkpoint output changed while reading")
-    return dict(before, path=str(path), sha256=digest.hexdigest()), header
+    return dict(before, path=str(path), sha256=digest.hexdigest())
 
 
 def log_records(data):
@@ -119,93 +117,28 @@ def _artifact_digest(path):
     return bench.sha256_file(path)
 
 
-def pair_digest(path):
-    """{database, waif_identities} sha256 of a database and its sidecar; None without the database."""
-    database = _artifact_digest(path)
-    if database is None:
-        return None
-    return {"database": database, "waif_identities": _artifact_digest(Path(str(path) + ".waifids"))}
-
-
-def journal_digest(row):
-    """A publication journal digest as hex: Go encodes [32]byte as a JSON number list
-    (checkpointDigest, db/format/checkpoint_publication.go:25-29)."""
-    return {"database": bytes(row["Database"]).hex(),
-            "waif_identities": bytes(row["Sidecar"]).hex() if row["HasSidecar"] else None}
-
-
-# Frozen publication stages observable from files on the ordinary binary, in
-# publication order (db/format/checkpoint_stage.go:53,135;
-# checkpoint_publication.go:198,237,370-372,285-296). Capture, Serialize and the
-# temp-file sync are indistinguishable from files and share "staging".
-CHECKPOINT_STAGES = ("not-staged", "staging", "sidecar-prepared", "journal-published",
-                     "database-renamed", "both-renamed", "cleanup")
+# What the files of a stopped Barn show of a checkpoint: "staging" while its
+# temporary file exists, "not-staging" before that and after the one rename that
+# publishes it (db/format/checkpoint_publication.go publishCheckpointFile).
+CHECKPOINT_STAGES = ("not-staging", "staging")
 
 
 def checkpoint_artifacts(db):
     """Classify the checkpoint files of a Barn launched with --db db.
 
     Call only while that process is stopped or dead, so the files are frozen.
+    A restart loads the output, or the unchanged input when there is none.
     """
-    db = Path(db)
-    output, temp = Path(str(db) + ".new"), Path(str(db) + ".tmp")
-    journal_path = Path(str(output) + ".publication")
-    result = {"database": str(db), "output": pair_digest(output), "temp": pair_digest(temp),
-              "journal": None, "recovery_directories": {}}
-    if file_identity(journal_path) is not None:
-        try:
-            row = json.loads(journal_path.read_bytes())
-            result["journal"] = {"generation": row["Generation"], "next": journal_digest(row["Next"]),
-                                 "previous": None if row.get("Previous") is None else journal_digest(row["Previous"]),
-                                 "sha256": bench.sha256_file(journal_path)}
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            result["journal"] = {"error": f"{type(error).__name__}: {error}"}
-    for directory in sorted(db.parent.glob(output.name + ".recovery-*")):
-        result["recovery_directories"][directory.name] = {
-            member: pair_digest(directory / member) for member in ("next", "previous")} | {
-            "journal": _artifact_digest(directory / "journal")}
-    temp_database = result["temp"] is not None
-    temp_sidecar = file_identity(Path(str(temp) + ".waifids")) is not None
-    if result["journal"] is not None:
-        stage = "journal-published" if temp_database else "database-renamed" if temp_sidecar else "both-renamed"
-    elif temp_database:
-        stage = "sidecar-prepared" if temp_sidecar else "staging"
-    elif temp_sidecar:
-        stage = "unclassified"
-    elif result["recovery_directories"]:
-        stage = "cleanup"
-    else:
-        stage = "not-staged"
-    result["stage"] = stage
-    return result
-
-
-def expected_recovery(artifacts):
-    """The pair recovery must select from frozen artifacts (plan section 2 table;
-    recoverCheckpointPair, db/format/checkpoint_publication.go:299-353).
-
-    None means no checkpoint output exists, so the unchanged input is the restart pair.
-    """
-    journal = artifacts["journal"]
-    if journal is not None:
-        if "error" in journal:
-            raise ValueError(f"unreadable publication journal: {journal['error']}")
-        if artifacts["stage"] == "both-renamed":
-            return journal["next"]
-        return journal["previous"] or journal["next"]
-    return artifacts["output"]
+    output, temp = _artifact_digest(Path(str(db) + ".new")), _artifact_digest(Path(str(db) + ".tmp"))
+    return {"database": str(db), "output": output, "temp": temp,
+            "stage": "not-staging" if temp is None else "staging"}
 
 
 def preserve_artifacts(db, destination):
-    """Copy (never move) the input pair and every checkpoint artifact of --db db into destination."""
+    """Copy (never move) the input and every checkpoint artifact of --db db into destination."""
     db = Path(db)
     destination.mkdir()
-    sources = [db, Path(str(db) + ".waifids")]
-    for stem in (Path(str(db) + ".new"), Path(str(db) + ".tmp")):
-        sources += [stem, Path(str(stem) + ".waifids")]
-    sources.append(Path(str(db) + ".new.publication"))
-    sources += sorted(db.parent.glob(Path(str(db) + ".new").name + ".recovery-*"))
-    sources.append(Path(str(db) + ".commitlog"))
+    sources = [db] + [Path(str(db) + suffix) for suffix in (".new", ".tmp", ".commitlog")]
     copied = []
     for source in sources:
         row = file_identity(source)
@@ -224,24 +157,15 @@ def preserve_artifacts(db, destination):
     return copied
 
 
-def adopt_checkpoint(executable, db):
-    """What an operator does before a start: finish an interrupted publication of
-    db's checkpoint and rename the published pair to db. The commit log stays."""
-    db = Path(db)
+def adopt_checkpoint(db):
+    """What an operator does before a start: rename the published checkpoint of
+    db to db. The commit log stays."""
     output = Path(str(db) + ".new")
-    if file_identity(Path(str(output) + ".publication")) is not None:
-        subprocess.run([str(executable), "recover-checkpoint", "--db", str(output)], check=True, timeout=180)
-    if file_identity(output) is None:
-        return
-    os.replace(output, db)
-    sidecar = Path(str(db) + ".waifids")
-    if file_identity(Path(str(output) + ".waifids")) is None:
-        sidecar.unlink(missing_ok=True)
-    else:
-        os.replace(Path(str(output) + ".waifids"), sidecar)
+    if file_identity(output) is not None:
+        os.replace(output, db)
 
 
-class PairRejected(Exception):
+class CheckpointRejected(Exception):
     def __init__(self, status, reason):
         super().__init__(reason)
         self.status = status
@@ -305,14 +229,9 @@ class OwnedBarnServer:
     host = "127.0.0.1"
 
     def __init__(self, executable, db, run_dir, port, *, config=CONFIG, registry=REGISTRY, profile_id=PROFILE_ID,
-                 recovered_input=None, environment=None):
-        """recovered_input declares that db is an interrupted checkpoint's output whose
-        publication journal Barn's loader will recover (a dict naming its provenance).
-        Without it, a pending journal on db refuses the launch.
-
-        environment adds variables to the inherited environment, e.g. the elle
+                 environment=None):
+        """environment adds variables to the inherited environment, e.g. the elle
         build's BARN_ELLE_CHECKPOINT_STOP or BARN_ELLE_FAULT; it is recorded."""
-        self.recovered_input = recovered_input
         self.environment = dict(environment or {})
         self.executable = executable.resolve(strict=True)
         self.db, self.run_dir, self.port = db.resolve(), run_dir.resolve(), port
@@ -332,9 +251,6 @@ class OwnedBarnServer:
         self._checkpoint_launch_verified = False
         self._log_identity = None
         self.checkpoint_path = Path(str(self.db) + ".new")
-        self.sidecar_path = Path(str(self.checkpoint_path) + ".waifids")
-        self.journal_path = Path(str(self.checkpoint_path) + ".publication")
-        self.input_journal_path = Path(str(self.db) + ".publication")
         self.profile_path = self.run_dir / "barn-profile.json"
         self.log_path = self.run_dir / "server.log"
         log_level = "debug" if os.environ.get("BARN_RUNTIME_DIAGNOSTICS") == "1" else "info"
@@ -351,7 +267,7 @@ class OwnedBarnServer:
                          "profile_id": profile_id, "command": self.command,
                          "profile_manifest": str(self.profile_path), "server_log": str(self.log_path),
                          "runtime_logs": str(self.run_dir / "logs"),
-                         "runtime_log_level": log_level, "recovered_input": recovered_input,
+                         "runtime_log_level": log_level,
                          "cpu_scope": CPU_SCOPE, "collectors": "off",
                          "added_environment": dict(self.environment),
                          "runtime_environment": {key: os.environ.get(key) for key in
@@ -373,16 +289,13 @@ class OwnedBarnServer:
     def _validate_profile(self):
         row = json.loads(self.profile_path.read_text())
         features = row.get("features")
-        # Barn completes checkpoint recovery before it hashes --db for the
-        # manifest (internal/app/app.go) and never writes --db after loading,
-        # so the manifest names the file now at db. Only a declared recovered
-        # input may differ from the pre-launch file.
+        # Barn never writes --db after loading, so the manifest names the file now there.
         loaded = bench.sha256_file(self.db)
         self.identity["loaded_database_sha256"] = loaded
         if (row.get("profile_id") != self.profile_id or row.get("implementation") != "barn" or
                 row.get("runtime_os") != "linux" or
                 row.get("database_checksum") != loaded or
-                (self.recovered_input is None and loaded != self.identity["prepared_database_sha256"]) or
+                loaded != self.identity["prepared_database_sha256"] or
                 row.get("config_checksum") != self.identity["config_sha256"] or
                 not isinstance(features, dict) or
                 any(key not in features or type(features[key]) is not type(value) or features[key] != value
@@ -395,24 +308,14 @@ class OwnedBarnServer:
         """Check the launch inputs, then start the owned process."""
         if self.profile_path.exists():
             raise RuntimeError("refusing to overwrite a Barn runtime profile")
-        if any(file_identity(path) is not None for path in
-               (self.checkpoint_path, self.sidecar_path, self.journal_path)):
-            raise RuntimeError("checkpoint output pair/journal must be absent before launch")
-        if self.recovered_input is None and file_identity(self.input_journal_path) is not None:
-            raise RuntimeError("input database has a pending checkpoint publication journal; "
-                               "only a declared recovered-input launch may recover it")
-        if file_identity(self.db) is None and file_identity(self.input_journal_path) is None:
-            raise RuntimeError("input database is absent and has no publication journal to recover it")
+        if file_identity(self.checkpoint_path) is not None:
+            raise RuntimeError("checkpoint output must be absent before launch")
         self._checkpoint_launch_verified = True
         if bench.sha256_file(self.executable) != self.identity["executable_sha256"]:
             raise RuntimeError("Barn executable changed before launch")
         if bench.sha256_file(self.config) != self.identity["config_sha256"]:
             raise RuntimeError("Barn configuration changed before launch")
-        # A first publication's journal leaves no database at db until
-        # recovery restores its saved next pair.
-        self.identity["prepared_database_sha256"] = _artifact_digest(self.db)
-        self.identity["input_pair"] = pair_digest(self.db)
-        self.identity["input_journal_sha256"] = _artifact_digest(self.input_journal_path)
+        self.identity["prepared_database_sha256"] = bench.sha256_file(self.db)
         with socket.socket() as reservation:
             reservation.bind((self.host, self.port))
         self.log_file = self.log_path.open("xb")
@@ -459,15 +362,6 @@ class OwnedBarnServer:
         """After a checkpoint request, wait until the process stops itself at requested ("point:N")."""
         return self._await_stop(boundary["log_offset_bytes"], time.monotonic() + timeout, requested)
 
-    def start_until_stop(self, requested, timeout=180):
-        """Launch with a stop armed in startup recovery (before any listener), and
-        return once the process has stopped itself there instead of becoming ready."""
-        self._spawn()
-        stopped = self._await_stop(0, time.monotonic() + timeout, requested)
-        self.verify_owned()
-        self._ownership_established = True
-        return stopped
-
     def start(self):
         started = time.monotonic()
         self._spawn()
@@ -505,8 +399,6 @@ class OwnedBarnServer:
                         if response.status == 200 and body.strip() == "ready":
                             self.verify_owned()
                             self._validate_profile()
-                            if self.recovered_input is not None:
-                                self.identity["recovered_pair"] = self._recovered_pair()
                             self.identity.update(endpoints=addresses, readiness=last_readiness,
                                                  startup_seconds=time.monotonic() - started)
                             return self.identity["startup_seconds"]
@@ -545,8 +437,7 @@ class OwnedBarnServer:
     def _checkpoint_boundary(self):
         boundary = {"outputs_before_signal": {}, "log_offset_bytes": None}
         try:
-            boundary["outputs_before_signal"] = {str(path): file_identity(path) for path in
-                                                  (self.checkpoint_path, self.sidecar_path)}
+            boundary["outputs_before_signal"] = {str(self.checkpoint_path): file_identity(self.checkpoint_path)}
             row = file_identity(self.log_path)
             if (not self._checkpoint_launch_verified or row is None or not stat.S_ISREG(row["mode"]) or
                     (row["device"], row["inode"]) != self._log_identity):
@@ -568,64 +459,38 @@ class OwnedBarnServer:
         if (log_row is None or not stat.S_ISREG(log_row["mode"]) or
                 (log_row["device"], log_row["inode"]) != self._log_identity or
                 not 0 <= log_row["size_bytes"] - offset <= 8 * 1024 * 1024):
-            raise PairRejected("unknown", "owned shutdown log changed or exceeds bounded collection")
+            raise CheckpointRejected("unknown", "owned shutdown log changed or exceeds bounded collection")
         with os.fdopen(os.open(self.log_path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
             opened = os.fstat(stream.fileno())
             if (opened.st_dev, opened.st_ino) != self._log_identity:
-                raise PairRejected("unknown", "owned shutdown log replaced before reading")
+                raise CheckpointRejected("unknown", "owned shutdown log replaced before reading")
             stream.seek(offset)
             data = stream.read(log_row["size_bytes"] - offset if live else 8 * 1024 * 1024 + 1)
         after = file_identity(self.log_path)
         if live:
             if (after is None or (after["device"], after["inode"]) != self._log_identity or
                     after["size_bytes"] < log_row["size_bytes"] or len(data) != log_row["size_bytes"] - offset):
-                raise PairRejected("unknown", "owned live log was replaced or truncated while reading")
+                raise CheckpointRejected("unknown", "owned live log was replaced or truncated while reading")
             return data[:data.rfind(b"\n") + 1]
         if after != log_row or len(data) != log_row["size_bytes"] - offset:
-            raise PairRejected("unknown", "owned shutdown log changed while reading")
+            raise CheckpointRejected("unknown", "owned shutdown log changed while reading")
         return data
 
-    def _published_pair(self, path, sidecar, outputs_before):
-        """Digests of a freshly published database/sidecar pair whose header binds the database."""
-        evidence = {}
-        for name, member in (("database", path), ("waif_identities", sidecar)):
-            row, header = stable_file_digest(member)
-            old = outputs_before.get(str(member)) if outputs_before is not None else None
-            if old is not None and (row["device"], row["inode"]) == (old["device"], old["inode"]):
-                raise PairRejected("unknown", "output pair was not freshly atomically published after shutdown signal")
-            if row["size_bytes"] == 0:
-                raise PairRejected("failed", "empty checkpoint output")
-            evidence[name] = row
-            if name == "waif_identities":
-                expected = ("barn-waif-identities-v1 " + evidence["database"]["sha256"] + "\n").encode("ascii")
-                if header != expected:
-                    raise PairRejected("failed", "waif identity header does not match published database SHA256")
-        return evidence
-
-    def _recovered_pair(self):
-        """The pair Barn's loader selected for a recovered input. Barn never writes
-        its --db path after loading, so this is stable once the server is ready.
-
-        A database Barn loaded without a sidecar is recorded with
-        waif_identities None: whether that pair is permitted is the snapshot
-        oracle's decision, not a launch failure."""
-        if file_identity(self.input_journal_path) is not None:
-            raise RuntimeError("recovered input still has its publication journal after startup")
-        sidecar = Path(str(self.db) + ".waifids")
-        try:
-            if file_identity(sidecar) is None:
-                row, _ = stable_file_digest(self.db)
-                return {"database": row, "waif_identities": None}
-            return self._published_pair(self.db, sidecar, None)
-        except PairRejected as error:
-            raise RuntimeError(f"recovered input pair is not intact: {error}") from error
+    def _published_checkpoint(self, outputs_before):
+        """The digest row of the checkpoint published since outputs_before was read."""
+        row = stable_file_digest(self.checkpoint_path)
+        old = outputs_before.get(str(self.checkpoint_path))
+        if old is not None and (row["device"], row["inode"]) == (old["device"], old["inode"]):
+            raise CheckpointRejected("unknown", "output was not freshly atomically published after shutdown signal")
+        if row["size_bytes"] == 0:
+            raise CheckpointRejected("failed", "empty checkpoint output")
+        return {"database": row}
 
     def _final_checkpoint(self, boundary):
         verdict = {"status": "unknown", "verified": False,
-                   "scope": "published database/waif identity pair integrity, not semantic round-trip validation",
+                   "scope": "published database integrity, not semantic round-trip validation",
                    "success_publication_log": "not emitted by Barn signal shutdown path",
-                   "checkpoint": str(self.checkpoint_path), "sidecar": str(self.sidecar_path),
-                   "boundary": boundary}
+                   "checkpoint": str(self.checkpoint_path), "boundary": boundary}
         def reject(status, reason):
             verdict.update(status=status, reason=reason, verified=status == "verified")
             return verdict
@@ -641,12 +506,9 @@ class OwnedBarnServer:
             if ("SHUTDOWN: shutdown signal received" not in messages or "shutdown complete" not in messages or
                     messages.index("SHUTDOWN: shutdown signal received") >= messages.index("shutdown complete")):
                 return reject("unknown", "owned signal shutdown completion markers missing or out of order")
-            if file_identity(self.journal_path) is not None:
-                return reject("failed", "checkpoint publication recovery journal remains")
-            verdict["outputs"] = self._published_pair(self.checkpoint_path, self.sidecar_path,
-                                                      boundary["outputs_before_signal"])
-            return reject("verified", "fresh owned signal shutdown published an intact database/identity pair")
-        except PairRejected as error:
+            verdict["outputs"] = self._published_checkpoint(boundary["outputs_before_signal"])
+            return reject("verified", "fresh owned signal shutdown published a whole database")
+        except CheckpointRejected as error:
             return reject(error.status, str(error))
         except Exception as error:
             return reject("unknown", "checkpoint verification unavailable: " + str(error))
@@ -673,7 +535,7 @@ class OwnedBarnServer:
 
     def wait_checkpoint(self, boundary, timeout):
         """Wait for the requested checkpoint to complete or fail; on completion
-        return the published pair's stable digests (no later request exists to change it)."""
+        return the published database's stable digest (no later request exists to change it)."""
         deadline = time.monotonic() + timeout
         while True:
             markers = self.checkpoint_log(boundary)
@@ -687,12 +549,10 @@ class OwnedBarnServer:
         result = dict(markers, observed_ns=time.monotonic_ns())
         if markers["failed"]:
             return dict(result, status="failed")
-        if file_identity(self.journal_path) is not None:
-            raise RuntimeError("checkpoint publication journal remains after checkpoint complete")
         try:
-            outputs = self._published_pair(self.checkpoint_path, self.sidecar_path, boundary["outputs_before_signal"])
-        except PairRejected as error:
-            raise RuntimeError(f"completed checkpoint pair is not intact: {error}") from error
+            outputs = self._published_checkpoint(boundary["outputs_before_signal"])
+        except CheckpointRejected as error:
+            raise RuntimeError(f"completed checkpoint is not intact: {error}") from error
         return dict(result, status="complete", duration_ms=markers["complete"][0], outputs=outputs)
 
     def stop(self):

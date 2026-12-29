@@ -441,25 +441,12 @@ class FakeReceiver:
         self.closed = True
 
 
-class SidecarServer(FakeServer):
-    """FakeServer whose checkpoint sidecar carries Barn's digest header."""
-
-    def stop(self):
-        result = super().stop()
-        outputs = result["final_checkpoint"].get("outputs")
-        if outputs:
-            sidecar = Path(outputs["waif_identities"]["path"])
-            sidecar.write_bytes(f"barn-waif-identities-v1 {outputs['database']['sha256']}\n".encode())
-            outputs["waif_identities"]["sha256"] = jc.barn_process.bench.sha256_file(sidecar)
-        return result
-
-
 class TaskCampaignTests(unittest.TestCase):
     """The task lane's order: plant before the graceful checkpoint's stop; at the
     next launch read every plant's held state after the recovery observation
     and before any release; release, wait, then admit."""
 
-    server_type = SidecarServer
+    server_type = FakeServer
     base_campaign = CampaignTests.campaign  # its fake servers, ports and evaluate
 
     def lane_campaign(self):
@@ -519,8 +506,8 @@ class TaskCampaignTests(unittest.TestCase):
         recovery = lifecycle[second[1]]
         invalidated = lifecycle[events.index("task-invalidate")]
         self.assertEqual((invalidated["tid"], invalidated["generation"]), (507, 0))
-        self.assertEqual(Path(invalidated["to"]["waif_identities"]).read_text().split("\n")[0],
-                         f"barn-waif-identities-v1 {invalidated['to']['database_sha256']}")
+        self.assertEqual(jc.barn_process.bench.sha256_file(Path(invalidated["to"]["database"])),
+                         invalidated["to"]["database_sha256"])
         # The invalidated task is not expected back; the rest are held.
         self.assertEqual((recovery["status"], len(recovery["present"])), ("held", len(jc.TASK_KINDS) - 1))
         self.assertNotIn("resume(507,", codes[next(i for i, code in enumerate(codes)
