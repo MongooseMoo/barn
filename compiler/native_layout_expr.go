@@ -2,7 +2,9 @@ package compiler
 
 import (
 	"fmt"
+
 	"github.com/MongooseMoo/barn/ir"
+	"github.com/MongooseMoo/barn/types"
 )
 
 func (s *nativeVector) args(parent ir.Node, args []ir.Expr) {
@@ -44,11 +46,12 @@ func (s *nativeVector) expr(expr ir.Expr) {
 	case *ir.LiteralExpr:
 		switch e.Kind {
 		case ir.LiteralString:
-			s.literal("s:" + e.StringValue)
+			s.stringLiteral(e.StringValue, e, NativeExpression)
+			return
 		case ir.LiteralObj:
-			s.literal(fmt.Sprintf("o:%d", e.ObjID))
+			s.literal(fmt.Sprintf("o:%d", e.ObjID), types.ValueBytes(types.NewObj(types.ObjID(e.ObjID))))
 		case ir.LiteralErr:
-			s.literal("e:" + canonicalIdentifier(e.ErrorName))
+			s.literal("e:"+canonicalIdentifier(e.ErrorName), types.ValueBytes(types.NewErr(types.E_NONE)))
 		default:
 			s.err = fmt.Errorf("unsupported native literal kind %d", e.Kind)
 			return

@@ -94,7 +94,7 @@ func (tx *StoreTxn) mutableFacetsOf(objID types.ObjID, obj *Object, facets objec
 	// Complete private staging normally. Commit or a boundary will discard
 	// the speculation before it can publish or perform an external effect.
 	tx.RequireReadTracking()
-	tx.invalidateObjectByteEstimate()
+	tx.invalidateObjectBytes()
 	tx.invalidateOwnedPropResolve()
 	if tx.owned[objID] == 0 {
 		tx.beforeFirstOwn()

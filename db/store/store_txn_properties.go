@@ -769,7 +769,7 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	if cache := tx.propResolve; cache != nil && cache.ownedGeneration != 0 {
 		cache.invalidateOwnedPropValue(lp.key)
 	}
-	tx.invalidateObjectByteEstimate()
+	tx.invalidateObjectBytes()
 	prop.clear = false
 	prop.value = value
 	lp.obj.properties.put(lp.key, *prop)

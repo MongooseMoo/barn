@@ -152,7 +152,7 @@ type txnMeta struct {
 	holdClock          uint64
 	verbMemoHits       []verbResolveKey
 
-	objectEstimate objectByteEstimate
+	objectBytes objectBytesMemo
 
 	// verbMemoSeen holds, per memo entry, what recordVerbMemoHit has already
 	// recorded for this txn. It is dropped wherever the scan marks are.

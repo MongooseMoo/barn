@@ -22,7 +22,7 @@ import (
 // astLanguageVersion is the database language version whose builtin variable
 // spellings a tree reports (the fork's current version, with BOOL, true and
 // false).
-const astLanguageVersion = 17
+const astLanguageVersion = compiler.CurrentLanguageVersion
 
 func astField(key string, value types.Value) [2]types.Value {
 	return [2]types.Value{types.NewStr(key), value}

@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/MongooseMoo/barn/ir"
+	"github.com/MongooseMoo/barn/types"
 )
 
 type nativeRefKind uint8
@@ -56,6 +57,7 @@ type nativeLoop struct {
 type nativeGenerator struct {
 	names        *nativeNames
 	literals     map[string]int
+	literalBytes int
 	forks        []NativeVectorLayout
 	variableRefs int
 }
@@ -96,7 +98,7 @@ func NativeLayout(program *ir.Program, savedNames []string, languageVersion int)
 	if err != nil {
 		return nil, err
 	}
-	return &NativeProgramLayout{VariableNames: append([]string(nil), names.names...), Vectors: append([]NativeVectorLayout{main}, g.forks...)}, nil
+	return &NativeProgramLayout{VariableNames: append([]string(nil), names.names...), Vectors: append([]NativeVectorLayout{main}, g.forks...), LiteralBytes: g.literalBytes}, nil
 }
 
 func (g *nativeGenerator) vector(block []ir.Stmt, vector int) (NativeVectorLayout, error) {
@@ -292,18 +294,21 @@ func markNativeBlockClears(ops []nativeReduceOp, clears []bool, vr uint32) {
 		}
 	}
 }
-func (s *nativeVector) literal(key string) {
+
+// literal refers to the literal named by key, whose value_bytes() is size.
+func (s *nativeVector) literal(key string, size int) {
 	index, exists := s.global.literals[key]
 	if !exists {
 		index = len(s.global.literals)
 		s.global.literals[key] = index
+		s.global.literalBytes += size
 	}
 	s.emit(1)
 	s.ref(nativeLiteralRef)
 	s.maxLiteral = max(s.maxLiteral, index)
 }
 func (s *nativeVector) stringLiteral(value string, node ir.Node, kind NativeValueKind) {
-	s.literal("s:" + value)
+	s.literal("s:"+value, types.ValueBytes(types.NewStr(value)))
 	s.push(NativeValueOrigin{Kind: kind, Node: node})
 }
 func (s *nativeVector) call(node ir.Node, consumed, bytes int) {
@@ -394,14 +399,14 @@ func (s *nativeVector) number(e ir.Expr) bool {
 		if integer >= -10 && integer <= 97 {
 			s.emit(1)
 		} else {
-			s.literal(fmt.Sprintf("i:%d", integer))
+			s.literal(fmt.Sprintf("i:%d", integer), types.ValueBytes(types.NewInt(integer)))
 		}
 	} else {
 		floating := literal.FloatValue
 		if floating == 0 {
 			floating = 0
 		}
-		s.literal(fmt.Sprintf("f:%x", math.Float64bits(floating)))
+		s.literal(fmt.Sprintf("f:%x", math.Float64bits(floating)), types.ValueBytes(types.NewFloat(floating)))
 	}
 	s.push(NativeValueOrigin{Kind: NativeExpression, Node: e})
 	return true

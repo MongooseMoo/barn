@@ -93,7 +93,7 @@ func TestStoreDoesNotMirrorTransactionRuntimeSurface(t *testing.T) {
 		"HasContentDescendant", "HasDefinedPropertyConflictWithAncestry",
 		"HasDefinedPropertyInDescendants", "HasDuplicatePropertyInAncestry", "HasObjectFlag",
 		"IsRecycled", "LastMove", "LocalProperty", "Location", "MaxObject", "MoveObject",
-		"ObjectByteEstimate", "ObjectExists", "ObjectFlags", "ObjectIsAnonymous", "ObjectName",
+		"ObjectBytes", "ObjectExists", "ObjectFlags", "ObjectIsAnonymous", "ObjectName",
 		"ObjectOwner", "Parent", "Parents", "PropertyClearState", "PropertyValue",
 		"ReadTimestamp", "ResolveVerbByIndex", "ResolveVerbOnObject",
 		"SetObjectFlag", "SetObjectLocationRaw", "SetObjectName", "SetObjectOwner",

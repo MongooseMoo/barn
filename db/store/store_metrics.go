@@ -71,27 +71,44 @@ func (s *Store) shareCreatedProperties(props propTable) {
 	props.share(s.propPool.pool)
 }
 
-type objectByteEstimate struct {
+type objectBytesMemo struct {
 	object *Object
 	id     types.ObjID
 	bytes  int
 }
 
-func (tx *StoreTxn) invalidateObjectByteEstimate() {
+func (tx *StoreTxn) invalidateObjectBytes() {
 	if tx.meta != nil {
-		tx.meta.objectEstimate = objectByteEstimate{}
+		tx.meta.objectBytes = objectBytesMemo{}
 	}
 }
 
-func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode) {
+// Sizes of Toast's structures on a 64-bit build (src/include/db_private.h), as
+// db_object_bytes (src/db_objects.cc) counts them.
+const (
+	nativeObjectSize  = 160 // sizeof(Object) + sizeof(Object *)
+	nativeVerbdefSize = 40  // sizeof(Verbdef)
+	nativePropdefSize = 16  // sizeof(Propdef)
+	nativePvalSize    = 16  // sizeof(Pval) - sizeof(Var), beside the value
+)
+
+// ProgramSizer returns the size of the program Toast compiles from a verb's
+// source. loadedVersion is the language version of the database the source was
+// loaded from, or 0 for the current version.
+type ProgramSizer func(source []string, loadedVersion int) int
+
+// ObjectBytes is Toast's db_object_bytes: the object with its name, verbs,
+// property definitions and property values. The compiler imports this package,
+// so the caller supplies programBytes.
+func (tx *StoreTxn) ObjectBytes(objID types.ObjID, programBytes ProgramSizer) (int, types.ErrorCode) {
 	obj := tx.object(objID)
 	if !validLiveObject(obj) {
 		return 0, types.E_INVIND
 	}
 	cacheable := !tx.live() && tx.diag == nil && !tx.trackNewReads
 	if cacheable && tx.meta != nil {
-		if previous := tx.meta.objectEstimate; previous.object == obj && previous.id == objID {
-			// The first estimate installed every read dependency. A change
+		if previous := tx.meta.objectBytes; previous.object == obj && previous.id == objID {
+			// The first measurement installed every read dependency. A change
 			// to the object view or its read set invalidates this entry.
 			return previous.bytes, types.E_NONE
 		}
@@ -100,11 +117,14 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 	tx.markPropertyScan(objID, obj)
 	tx.markVerbScan(objID, obj)
 
-	count := 64 + 8 + len(obj.name) + 1
+	count := nativeObjectSize + len(obj.name) + 1
 	for _, verb := range obj.verbList {
-		// Compiled programs are cached outside the verb (package bytecode), so
-		// the estimate leaves them out.
-		count += 32 + len(verb.NamesString()) + 1
+		count += nativeVerbdefSize + len(verb.NamesString()) + 1
+		if verb.hasProgram {
+			count += verb.install.ProgramBytes(func(loadedVersion int) int {
+				return programBytes(verb.code, loadedVersion)
+			})
+		}
 	}
 
 	trackProperties := !tx.live()
@@ -113,43 +133,18 @@ func (tx *StoreTxn) ObjectByteEstimate(objID types.ObjID) (int, types.ErrorCode)
 			tx.markPropertyRead(objID, name, prop)
 		}
 		if prop.defined {
-			count += 32 + len(name) + 1
+			count += nativePropdefSize + len(name) + 1
 		}
-		count += 24 + estimateObjectValueBytes(prop.value)
+		// A WAIF's slots change without the object changing.
+		if prop.value.MayHoldFinalizable() {
+			cacheable = false
+		}
+		count += nativePvalSize + tx.ValueBytes(prop.value)
 	}
 	if cacheable {
-		tx.ensureMeta().objectEstimate = objectByteEstimate{object: obj, id: objID, bytes: count}
+		tx.ensureMeta().objectBytes = objectBytesMemo{object: obj, id: objID, bytes: count}
 	}
 	return count, types.E_NONE
-}
-
-// estimateObjectValueBytes preserves object_bytes overhead for collections
-// and WAIFs. Scalar sizes are shared with value_bytes.
-func estimateObjectValueBytes(v types.Value) int {
-	switch v.Type() {
-	case types.TYPE_LIST:
-		elements := v.Elements()
-		size := 16 + len(elements)*16
-		for _, elem := range elements {
-			size += estimateObjectValueBytes(elem)
-		}
-		return size
-	case types.TYPE_MAP:
-		return estimateObjectMapBytes(v)
-	case types.TYPE_WAIF:
-		return 80
-	default:
-		return types.ValueBytes(v)
-	}
-}
-
-func estimateObjectMapBytes(v types.Value) int {
-	size := 16
-	v.VisitMapPairs(func(key, value types.Value) bool {
-		size += 32 + estimateObjectValueBytes(key) + estimateObjectValueBytes(value)
-		return true
-	})
-	return size
 }
 
 // verbCacheCleared is the bit of Store.verbCacheStats that records a cache
