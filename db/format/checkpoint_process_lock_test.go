@@ -13,7 +13,6 @@ import (
 	"time"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
-	"github.com/MongooseMoo/barn/types"
 )
 
 func TestCheckpointSeparateProcessOwnership(t *testing.T) {
@@ -23,16 +22,13 @@ func TestCheckpointSeparateProcessOwnership(t *testing.T) {
 	for _, operation := range []string{"write", "read", "recover"} {
 		t.Run(operation, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "world")
-			publicationFixture(t, path, []types.Value{types.NewWaif(9, 3)})
+			publicationFixture(t, path, 1)
 			current, err := BeginCheckpoint(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = current.Close() })
-			value := types.NewWaif(9, 3)
-			store := dbstore.NewStore()
-			store.SetPendingFinalizations([]types.Value{value})
-			if err := current.Capture(store, nil, nil, nil); err != nil {
+			if err := current.Capture(waifStore(2), nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := current.Serialize(); err != nil {
@@ -44,8 +40,7 @@ func TestCheckpointSeparateProcessOwnership(t *testing.T) {
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCheckpointSecondProcessHelper$")
 			cmd.Env = append(os.Environ(),
 				"BARN_TEST_CHECKPOINT_OPERATION="+operation,
-				"BARN_TEST_CHECKPOINT_PATH="+path,
-				"BARN_TEST_CHECKPOINT_WAIF="+value.WaifIdentity().String())
+				"BARN_TEST_CHECKPOINT_PATH="+path)
 			output, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -131,8 +126,7 @@ func TestCheckpointSecondProcessHelper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		values := database.PendingFinalizations
-		if len(values) != 1 || values[0].WaifIdentity().String() != os.Getenv("BARN_TEST_CHECKPOINT_WAIF") {
+		if len(database.PendingFinalizations) != 2 {
 			t.Fatal("read-only loader did not see the entire new checkpoint generation")
 		}
 	case "recover":

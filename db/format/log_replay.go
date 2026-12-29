@@ -92,27 +92,29 @@ type replayBatch struct {
 }
 
 // NewLogReplay prepares to apply the log that follows database's checkpoint.
-// anonymous gives the id each saved anonymous object had in the server that
-// wrote both, by its number in the checkpoint file.
-func NewLogReplay(database *Database, anonymous map[types.ObjID]types.ObjID) (*LogReplay, error) {
+// saved are the identities its things had in the server that wrote both.
+func NewLogReplay(database *Database, saved Identities) (*LogReplay, error) {
 	if database.Version != 17 {
 		return nil, fmt.Errorf("a commit log cannot follow a database of format version %d", database.Version)
+	}
+	if len(saved.Waifs) != len(database.savedWaifs) {
+		return nil, fmt.Errorf("the commit log follows a database with %d WAIFs, and this one has %d", len(saved.Waifs), len(database.savedWaifs))
 	}
 	r := &LogReplay{database: database}
 	l := &r.log
 	*l = logReplay{
 		database:    database,
 		waifs:       make(map[types.WaifIdentity]types.Value, len(database.savedWaifs)),
-		anonymous:   make(map[types.ObjID]types.ObjID, len(anonymous)),
+		anonymous:   make(map[types.ObjID]types.ObjID, len(saved.Anonymous)),
 		maxObject:   types.ObjNothing,
 		tasks:       make(map[int64]*replayTask),
 		batches:     make(map[uint64]*replayBatch),
 		connections: make(map[int64]ActiveConnection),
 	}
-	for _, saved := range database.savedWaifs {
-		l.waifs[saved.waif.WaifIdentity()] = saved.waif
+	for i, loaded := range database.savedWaifs {
+		l.waifs[saved.Waifs[i]] = loaded.waif
 	}
-	for number, id := range anonymous {
+	for number, id := range saved.Anonymous {
 		l.anonymous[id] = store.LoadedAnonymousIdentity(number)
 	}
 	for _, obj := range database.AnonymousObjs {

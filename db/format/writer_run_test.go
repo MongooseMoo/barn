@@ -108,7 +108,7 @@ func TestObjectRunsReferToWaifsDefinedBeforeThem(t *testing.T) {
 	if err := NewWriter(&out, snapshot).WriteDatabase(); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := parseDatabaseWithWaifIdentities(bufio.NewReader(&out), nil)
+	loaded, err := parseDatabase(bufio.NewReader(&out))
 	if err != nil {
 		t.Fatal(err)
 	}

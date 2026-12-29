@@ -21,7 +21,7 @@ func TestTaskSourceTruncationReturnsEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 	if err != nil || database == nil || len(database.QueuedTasks) == 0 {
 		t.Fatalf("original fixture: database=%v err=%v", database, err)
 	}
@@ -30,7 +30,7 @@ func TestTaskSourceTruncationReturnsEOF(t *testing.T) {
 		t.Fatal("fixture has no source terminator")
 	}
 	truncated := &taskSourceEOFReader{Reader: bytes.NewReader(raw[:dot+1])}
-	_, err = parseDatabaseWithWaifIdentities(bufio.NewReader(truncated), nil)
+	_, err = parseDatabase(bufio.NewReader(truncated))
 	if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read queued task source") {
 		t.Fatalf("truncated queued source: %v, want contextual EOF", err)
 	}

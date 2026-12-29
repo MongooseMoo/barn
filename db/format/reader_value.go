@@ -268,12 +268,11 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 			// WAIFs nested inside it), so it must be findable by index.
 			// This matches Toast's order: saved_waifs[waif_count++] = w,
 			// then read properties.
-			database.loadedWaifCount++
 			var waif types.Value
 			if fileIdx < len(database.scannedWaifs) {
 				waif = database.scannedWaifs[fileIdx]
 			} else {
-				waif = newLoadedWaif(class, owner, database.waifIdentities, fileIdx)
+				waif = types.NewWaif(class, owner)
 			}
 			database.savedWaifs = append(database.savedWaifs, waifLoadData{
 				waif: waif,
@@ -322,15 +321,6 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 	default:
 		return types.None, fmt.Errorf("unsupported type code: %d", typeCode)
 	}
-}
-
-// newLoadedWaif makes the WAIF a file defines at index, with the identity the
-// file's sidecar gives it when there is one.
-func newLoadedWaif(class, owner types.ObjID, identities []types.WaifIdentity, index int) types.Value {
-	if index < len(identities) {
-		return types.NewWaifWithIdentity(class, owner, identities[index])
-	}
-	return types.NewWaif(class, owner)
 }
 
 func readWAIFTerminator(r *bufio.Reader) error {

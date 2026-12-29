@@ -249,8 +249,8 @@ func (c *roundTripComparison) value(a, b types.Value) bool {
 		if _, ok := c.reverseWaifs[bi]; ok {
 			return false
 		}
-		// Portable reloads assign fresh durable identities. Check a bijection
-		// for aliases and cycles instead of requiring the optional Barn sidecar.
+		// A reload assigns fresh identities. Check a bijection for aliases and
+		// cycles.
 		c.waifs[ai], c.reverseWaifs[bi] = bi, ai
 		ac, an := persistentWaifClass(c.original, a.Class())
 		bc, bn := persistentWaifClass(c.reloaded, b.Class())

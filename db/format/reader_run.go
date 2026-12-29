@@ -167,7 +167,6 @@ func (database *Database) collect(run *readRun) {
 	database.RecycledObjs = append(database.RecycledObjs, run.parsed.RecycledObjs...)
 	database.startupRepairLogs = append(database.startupRepairLogs, run.parsed.startupRepairLogs...)
 	database.savedWaifs = append(database.savedWaifs, run.parsed.savedWaifs...)
-	database.loadedWaifCount += run.parsed.loadedWaifCount
 	run.parsed = nil
 }
 
@@ -182,12 +181,11 @@ type objectScanner struct {
 	// at are scanned. ahead is what was read past the last run.
 	text, ahead []byte
 	at          int
-	identities  []types.WaifIdentity
 	waifs       []types.Value
 }
 
 func newObjectScanner(r *bufio.Reader, database *Database) *objectScanner {
-	scanner := &objectScanner{r: r, identities: database.waifIdentities}
+	scanner := &objectScanner{r: r}
 	for _, saved := range database.savedWaifs {
 		scanner.waifs = append(scanner.waifs, saved.waif)
 	}
@@ -384,7 +382,7 @@ func (s *objectScanner) waif(depth int) error {
 	if err != nil {
 		return err
 	}
-	s.waifs = append(s.waifs, newLoadedWaif(class, owner, s.identities, len(s.waifs)))
+	s.waifs = append(s.waifs, types.NewWaif(class, owner))
 	if err := s.lines(1); err != nil { // property definition count
 		return err
 	}

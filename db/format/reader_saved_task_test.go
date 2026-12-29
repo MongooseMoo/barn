@@ -35,7 +35,7 @@ func TestReadHistoricalSuspendedTaskDatabase(t *testing.T) {
 				receiver, local = types.NewObj(22), types.NewStr("local value")
 			}
 			input := fmt.Sprintf("** LambdaMOO Database, Format Version %d **\n%s2 suspended tasks\n-1 41\n%s100 42 2\nwake value\n%s%s", version, prefix, firstVM, secondVM, suffix)
-			database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(input)), nil)
+			database, err := parseDatabase(bufio.NewReader(strings.NewReader(input)))
 			if err != nil {
 				t.Fatal(err)
 			}

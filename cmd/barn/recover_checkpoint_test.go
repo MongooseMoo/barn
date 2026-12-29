@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,8 +12,8 @@ import (
 	"github.com/MongooseMoo/barn/internal/cli"
 )
 
-// A crash between the two renames of a checkpoint leaves the next database
-// beside the previous sidecar, which no server can load under another name.
+// An older Barn wrote WAIF identities beside each checkpoint. A crash between
+// its two renames left the next database beside the previous identities.
 func TestRecoverCheckpointCommand(t *testing.T) {
 	dir := t.TempDir()
 	read := func(path string) []byte {
@@ -40,7 +41,8 @@ func TestRecoverCheckpointCommand(t *testing.T) {
 		if code, out, errOut := barn(t, args...); code != cli.ExitOK {
 			t.Fatalf("offline-checkpoint: code %d out %q err %q", code, out, errOut)
 		}
-		return read(path + ".new"), read(path + ".new.waifids")
+		database = read(path + ".new")
+		return database, fmt.Appendf(nil, "barn-waif-identities-v1 %x\n", sha256.Sum256(database))
 	}
 	previous, previousSidecar := pair()
 	next, nextSidecar := pair("--run", script)
@@ -74,8 +76,8 @@ func TestRecoverCheckpointCommand(t *testing.T) {
 		if code, out, errOut := barn(t, "recover-checkpoint", "--db", save, "--log-dir=", "-q"); code != cli.ExitOK {
 			t.Fatalf("%s: code %d out %q err %q", run, code, out, errOut)
 		}
-		if !bytes.Equal(read(save), previous) || !bytes.Equal(read(save+".waifids"), previousSidecar) {
-			t.Fatalf("%s: the save is not the previous pair", run)
+		if !bytes.Equal(read(save), next) || !bytes.Equal(read(save+".waifids"), nextSidecar) {
+			t.Fatalf("%s: the save is not the next pair", run)
 		}
 		for _, leftover := range []string{save + ".publication", generation} {
 			if _, err := os.Stat(leftover); !os.IsNotExist(err) {

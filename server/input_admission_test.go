@@ -363,8 +363,8 @@ func TestCheckpointSerializationAllowsCommitAndRetainsFrozenAliases(t *testing.T
 		t.Fatalf("checkpoint included post-capture commit: value=%v code=%v", value, code)
 	}
 	frozen, code := restored.DirectTxn().PropertyValue(0, "shared")
-	if code != types.E_NONE || frozen.Type() != types.TYPE_WAIF || frozen.WaifIdentity() != shared.WaifIdentity() {
-		t.Fatalf("checkpoint WAIF identity changed: value=%v code=%v", frozen, code)
+	if code != types.E_NONE || frozen.Type() != types.TYPE_WAIF {
+		t.Fatalf("checkpoint lost the shared WAIF: value=%v code=%v", frozen, code)
 	}
 	if count, _ := frozen.GetProperty("count"); count.Int() != 1 {
 		t.Fatalf("checkpoint WAIF count=%v, want pre-capture value 1", count)

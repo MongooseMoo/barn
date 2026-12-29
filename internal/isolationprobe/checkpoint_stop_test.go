@@ -37,8 +37,8 @@ func TestCheckpointStopStopsOnlyAtSelectedOccurrence(t *testing.T) {
 	}
 	// Other points, including store points, never count toward the selection.
 	fn("commit/validated", nil)
-	fn(CheckpointJournalPublished, []string{"journal"})
-	fn(CheckpointPairRenamed, nil)
+	fn(CheckpointSerialize, []string{"temp"})
+	fn(CheckpointStaged, nil)
 	fn(CheckpointDatabaseRenamed, []string{"first"})
 	if stops != 0 || record.Len() != 0 {
 		t.Fatalf("stopped before the selected occurrence: stops=%d record=%q", stops, record.String())
@@ -72,7 +72,7 @@ func TestInstallCheckpointStopLeavesFaultsInactive(t *testing.T) {
 	if os.Getenv("BARN_ELLE_FAULT") != "" {
 		t.Skip("run without BARN_ELLE_FAULT")
 	}
-	t.Setenv("BARN_ELLE_CHECKPOINT_STOP", CheckpointPairRenamed+":1")
+	t.Setenv("BARN_ELLE_CHECKPOINT_STOP", CheckpointStaged+":1")
 	err := InstallCheckpointStop(&bytes.Buffer{})
 	defer SetPause(nil)
 	if !canStopSelf {

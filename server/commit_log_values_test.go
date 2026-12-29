@@ -16,6 +16,9 @@ func TestCommitLogRecoversValues(t *testing.T) {
 		before, after []string
 	}{
 		{"WAIF the checkpoint has", []string{waif, `w = #0.lt_w = #0.lt_k:new(); w.a = 1;`}, []string{`w = #0.lt_w; w.a = 2;`}},
+		{"WAIFs the checkpoint has, shared again", []string{waif, `l = {}; for i in [1..20] w = #0.lt_k:new(); w.a = i; l = {@l, w}; endfor #0.lt_w = l; #0.lt_y = l[7];`}, []string{
+			`#0.lt_x = {#0.lt_w[7], #0.lt_w[13], #0.lt_k:new()};`, `w = #0.lt_y; w.a = "seven";`, `w = #0.lt_x[2]; w.b = #0.lt_x[3];`,
+		}},
 		{"WAIFs in WAIFs and keys", []string{waif, `w = #0.lt_w = #0.lt_k:new(); w.a = 1; #0.lt_x = #0.lt_k:new(); #0.lt_y = w;`}, []string{
 			`w = #0.lt_w; x = #0.lt_x; w.a = {x, [1 -> x]}; x.b = {1};`,
 			`#0.lt_m = [#0.lt_w -> 1, #0.lt_x -> #0.lt_w];`, `#0.lt_m = [1 -> {#0.lt_w}];`,
@@ -71,7 +74,6 @@ func TestCommitLogRecoversValues(t *testing.T) {
 			saveWorld(t, recovered, crashed+".again", func() {})
 			stopLoggedServer(recovered)
 			copyTestFile(t, live+".new", live)
-			copyTestFile(t, live+".new.waifids", live+".waifids")
 			restarted := loggedServer(t, live, false)
 			saveWorld(t, restarted, live+".again", func() {})
 			stopLoggedServer(restarted)

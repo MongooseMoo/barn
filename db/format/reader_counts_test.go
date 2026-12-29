@@ -33,7 +33,7 @@ func TestReadDatabaseRejectsNegativeSectionCounts(t *testing.T) {
 				t.Fatal("fixture mutation anchor missing")
 			}
 			input := bytes.Replace(raw, []byte(section.before), []byte(section.after), 1)
-			_, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(input)), nil)
+			_, err := parseDatabase(bufio.NewReader(bytes.NewReader(input)))
 			if err == nil || !strings.Contains(err.Error(), section.errorText) {
 				t.Fatalf("mutated fixture: %v, want %s", err, section.errorText)
 			}
@@ -138,7 +138,7 @@ func TestReadObjectPropertyCountsRejectInvalidLengths(t *testing.T) {
 	}
 	for _, count := range []int{-1, math.MaxInt} {
 		input := text[:at] + strings.TrimSuffix(marker, "6\r\n") + strconv.Itoa(count) + "\r\n"
-		if _, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(input)), nil); err == nil {
+		if _, err := parseDatabase(bufio.NewReader(strings.NewReader(input))); err == nil {
 			t.Fatalf("v4 invalid/truncated propdefs %d accepted", count)
 		}
 	}

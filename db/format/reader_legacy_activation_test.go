@@ -16,7 +16,7 @@ func TestReadDatabaseLegacyClockRecords(t *testing.T) {
 		{"two", "2 clocks\n0 1 2\n3 4 5\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(header+tc.clocks+tasks)), nil)
+			db, err := parseDatabase(bufio.NewReader(strings.NewReader(header + tc.clocks + tasks)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -37,7 +37,7 @@ func TestReadLegacyClockSectionErrors(t *testing.T) {
 		{"malformed record", "1 clocks\n1 two 3\n", "read clocks: parse clock 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(header+tc.clocks)), nil)
+			_, err := parseDatabase(bufio.NewReader(strings.NewReader(header + tc.clocks)))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("parse error = %v, want %q", err, tc.want)
 			}

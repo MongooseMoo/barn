@@ -9,7 +9,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestCheckpointHashesDuringSerialization(t *testing.T) {
+func TestCheckpointDigestIsOfTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.db")
 	values := []types.Value{types.NewWaif(0, 0)}
 	s := store.NewStore()
@@ -30,27 +30,31 @@ func TestCheckpointHashesDuringSerialization(t *testing.T) {
 	if err := c.Capture(s, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	passes := observeDatabaseHashes(t)
 	if err := c.Serialize(); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{path + ".tmp": 1}
-	assertHashPasses(t, passes, want)
 	if err := c.Publish(); err != nil {
 		t.Fatal(err)
 	}
-	assertHashPasses(t, passes, want)
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Load verifies the sidecar against a fresh hash of all emitted bytes.
-	assertCheckpointIdentities(t, path+".new", values)
+	digest, err := DatabaseDigest(path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest != c.Digest() {
+		t.Fatal("the digest is not that of the published file")
+	}
+	if got := c.Identities().Waifs; len(got) != 1 || got[0] != values[0].WaifIdentity() {
+		t.Fatalf("WAIF identities = %v, want that of the saved WAIF", got)
+	}
+	assertCheckpointWaifs(t, path+".new", 1)
 }
 
 func TestCheckpointRejectsTruncationAfterSerialization(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.db")
-	previous := []types.Value{types.NewWaif(9, 3)}
-	writeWaifCheckpoint(t, path, previous)
+	publicationFixture(t, path, 1)
 	c, err := BeginCheckpoint(path)
 	if err != nil {
 		t.Fatal(err)
@@ -71,5 +75,5 @@ func TestCheckpointRejectsTruncationAfterSerialization(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	assertCheckpointIdentities(t, path+".new", previous)
+	assertCheckpointWaifs(t, path+".new", 1)
 }

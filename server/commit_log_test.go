@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"cmp"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -112,9 +111,6 @@ func tryCrashCopy(from, to string) error {
 	if err := copyFile(from+".new", to); err != nil {
 		return err
 	}
-	if err := copyFile(from+".new.waifids", to+".waifids"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	return os.CopyFS(to+".commitlog", os.DirFS(from+".commitlog"))
 }
 
@@ -155,6 +151,23 @@ func sameDatabase(t testing.TB, want, got string) {
 		}
 	}
 	t.Fatalf("live world has %d lines, recovered %d", len(la), len(lb))
+}
+
+// waitingWaifs counts the WAIFs that wait for their :recycle verb by content.
+func waitingWaifs(s *Server) map[string]int {
+	waifs := types.NewWaifSet(nil)
+	for _, value := range s.runtime.PendingFinalizations() {
+		if value.Type() == types.TYPE_WAIF {
+			waifs.Add(value)
+		}
+	}
+	counts := make(map[string]int)
+	for _, waif := range waifs.Values {
+		a, _ := waif.GetProperty("a")
+		b, _ := waif.GetProperty("b")
+		counts[fmt.Sprint(waif, a, b)]++
+	}
+	return counts
 }
 
 var logWorkload = []string{
@@ -236,11 +249,11 @@ func TestCommitLogRecoversTheWorld(t *testing.T) {
 			}
 		}
 		workers.Wait()
-		var waiting []types.Value
+		var waiting map[string]int
 		live, crashed := filepath.Join(dir, "live"), filepath.Join(dir, fmt.Sprintf("crash%d", round))
 		saveWorld(t, s, live, func() {
 			waitForLog(t, s.commitLog)
-			waiting = s.runtime.PendingFinalizations()
+			waiting = waitingWaifs(s)
 			crashCopy(t, db, crashed)
 		})
 		recovered := loggedServer(t, crashed, false)
@@ -248,22 +261,18 @@ func TestCommitLogRecoversTheWorld(t *testing.T) {
 		if !recovered.saveAtStart && round%4 != 2 {
 			t.Fatal("nothing was recovered")
 		}
-		found := types.NewWaifSet(nil)
-		for _, value := range recovered.runtime.PendingFinalizations() {
-			if value.Type() == types.TYPE_WAIF {
-				found.Add(value)
+
+		found := waitingWaifs(recovered)
+		for content, n := range waiting {
+			if found[content] < n {
+				t.Errorf("round %d: %d WAIFs with %s wait for their :recycle verb, want %d", round, found[content], content, n)
 			}
 		}
-		for _, value := range waiting {
-			if value.Type() == types.TYPE_WAIF && !slices.ContainsFunc(found.Values, func(v types.Value) bool { return v.WaifIdentity() == value.WaifIdentity() }) {
-				t.Errorf("round %d: a WAIF no longer waits for its :recycle verb", round)
-			}
-		}
+
 		saveWorld(t, recovered, crashed+".again", func() {})
 		stopLoggedServer(recovered)
 		// Loading a task drops the variables it can no longer read, for one.
 		copyTestFile(t, live+".new", live)
-		copyTestFile(t, live+".new.waifids", live+".waifids")
 		restarted := loggedServer(t, live, false)
 		saveWorld(t, restarted, live+".again", func() {})
 		stopLoggedServer(restarted)

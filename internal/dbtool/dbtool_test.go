@@ -275,7 +275,7 @@ func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
 	if err := os.Link(source, alias); err != nil {
 		t.Fatal(err)
 	}
-	targets := []string{source, alias, source + ".waifids", source + ".publication", source + ".lock"}
+	targets := []string{source, alias, source + ".publication", source + ".lock"}
 	for _, target := range targets {
 		if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {
 			t.Errorf("DumpDatabase allowed source alias %s", target)
@@ -287,7 +287,7 @@ func TestDumpDatabaseRejectsSourceAlias(t *testing.T) {
 }
 
 func TestDumpDatabaseRejectsCompanionOutputAlias(t *testing.T) {
-	for _, suffix := range []string{".waifids", ".publication", ".lock"} {
+	for _, suffix := range []string{".publication", ".lock"} {
 		t.Run(suffix, func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "target.db")
 			source := target + suffix
@@ -310,7 +310,7 @@ func TestDumpDatabaseRejectsSymlinkAlias(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.db")
 	writeDatabaseFixture(t, source)
 	target := filepath.Join(t.TempDir(), "target.db")
-	if err := os.Symlink(source, target+".waifids"); err != nil {
+	if err := os.Symlink(source, target+".publication"); err != nil {
 		t.Skipf("cannot create file symlink: %v", err)
 	}
 	if err := DumpDatabase(source, target); err == nil || !strings.Contains(err.Error(), "aliases source member") {

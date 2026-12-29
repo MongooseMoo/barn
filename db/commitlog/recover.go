@@ -96,6 +96,9 @@ func replay(path, dir string, numbers []int64, digest []byte, database *format.D
 	for _, number := range numbers {
 		f, err := openFile(dir, number)
 		if err != nil {
+			if errors.Is(err, errFormat) {
+				return done, err
+			}
 			unreadable[number] = err
 			if !errors.Is(err, errUnfinished) {
 				damaged = errors.Join(damaged, err)
@@ -129,7 +132,7 @@ func replay(path, dir string, numbers []int64, digest []byte, database *format.D
 		return done, setAllAside(dir, numbers)
 	}
 
-	log, err := format.NewLogReplay(database, first.head.anonymous)
+	log, err := format.NewLogReplay(database, first.head.identities)
 	if err != nil {
 		return done, err
 	}

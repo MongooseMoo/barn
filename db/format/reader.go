@@ -35,10 +35,6 @@ type Database struct {
 	// in each Store constructed from this Database.
 	// Index corresponds to the WAIF save index in the database file.
 	savedWaifs []waifLoadData
-	// waifIdentities is loaded from Barn's optional checkpoint sidecar. Its
-	// order matches the portable dump's c N definition order.
-	waifIdentities  []types.WaifIdentity
-	loadedWaifCount int
 
 	// scannedWaifs holds WAIFs made before this Database parses them, by index
 	// in the file, and waifBase is the file index of savedWaifs[0]. Both are
@@ -157,12 +153,12 @@ type ActiveConnection struct {
 	Listener types.ObjID
 }
 
-// ErrCheckpointRecoveryPending reports an interrupted checkpoint publication
-// that a read-only load will not repair.
+// ErrCheckpointRecoveryPending reports a checkpoint publication an older Barn
+// was interrupted in, which a read-only load will not finish.
 var ErrCheckpointRecoveryPending = errors.New("checkpoint publication journal present; start the server on this database to recover it")
 
-// LoadDatabase reads a MOO database from file, first completing or rolling
-// back any interrupted checkpoint publication at path.
+// LoadDatabase reads a MOO database from file, first finishing any publication
+// at path that an older Barn was interrupted in.
 func LoadDatabase(path string) (*Database, error) {
 	return loadDatabase(path, true)
 }
@@ -173,15 +169,15 @@ func LoadDatabaseReadOnly(path string) (*Database, error) {
 	return loadDatabase(path, false)
 }
 
-func loadDatabase(path string, recoverPublication bool) (*Database, error) {
+func loadDatabase(path string, finishPublication bool) (*Database, error) {
 	database, err := readSharedCheckpoint(path)
-	if recoverPublication && errors.Is(err, ErrCheckpointRecoveryPending) {
+	if finishPublication && errors.Is(err, ErrCheckpointRecoveryPending) {
 		release, lockErr := lockCheckpointWriter(path)
 		if lockErr != nil {
 			return nil, lockErr
 		}
 		defer release()
-		if err := recoverCheckpointPair(path, checkpointIO{rename: renameCheckpointFile, syncDirectory: syncParentDirectory}); err != nil {
+		if err := recoverPublication(path, checkpointIO{rename: renameCheckpointFile, syncDirectory: syncParentDirectory}); err != nil {
 			return nil, err
 		}
 		database, err = readCheckpointDatabase(path, false)
@@ -238,18 +234,7 @@ func readCheckpointDatabase(path string, readOnly bool) (*Database, error) {
 	defer f.Close()
 
 	reader := bufio.NewReaderSize(f, checkpointBufferSize)
-	identities, err := readWaifIdentitySidecar(path)
-	if err != nil {
-		return nil, err
-	}
-	database, err := parseDatabaseWithWaifIdentities(reader, identities)
-	if err != nil {
-		return nil, err
-	}
-	if identities != nil && len(identities) != database.loadedWaifCount {
-		return nil, fmt.Errorf("WAIF identity sidecar has %d entries, database has %d WAIF definitions", len(identities), database.loadedWaifCount)
-	}
-	return database, nil
+	return parseDatabase(reader)
 }
 
 // HeaderVersion returns the format version a database's first line names, and
@@ -268,11 +253,10 @@ func HeaderVersion(header string) (int, bool) {
 }
 
 // parseDatabase parses database from reader
-func parseDatabaseWithWaifIdentities(r *bufio.Reader, identities []types.WaifIdentity) (*Database, error) {
+func parseDatabase(r *bufio.Reader) (*Database, error) {
 	database := &Database{
-		Objects:        make(map[types.ObjID]*store.ObjectBuilder),
-		waifIdentities: identities,
-		loadedStrings:  newLoadedStringPool(),
+		Objects:       make(map[types.ObjID]*store.ObjectBuilder),
+		loadedStrings: newLoadedStringPool(),
 	}
 
 	// Read header

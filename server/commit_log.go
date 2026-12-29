@@ -10,7 +10,6 @@ import (
 	"github.com/MongooseMoo/barn/db/commitlog"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	dbstore "github.com/MongooseMoo/barn/db/store"
-	"github.com/MongooseMoo/barn/types"
 )
 
 // recoverChanges brings database up to the last change its commit log holds. A
@@ -79,7 +78,7 @@ func (s *Server) saveFirst() error {
 // loggedCheckpoint is what binds a commit log file to a checkpoint.
 type loggedCheckpoint interface {
 	Digest() [sha256.Size]byte
-	AnonymousIdentities() map[types.ObjID]types.ObjID
+	Identities() dbformat.Identities
 }
 
 // publishLogged publishes a serialized checkpoint and says so in the log.
@@ -89,7 +88,7 @@ func (s *Server) publishLogged(checkpoint checkpointStage, rotation *commitlog.R
 	if rotation != nil {
 		saved := checkpoint.(loggedCheckpoint)
 		digest := saved.Digest()
-		if err := s.commitLog.Bind(rotation, digest[:], saved.AnonymousIdentities()); err != nil {
+		if err := s.commitLog.Bind(rotation, digest[:], saved.Identities()); err != nil {
 			// A checkpoint without a log is worth more than neither.
 			slog.Error("no commit log follows this checkpoint", slog.Any("err", err))
 			rotation = nil

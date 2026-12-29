@@ -12,10 +12,9 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// objectsSection is the text of an objects section several runs long, its
-// object count and the identities of its WAIFs. WAIFs are referred to from
-// runs after the one that defines them, nest and refer to themselves.
-func objectsSection(t *testing.T, objects, padding int) (string, int, []types.WaifIdentity) {
+// objectsSection is the text of an objects section several runs long and its
+// object count. WAIFs are referred to from runs after the one that defines them, nest and refer to themselves.
+func objectsSection(t *testing.T, objects, padding int) (string, int) {
 	t.Helper()
 	s := store.NewStore()
 	tx := s.DirectTxn()
@@ -64,13 +63,13 @@ func objectsSection(t *testing.T, objects, padding int) (string, int, []types.Wa
 		t.Fatal(err)
 	}
 	_, text, _ := strings.Cut(out.String(), "\n") // the count
-	return text, objects, w.waifIdentities
+	return text, objects
 }
 
 // readSection reads an objects section and returns the world it holds, written
 // out again, and what follows the section.
-func readSection(text string, count, workers int, identities []types.WaifIdentity) (world, rest string, err error) {
-	database := &Database{Version: 17, Objects: make(map[types.ObjID]*store.ObjectBuilder), waifIdentities: identities}
+func readSection(text string, count, workers int) (world, rest string, err error) {
+	database := &Database{Version: 17, Objects: make(map[types.ObjID]*store.ObjectBuilder)}
 	r, err := database.readObjectSlots(bufio.NewReader(strings.NewReader(text+"the rest\n")), count, workers)
 	if err != nil {
 		return "", "", err
@@ -78,7 +77,7 @@ func readSection(text string, count, workers int, identities []types.WaifIdentit
 	if rest, err = r.ReadString('\n'); err != nil {
 		return "", "", err
 	}
-	repairs := fmt.Sprint(database.startupRepairLogs, database.RecycledObjs, database.loadedWaifCount)
+	repairs := fmt.Sprint(database.startupRepairLogs, database.RecycledObjs, len(database.savedWaifs))
 	database.resolvePropertyNames()
 	database.resolveWaifProperties()
 	s, err := database.NewStoreFromDatabase()
@@ -93,16 +92,16 @@ func readSection(text string, count, workers int, identities []types.WaifIdentit
 }
 
 func TestReadRunsMatchObjectsReadInOrder(t *testing.T) {
-	text, count, identities := objectsSection(t, 400, 4000)
+	text, count := objectsSection(t, 400, 4000)
 	if len(text) < 4*readRunBytes {
 		t.Fatalf("the section is %d bytes, too short for several runs", len(text))
 	}
-	want, _, err := readSection(text, count, 1, identities)
+	want, _, err := readSection(text, count, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, workers := range []int{2, 8} {
-		got, rest, err := readSection(text, count, workers, identities)
+		got, rest, err := readSection(text, count, workers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,10 +116,10 @@ func TestReadRunsMatchObjectsReadInOrder(t *testing.T) {
 
 // Damaged text must be reported, or repaired, exactly as reading in order does.
 func TestReadRunsTreatDamageAsReadingInOrderDoes(t *testing.T) {
-	compare := func(t *testing.T, text string, count int, identities []types.WaifIdentity) bool {
+	compare := func(t *testing.T, text string, count int) bool {
 		t.Helper()
-		want, wantRest, wantErr := readSection(text, count, 1, identities)
-		got, gotRest, gotErr := readSection(text, count, 4, identities)
+		want, wantRest, wantErr := readSection(text, count, 1)
+		got, gotRest, gotErr := readSection(text, count, 4)
 		if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
 			t.Fatalf("error %v, in order %v", gotErr, wantErr)
 		}
@@ -132,7 +131,7 @@ func TestReadRunsTreatDamageAsReadingInOrderDoes(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	replacements := []string{"", "-1", "0", "1", "2", "4", "5", "10", "13", "99", " 3 ", "+1", "c 0", "r 0", "r 6", "r 900", "#1", "# 3 recycled", ".", "9999999999999999999999", "text"}
 	for _, world := range []struct{ objects, padding, mutations int }{{12, 1, 2500}, {400, 4000, 60}} {
-		text, count, identities := objectsSection(t, world.objects, world.padding)
+		text, count := objectsSection(t, world.objects, world.padding)
 		lines := strings.SplitAfter(text, "\n")
 		failed := 0
 		for range world.mutations {
@@ -147,7 +146,7 @@ func TestReadRunsTreatDamageAsReadingInOrderDoes(t *testing.T) {
 				lines[at] = replacements[random.IntN(len(replacements))] + "\n"
 			}
 			t.Run(fmt.Sprintf("%d objects, line %d %q", world.objects, at, lines[at][:min(20, len(lines[at]))]), func(t *testing.T) {
-				if compare(t, strings.Join(lines, ""), count, identities) {
+				if compare(t, strings.Join(lines, ""), count) {
 					failed++
 				}
 			})
@@ -157,7 +156,7 @@ func TestReadRunsTreatDamageAsReadingInOrderDoes(t *testing.T) {
 			t.Errorf("%d of %d damaged sections of %d objects failed to load; want some of each", failed, world.mutations, world.objects)
 		}
 		for range 20 {
-			compare(t, text[:random.IntN(len(text))], count, identities)
+			compare(t, text[:random.IntN(len(text))], count)
 		}
 	}
 }

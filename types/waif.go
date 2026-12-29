@@ -13,7 +13,8 @@ import (
 	"github.com/MongooseMoo/barn/internal/publication"
 )
 
-const waifIdentitySize = 16
+// WaifIdentitySize is the length of a WaifIdentity in bytes.
+const WaifIdentitySize = 16
 
 var waifIdentitySource = struct {
 	sync.Mutex
@@ -80,10 +81,10 @@ func NewWaif(class ObjID, owner ObjID) Value {
 	var identity WaifIdentity
 	waifIdentitySource.Lock()
 	reader := waifIdentitySource.reader
-	random, err := reader.Peek(waifIdentitySize)
+	random, err := reader.Peek(WaifIdentitySize)
 	if err == nil {
 		copy(identity.swiss[:], random)
-		_, err = reader.Discard(waifIdentitySize)
+		_, err = reader.Discard(WaifIdentitySize)
 	}
 	waifIdentitySource.Unlock()
 	if err != nil {
@@ -200,15 +201,18 @@ func WaifGraphEpoch() uint64 { return waifGraphEpoch.Load() }
 // a waif. Its 128-bit swiss number is unguessable and can be persisted without
 // retaining or exposing the waif's Go allocation.
 type WaifIdentity struct {
-	swiss [waifIdentitySize]byte
+	swiss [WaifIdentitySize]byte
 }
 
 // String returns the canonical hexadecimal serialization of an identity.
 func (identity WaifIdentity) String() string { return hex.EncodeToString(identity.swiss[:]) }
 
-// AppendHex appends the String form of identity to dst.
-func (identity WaifIdentity) AppendHex(dst []byte) []byte {
-	return hex.AppendEncode(dst, identity.swiss[:])
+// AppendBytes appends the bytes of identity to dst.
+func (identity WaifIdentity) AppendBytes(dst []byte) []byte { return append(dst, identity.swiss[:]...) }
+
+// WaifIdentityFromBytes returns the identity AppendBytes wrote.
+func WaifIdentityFromBytes(swiss [WaifIdentitySize]byte) WaifIdentity {
+	return WaifIdentity{swiss: swiss}
 }
 
 // ParseWaifIdentity parses the canonical hexadecimal serialization of a WAIF

@@ -128,7 +128,7 @@ func BenchmarkCheckpointBufferSizes(b *testing.B) {
 				if _, err := file.Seek(0, 0); err != nil {
 					b.Fatal(err)
 				}
-				if _, err := parseDatabaseWithWaifIdentities(bufio.NewReaderSize(counted, size), nil); err != nil {
+				if _, err := parseDatabase(bufio.NewReaderSize(counted, size)); err != nil {
 					b.Fatal(err)
 				}
 			}

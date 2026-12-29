@@ -21,7 +21,7 @@ import (
 const runIdleWait = time.Second
 
 // WriteOfflineCheckpoint loads the database at path and writes it as an
-// ordinary checkpoint, path+".new" and its WAIF identity sidecar, through the
+// ordinary checkpoint, path+".new", through the
 // server's checkpoint writer. Saved tasks are restored into a runtime that is
 // never started and written from its task snapshots, as a running server's
 // checkpoint writes them; the file's connection records are written back as

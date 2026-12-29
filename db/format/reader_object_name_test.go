@@ -54,7 +54,7 @@ func TestV4ObjectNameKeepsSpaces(t *testing.T) {
 	raw := "** LambdaMOO Database, Format Version 4 **\n1\n0\n0\n0\n" +
 		"#0\n a b  \n\n0\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n0\n0\n0\n" +
 		"0 clocks\n0 queued tasks\n0 suspended tasks\n"
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(strings.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}

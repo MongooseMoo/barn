@@ -208,7 +208,7 @@ type Rotation struct {
 
 type binding struct {
 	checkpoint []byte
-	anonymous  map[types.ObjID]types.ObjID
+	identities format.Identities
 	done       chan error
 }
 
@@ -248,7 +248,7 @@ func (l *Log) signal() {
 
 // Bind says which checkpoint r starts at, and returns when that is on disk.
 // Only then may the checkpoint replace the one before it.
-func (l *Log) Bind(r *Rotation, checkpoint []byte, anonymous map[types.ObjID]types.ObjID) error {
+func (l *Log) Bind(r *Rotation, checkpoint []byte, identities format.Identities) error {
 	select {
 	case <-r.ready:
 	case <-l.done:
@@ -257,7 +257,7 @@ func (l *Log) Bind(r *Rotation, checkpoint []byte, anonymous map[types.ObjID]typ
 	if r.err != nil {
 		return r.err
 	}
-	b := binding{checkpoint, anonymous, make(chan error, 1)}
+	b := binding{checkpoint, identities, make(chan error, 1)}
 	select {
 	case r.bind <- b:
 		return <-b.done
@@ -304,7 +304,7 @@ func (l *Log) write() {
 		case b := <-bind:
 			err := errors.New("the commit log failed after this checkpoint was taken")
 			if l.file != nil {
-				if err = l.file.bind(b.checkpoint, b.anonymous); err != nil {
+				if err = l.file.bind(b.checkpoint, b.identities); err != nil {
 					l.fail(fmt.Errorf("bind the commit log to its checkpoint: %w", err))
 				}
 			}

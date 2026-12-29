@@ -29,7 +29,7 @@ func TestFormatAudit516Evidence(t *testing.T) {
 	}
 	truncated := raw[:firstDot+1]
 	guard := &audit516EOFReader{source: bytes.NewReader(truncated)}
-	_, err = parseDatabaseWithWaifIdentities(bufio.NewReader(guard), nil)
+	_, err = parseDatabase(bufio.NewReader(guard))
 	t.Logf("truncate before first dot: bytes=%d sha256=%x EOF_reads=%d result=%v", len(truncated), sha256.Sum256(truncated), guard.eofs, err)
 
 	for _, mutation := range []struct{ name, before, after string }{
@@ -49,7 +49,7 @@ func TestFormatAudit516Evidence(t *testing.T) {
 					t.Logf("panic=%v", value)
 				}
 			}()
-			database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(mutated)), nil)
+			database, err := parseDatabase(bufio.NewReader(strings.NewReader(mutated)))
 			if err != nil {
 				t.Logf("error=%v", err)
 			} else {
@@ -92,7 +92,7 @@ func TestFormatAudit516Evidence(t *testing.T) {
 	if err := NewWriter(&output, snapshot).WriteDatabase(); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(output.Bytes())), nil)
+	reloaded, err := parseDatabase(bufio.NewReader(bytes.NewReader(output.Bytes())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestFormatAudit516Evidence(t *testing.T) {
 		t.Logf("anonymous snapshot id=%d HasProgram=%v source=%q", obj.ID, obj.VerbList[0].HasProgram, obj.VerbList[0].Code)
 	}
 	t.Logf("producer source=%q emitted_program=%v", snapshot.AnonymousObjects[0].VerbList[0].Code, strings.Contains(output.String(), "#8:0\nreturn 1;\n.\n"))
-	t.Logf("writer anonymous program=%v; waif registry before=%d loaded_definitions=%d retained_definitions=%d registry_after=%d", snapshot.AnonymousObjects[0].VerbList[0].HasProgram, s.WaifCount(), reloaded.loadedWaifCount, len(reloaded.savedWaifs), loadedStore.WaifCount())
+	t.Logf("writer anonymous program=%v; waif registry before=%d loaded_definitions=%d registry_after=%d", snapshot.AnonymousObjects[0].VerbList[0].HasProgram, s.WaifCount(), len(reloaded.savedWaifs), loadedStore.WaifCount())
 }
 
 type audit516EOFReader struct {

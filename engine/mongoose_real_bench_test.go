@@ -2099,7 +2099,7 @@ func startBenchCommitLog(t *testing.T, store *dbstore.Store, dir string) func() 
 	if err != nil {
 		t.Fatalf("commit log: %v", err)
 	}
-	if err := errors.Join(log.Bind(rotation, make([]byte, sha256.Size), nil), log.Published(rotation)); err != nil {
+	if err := errors.Join(log.Bind(rotation, make([]byte, sha256.Size), dbformat.Identities{}), log.Published(rotation)); err != nil {
 		t.Fatalf("commit log: %v", err)
 	}
 	return func() {

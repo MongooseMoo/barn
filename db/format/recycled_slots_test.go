@@ -40,7 +40,7 @@ func TestLoadKeepsTrailingRecycledSlotsInMaxObject(t *testing.T) {
 	if err := NewWriter(&dump, s.Snapshot()).WriteDatabase(); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := parseDatabaseWithWaifIdentities(bufio.NewReader(&dump), nil)
+	reloaded, err := parseDatabase(bufio.NewReader(&dump))
 	if err != nil {
 		t.Fatal(err)
 	}
