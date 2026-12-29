@@ -1136,21 +1136,29 @@ func TestMongooseRealWorkload(t *testing.T) {
 	// drives it synchronously, joining every ready background task after a
 	// suspension. In a busy world that makes setup wait minutes for unrelated
 	// work even after the placement has finished. Use the connection path.
-	setupEval := func(source string) EvalOutcome {
+	// The result is false when a kill_task() ended the eval.
+	trySetupEval := func(source string) (EvalOutcome, bool) {
 		done := make(chan EvalOutcome, 1)
 		running := s.StartEval(2, strings.Split(source, "\n"), func(out EvalOutcome) { done <- out }, nil)
 		if running == nil {
-			return <-done
+			return <-done, true
 		}
 		select {
 		case outcome := <-done:
-			return outcome
+			return outcome, true
 		case <-running.KillContext().Done():
-			t.Fatal("setup eval killed")
+			return EvalOutcome{}, false
 		case <-t.Context().Done():
 			t.Fatal("setup eval canceled")
 		}
-		return EvalOutcome{}
+		return EvalOutcome{}, false
+	}
+	setupEval := func(source string) EvalOutcome {
+		outcome, finished := trySetupEval(source)
+		if !finished {
+			t.Fatal("setup eval killed")
+		}
+		return outcome
 	}
 
 	// Mirror server boot's #0:server_started (server.go callServerStarted) —
@@ -1351,7 +1359,7 @@ return p.home == p.location;`, pid, room))
 			break
 		}
 		window := rooms[next:min(next+50, len(rooms))]
-		outcome := setupEval(strings.Join([]string{
+		source := strings.Join([]string{
 			"ids = " + objRefs(window) + ";",
 			"p = #" + strconv.FormatInt(int64(pid), 10) + ";",
 			"for i in [1..length(ids)]",
@@ -1363,7 +1371,15 @@ return p.home == p.location;`, pid, room))
 			"  endif",
 			"endfor",
 			"return 0;",
-		}, "\n"))
+		}, "\n")
+		outcome, finished := trySetupEval(source)
+		for kills := 1; !finished && kills < 5; kills++ {
+			t.Logf("separate rooms: placing #%d was killed, trying again", pid)
+			outcome, finished = trySetupEval(source)
+		}
+		if !finished {
+			t.Fatalf("separate rooms: placing #%d was killed five times", pid)
+		}
 		out := outcome.CommandOutput()
 		var got int
 		if _, err := fmt.Sscanf(out, "{1, %d}", &got); err != nil {
