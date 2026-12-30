@@ -1467,6 +1467,8 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			maxLat    time.Duration
 			failMsgs  []string
 			unsettled int64
+			quota     int64
+			timedOut  int64
 			// details is every failed command's full report (error,
 			// traceback, timeline), up to maxFailDetails per player.
 			details        []string
@@ -1544,8 +1546,13 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 							}
 						} else {
 							ss.fail++
-							if strings.HasPrefix(failure, "unsettled:") {
+							switch {
+							case strings.HasPrefix(failure, "unsettled:"):
 								st.unsettled++
+							case strings.HasPrefix(failure, "uncaught:E_QUOTA "):
+								st.quota++
+							case strings.HasPrefix(failure, "timeout:"):
+								st.timedOut++
 							}
 							// The sample keeps the first line, so identical
 							// failures group; the details keep everything.
@@ -1674,7 +1681,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		var committed, failed int64
 		var submitting, completing int
 		fewest, most := stats[0].seen, stats[0].seen
-		var unsettled int64
+		var unsettled, quota, timedOut int64
 		var allLats []time.Duration
 		var maxLat time.Duration
 		shapeAgg := make([]shapeStat, len(realShapes))
@@ -1687,6 +1694,8 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			}
 			previousFailures := failed
 			unsettled += stats[i].unsettled
+			quota += stats[i].quota
+			timedOut += stats[i].timedOut
 			for j := range stats[i].shapes {
 				shapeAgg[j].ok += stats[i].shapes[j].ok
 				shapeAgg[j].fail += stats[i].shapes[j].fail
@@ -1740,6 +1749,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			t.Errorf("%d players submitted no command; measurement is invalid", active-submitting)
 		}
 		if failed != 0 {
+			t.Logf("command failures quota=%d timeout=%d unsettled=%d other=%d", quota, timedOut, unsettled, failed-quota-timedOut-unsettled)
 			t.Errorf("%d commands failed; measurement is invalid", failed)
 		}
 		if unsettled != 0 {
@@ -2067,8 +2077,8 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 	// the time tasks were stopped, separate from reaching the barrier.
 	p0, p1 := before.sweeps, after.sweeps
 	reach := p1.ReachNS - p0.ReachNS
-	t.Logf("  sweep pauses count=%d stopped=%s reach=%s", p1.Count-p0.Count,
-		latStr(time.Duration(p1.TotalNS-p0.TotalNS-reach)), latStr(time.Duration(reach)))
+	t.Logf("  sweep pauses count=%d stopped=%s reach=%s gave_up=%d", p1.Count-p0.Count,
+		latStr(time.Duration(p1.TotalNS-p0.TotalNS-reach)), latStr(time.Duration(reach)), p1.GaveUp-p0.GaveUp)
 }
 
 func reportTurns(t *testing.T, rt *Runtime) {

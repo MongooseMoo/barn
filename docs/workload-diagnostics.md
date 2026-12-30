@@ -159,7 +159,10 @@ with binary hashes, rates, latency through p99.9, event delivery counts and
 total deferred GC sweep service in milliseconds for each measured window.
 Newer harnesses also report the count and total time reaching each sweep
 barrier and stopped there, including retained history scans that precede
-the service timer. These totals count pauses filed during the window.
+the service timer. These totals count pauses filed during the window,
+including attempts that gave up before stopping all tasks. On failed
+commands, the harness counts quota errors, timeouts, unsettled commands
+and other failures before limiting the number of private traces.
 Overdue counts delivery forks due but still waiting for their first turn when
 the window ended. A failed sample invalidates the comparison and the command
 returns nonzero after recording the remaining samples. Keep the logs private.

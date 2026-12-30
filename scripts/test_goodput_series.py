@@ -63,15 +63,22 @@ class ParseTests(unittest.TestCase):
 
     def test_sweep_service_follows_each_summary(self):
         sample = output().replace("players=16", "deferred GC sweep service=0.00us\nplayers=16")
-        sample += "deferred GC sweep service=2624.79ms\n  sweep pauses count=4 stopped=3011.05ms reach=140.1us\n"
+        sample += "deferred GC sweep service=2624.79ms\n  sweep pauses count=4 stopped=3011.05ms reach=140.1us gave_up=2\n"
         made = point([sample], ["1", "16"])
         self.assertEqual(made["1"]["sweep_ms"], 0)
         self.assertEqual(made["16"]["sweep_ms"], 2624.79)
         self.assertEqual(made["16"]["sweep_stopped_ms"], 3011.05)
         self.assertAlmostEqual(made["16"]["sweep_reach_ms"], 0.1401)
         self.assertEqual(made["16"]["sweep_count"], 4)
+        self.assertEqual(made["16"]["sweep_gave_up"], 2)
         self.assertNotIn("sweep_stopped_ms", made["1"])
         self.assertNotIn("sweep_ms", run_results(output())["1"])
+
+    def test_failure_counts_are_per_level_and_preserve_unclassified_failures(self):
+        text = output(failed=571).replace("players=16", "command failures quota=567 timeout=1 unsettled=1 other=2\nplayers=16")
+        rows = run_results(text)
+        self.assertNotIn("quota", rows["1"])
+        self.assertEqual([rows["16"][k] for k in ("quota", "timeout", "unsettled", "other_failures")], [567, 1, 1, 2])
 
     def test_load_after_a_run_is_read_from_the_line_the_workflow_appends(self):
         self.assertEqual(LOAD_AFTER.findall(output() + "load_after=13.72\n"), ["13.72"])

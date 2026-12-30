@@ -14,7 +14,11 @@ Explore the goodput drop, isolate and repair its causes, and simplify repeat mea
 
 The first mixed pair on node2 measured base 336 and 529/s, head 360 and 560/s, p99.9 845.64 vs 517.27 ms and 2,009 vs 1,543 deliveries overdue at 16. The WSL pair in /tmp/gp1230/paired is invalid. The baseline had one late who at the 10-second deadline (task 2136496050) and the head passed at 442 and 640/s. A separate checker was active in WSL. No medians were printed and the runner exited 1. Both comparisons use the first two repairs. Keep the later service accounting measurement distinct.
 
-The late flush path in engine/mongoose_real_bench_test.go line 385 omitted the task timeline. The completion test reproduced the missing detail and passed after the change. Use --diagnose to enable the existing timeline and turn probes. The harness now reports total stopped time and time reaching the sweep barrier from PauseReport, in addition to the service timer which starts after the retained history scan in engine/waif_lifecycle.go. All 30 parser and 4 runner tests passed.
+The late flush path in engine/mongoose_real_bench_test.go line 385 omitted the task timeline. The completion test reproduced the missing detail and passed after the change. Use --diagnose to enable the existing timeline and turn probes. The harness now reports total stopped time and time reaching the sweep barrier from PauseReport, in addition to the service timer which starts after the retained history scan in engine/waif_lifecycle.go. All 31 parser and 4 runner tests passed.
+
+The two alternating pairs in .tmp/gp-repair had no measured failures. The first two repairs alone on node2 took the 16-player median from 663 to 568.5/s (down 14.3%), p99.9 from 770.485 to 592.925 ms and overdue deliveries from 3041.5 to 1705.5. Baseline rates were 529 and 797/s.
+
+After also correcting retry charges, before the class-share repair, both WSL head samples in /tmp/gp1230/final were invalid. They had 567 and 1,157 command failures, 4,947 and 4,925 overdue, p99.9 312.98 and 365.77 ms and stopped time 401.05 and 475.64 ms. All 567 and 1,139 retained traces showed E_QUOTA, with 18 more suppressed in the second run. Count each reason before truncation, including other failures.
 
 At #2695, median 16-player goodput fell 18% from the preceding measured runtime and 26.3% from the median of the prior ten successful points (999.5/s). Median p99.9 grew 3.57 times from the preceding runtime and 5.14 times from those ten (205.865 ms). Across all 38 earlier matching points the highest median p99.9 was 700.64 ms. The one-player rate increased 5.66 times from #2693. This is the in-process Mongoose workload. It does not measure production traffic.
 
@@ -39,6 +43,10 @@ Use the remote master history because local master has diverged. Keep failures s
 The alarm uses p99 at 16, p50 at one and 16-player goodput (scripts/goodput_series.py lines 49–53 and 104–144). The p99 rank probability at its chosen split was 0.00885. #2691 added property batching and #2692 removed it. The split cannot identify which change caused a slowdown. The later #2695 changed admission, WAIF appends and cleanup, and which waiting VMs count as parked for a sweep. The HTTP page benchmark in the PR measures a different workload.
 
 ## Surprises
+
+The WSL baseline in /tmp/gp1230/final also had one failed command, this time #2 say, task 2136495838, timeout after synchronous return. Both runs had 1 then 16 players. Do not credit a late result or use either pair for a goodput delta. Current master did not retain a timeline in either report.
+
+Pinned checker evidence in /tmp/gp1230/elle includes 42 manifests, histories, logs and negative witnesses. results.json has 62 records and no errors. 14 histories accepted, 46 deliberate violations rejected, healthy lifecycle passed and damaged lifecycle rejected. Seed 412, 395 and 396 coverage respectively included 12, 6 and 10 hot renewals and 2 retry reservations each. The checker started with the parked history and ordinary permit fixes, before the later accounting and class comparison edits.
 
 In run 52802525563 sample 3 all 56 failures (53 say, 3 look) raised E_QUOTA at #5959::_head line 4, reached from _enqueue line 28. The pinned dump puts the delivery fork there. At the end 4,878 such forks were overdue. The 899/s failed cohort is invalid. Private evidence stays on the cluster.
 
