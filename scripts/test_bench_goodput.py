@@ -1,0 +1,51 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bench_goodput as bench
+from test_goodput_series import output
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / "world"
+        self.db.write_bytes(b"fixture")
+        self.out = self.root / "out"
+        config = dict(levels=["1", "16"], runs=2, builds={"base": {}, "head": {}},
+                      hashes=[bench.digest(self.db)] * 2, settings={})
+        (self.root / "config.json").write_text(json.dumps(config))
+
+    def compare(self):
+        return bench.run(self.root, self.root, self.db, self.db, self.out)
+
+    @patch("bench_goodput.sample")
+    def test_alternating_pairs(self, sample):
+        sample.side_effect = [(0, output(rate)) for rate in (100, 120, 130, 110)]
+        self.assertEqual(self.compare(), 0)
+        report = json.loads((self.out / "results.json").read_text())
+        self.assertEqual([r["side"] for r in report["samples"]], ["base", "head", "head", "base"])
+        self.assertEqual(report["medians"]["head"]["16"]["goodput"], 125)
+
+    @patch("bench_goodput.sample")
+    def test_no_medians_on_failure_or_missing_level(self, sample):
+        sample.side_effect = [(1, output()), (0, output(failed=2049)), (0, ""), (0, output())]
+        self.assertEqual(self.compare(), 1)
+        report = json.loads((self.out / "results.json").read_text())
+        self.assertNotIn("medians", report)
+        self.assertEqual([r["valid"] for r in report["samples"]], [False, False, False, True])
+
+    @patch("bench_goodput.sample")
+    def test_wrong_fixture(self, sample):
+        self.db.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "pin"):
+            self.compare()
+        sample.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

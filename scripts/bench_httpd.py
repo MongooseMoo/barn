@@ -275,18 +275,18 @@ def run(args):
     return int(any(row["failed"] for levels in points.values() for row in levels.values()))
 
 
-# The world copy goes on the node's own disk. The job's folder on the shared disk is removed by cluster().
+# The world copy goes on the node's own disk. The job's folder on the shared disk is temporary.
 JOB = """#!/bin/bash
 set -uo pipefail
-scratch=/var/lib/barnrunner/bench-httpd-$SLURM_JOB_ID
+scratch=/var/lib/barnrunner/{name}-$SLURM_JOB_ID
 mkdir -p "$scratch" || exit
 trap 'rm -rf -- "$scratch"' EXIT
 cp {shared}/barn-fixtures/{world} {shared}/barn-fixtures/{sound} "$scratch/" || exit
 {shared}/apptainer/bin/apptainer exec --containall --net --network none --bind "$scratch:/data,{work}:/work" \\
-  {shared}/barn-runners/runner.sif python3 /work/scripts/bench_httpd.py run --bin /work/bin --profiles /work/profiles \\
+  {shared}/barn-runners/runner.sif python3 /work/scripts/{script} run --bin /work/bin --profiles /work/profiles \\
   --db /data/{world} --sound-db /data/{sound} --out /data/out {options}
 status=$?
-cp -r "$scratch/out" {work}/out
+cp -r "$scratch/out" {work}/out || exit 1
 exit $status
 """
 
@@ -295,8 +295,7 @@ def cluster(args):
     world, sound = args.world or pin("FIXTURE"), pin("SOUND_DB")
     # Absolute, because each side is built from its own checkout.
     out = (args.out or ROOT / ".tmp" / "bench-httpd" / time.strftime("%Y%m%dT%H%M%S")).resolve()
-    stage, work = out / "stage", f"{SHARED}/bench-httpd-{out.name}"
-    ssh = ["ssh", "-o", "BatchMode=yes", HEAD]
+    stage = out / "stage"
     for side, source in (("base", args.base), ("head", args.head)):
         if source:
             print(f"building {side} from {source}", flush=True)
@@ -309,18 +308,33 @@ def cluster(args):
         shutil.copyfile(args.base_edits, stage / "bin" / "base" / "edits.json")
     (stage / "scripts").mkdir()
     shutil.copyfile(__file__, stage / "scripts" / "bench_httpd.py")
-    shutil.copytree(ROOT / "profiles" / "barn", stage / "profiles")
     options = shlex.join(["--runs", str(args.runs), "--clients", ",".join(map(str, args.clients)), "--settle", str(args.settle),
                           "--warmup", str(args.warmup), "--measure", str(args.measure)] + ["--diagnose"] * args.diagnose + ["--stacks"] * args.stacks)
-    (stage / "job.sh").write_bytes(JOB.format(work=work, world=world, sound=sound, shared=SHARED, options=options).encode())
+    return cluster_job(args, out, world, sound, "bench_httpd.py", options)
+
+
+def cluster_job(args, out, world, sound, script, options):
+    """Run a staged benchmark against private fixtures in the isolated Slurm container."""
+    stage = out / "stage"
+    name = Path(script).stem.replace("_", "-")
+    if not all(re.fullmatch(r"[\w.-]+", token) for token in (args.node, world, sound)):
+        raise ValueError("expected a node and fixture file names")
+    ssh = ["ssh", "-o", "BatchMode=yes", HEAD]
+    shutil.copytree(ROOT / "profiles" / "barn", stage / "profiles")
     print(f"running on {args.node}", flush=True)
-    subprocess.run([*ssh, f"install -d -o barnrunner -g barnrunner -m 0700 {work}"], check=True)
+    work = subprocess.check_output([*ssh, f"mktemp -d {SHARED}/{name}-XXXXXXXX"], text=True).strip()
+    if not re.fullmatch(rf"{SHARED}/{name}-[a-zA-Z0-9]+", work):
+        raise RuntimeError("unexpected cluster staging path")
     try:
+        (stage / "job.sh").write_bytes(JOB.format(work=work, world=world, sound=sound, shared=SHARED,
+                                                 name=name, script=script, options=options).encode())
         with subprocess.Popen(["tar", "-C", str(stage), "-cf", "-", "."], stdout=subprocess.PIPE) as packed:
             subprocess.run([*ssh, f"tar -C {work} --no-same-owner -xf - && chmod -R u+rwX,go= {work} && "
                                   f"chmod +x {work}/bin/*/barn* && chown -R barnrunner:barnrunner {work}"],
                            stdin=packed.stdout, check=True)
-        status = subprocess.run([*ssh, f"sbatch --wait --quiet -J bench-httpd -p fuzz -w {args.node} -c {args.cpus} --no-requeue "
+        if packed.returncode:
+            raise RuntimeError("could not pack benchmark inputs")
+        status = subprocess.run([*ssh, f"sbatch --wait --quiet -J {name} -p fuzz -w {args.node} -c {args.cpus} --no-requeue "
                                        f"--uid=barnrunner --gid=barnrunner -D {work} -o {work}/job.log {work}/job.sh; "
                                        f"status=$?; cat {work}/job.log; exit $status"]).returncode
         with (out / "out.tar").open("wb") as archive:

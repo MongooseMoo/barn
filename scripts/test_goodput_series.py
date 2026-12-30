@@ -38,7 +38,8 @@ class ParseTests(unittest.TestCase):
 
     def test_run_results_reads_each_level(self):
         results = run_results(output(goodput=812))
-        self.assertEqual(results["1"], {"goodput": 209.0, "p50_ms": 4.12, "p99_ms": 31.5, "failed": 0, "uncaught": 0})
+        self.assertEqual(results["1"], {"goodput": 209.0, "p50_ms": 4.12, "p99_ms": 31.5,
+                                        "p999_ms": 40.01, "failed": 0, "uncaught": 0})
         self.assertEqual(results["16"]["goodput"], 812.0)
         self.assertAlmostEqual(results["16"]["p50_ms"], 0.9505)
 
@@ -47,6 +48,18 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(made["16"]["goodput"], 800.0)
         self.assertEqual(made["16"]["goodput_runs"], [707.0, 892.0, 800.0])
         self.assertEqual(made["1"]["p50_ms"], 4.12)
+
+    def test_delivery_and_tail_numbers_stay_with_their_level(self):
+        sample = output().replace("players=16", "fork service :_head first_dispatch=2988 held_command=0 "
+                                  "p99_late=28739.15ms completed=2983 killed=1 overdue=4878 oldest=34983.73ms\n"
+                                  "players=16")
+        made = point([sample, sample.replace("overdue=4878", "overdue=42")], ["1", "16"])
+        self.assertNotIn("overdue", made["1"])
+        self.assertEqual(made["16"]["overdue"], 2460)
+        self.assertEqual(made["16"]["dispatched"], 2988)
+        self.assertEqual(made["16"]["p999_ms"], 600.1)
+        self.assertEqual(made["16"]["p999_ms_runs"], [600.1, 600.1])
+        self.assertNotIn("overdue", point([sample, output()], ["16"])["16"])
 
     def test_load_after_a_run_is_read_from_the_line_the_workflow_appends(self):
         self.assertEqual(LOAD_AFTER.findall(output() + "load_after=13.72\n"), ["13.72"])

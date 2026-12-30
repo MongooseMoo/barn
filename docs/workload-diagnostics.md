@@ -133,6 +133,31 @@ of five runs on the workflow's pinned checkpoint and sound catalog. The
 [historical completion baseline](../experiments/2026-10-04-mongoose-completion-baseline.md)
 records the measurements used after the harness switched to terminal acknowledgement.
 
+To compare this checkout with another on the same inputs, run one command from
+Linux or WSL with the pinned files available at the paths in the workflow.
+
+```sh
+python3 scripts/bench_goodput.py local --base ../barn-master
+```
+
+From Windows the cluster can run the same comparison in one isolated job.
+
+```powershell
+python scripts/bench_goodput.py cluster --node node2 --base ../barn-master
+```
+
+Both commands build the two harnesses, check the pinned hashes and reverse the
+order each round. Omit `--base` to measure just this checkout. Use `--levels 16`
+to start directly at 16 players, or keep the series order of 1 then 16 in the
+same world. The default is five rounds. Use `--runs 1` for a single observation.
+These comparisons do not wait for the series runner's idle threshold.
+
+The private output directory contains one log per sample and `results.json`
+with binary hashes, rates, latency through p99.9 and event delivery counts.
+Overdue counts delivery forks due but still waiting for their first turn when
+the window ended. A failed sample invalidates the comparison and the command
+returns nonzero after recording the remaining samples. Keep the logs private.
+
 The runner has a cluster server to itself, so merge work does not hold a run
 back. Before each sample it waits up to 30 minutes for the load left by the
 build or the sample before to fall below the limit, and the run fails if it

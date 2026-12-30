@@ -34,7 +34,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conformance_suite_alarm import api, investigate, last_closed, when  # noqa: E402
 
-RESULT = re.compile(r"players=(\d+) goodput=(\d+)/s failed=(\d+) uncaught=(\d+) .*? p50=(\S+) p99=(\S+) ")
+RESULT = re.compile(r"players=(\d+) goodput=(\d+)/s failed=(\d+) uncaught=(\d+) .*? p50=(\S+) p99=(\S+) p999=(\S+)")
+DELIVERY = re.compile(r"fork service :_head first_dispatch=(\d+) .*? completed=(\d+) killed=(\d+) overdue=(\d+)")
 LOAD_AFTER = re.compile(r"^load_after=([0-9.]+)$", re.MULTILINE)  # appended by the workflow
 WORKFLOW = "goodput-series.yml"
 ARTIFACT = "goodput-point"
@@ -62,10 +63,19 @@ def milliseconds(text):
 
 
 def run_results(output):
-    """{players: {goodput, p50_ms, p99_ms, failed, uncaught}} from one harness run's output."""
-    return {players: {"goodput": float(goodput), "p50_ms": milliseconds(p50), "p99_ms": milliseconds(p99),
-                      "failed": int(failed), "uncaught": int(uncaught)}
-            for players, goodput, failed, uncaught, p50, p99 in RESULT.findall(output)}
+    """Numeric results by level. The fork report immediately precedes its level's summary."""
+    results = {}
+    start = 0
+    for match in RESULT.finditer(output):
+        players, goodput, failed, uncaught, p50, p99, p999 = match.groups()
+        row = {"goodput": float(goodput), "p50_ms": milliseconds(p50), "p99_ms": milliseconds(p99),
+               "p999_ms": milliseconds(p999), "failed": int(failed), "uncaught": int(uncaught)}
+        delivery = DELIVERY.search(output, start, match.start())
+        if delivery:
+            row.update(zip(("dispatched", "delivered", "killed", "overdue"), map(int, delivery.groups())))
+        results[players] = row
+        start = match.end()
+    return results
 
 
 def point(outputs, levels):
@@ -80,9 +90,14 @@ def point(outputs, levels):
                 raise ValueError(f"run {number} at {level} players: {results[level]['failed']} commands failed")
         # Uncaught errors are recorded, not refused: tasks restored from the dump raise
         # their own (one E_MAXREC in a weather task per 16-player run on the 2026-11-12 dump).
-        medians[level] = {field: statistics.median(results[level][field] for results in runs)
-                          for field in ("goodput", "p50_ms", "p99_ms", "uncaught")}
-        medians[level]["goodput_runs"] = [results[level]["goodput"] for results in runs]
+        medians[level] = {}
+        for field in runs[0][level]:
+            if field == "failed" or not all(field in results[level] for results in runs):
+                continue
+            values = [results[level][field] for results in runs]
+            medians[level][field] = statistics.median(values)
+            if field in ("goodput", "p999_ms", "overdue"):
+                medians[level][field + "_runs"] = values
     return medians
 
 

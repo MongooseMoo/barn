@@ -1,11 +1,14 @@
 <!-- codex-stop: 01a2c820-a325-7210-8f8a-8fdcd7b26218 -->
+- [ ] Identify the cause with matched workload comparisons.
+- [ ] Fix the verified problems and cover them with regressions.
+- [ ] Make before/after measurement easy and verify the results.
 - [x] Establish the goodput comparison on recent master. | Evidence: Replayed scripts/goodput_series.py on 39 matching points through run 52724176106. The last 20 vs 4 medians were 930 vs 937 commands/s and 93.65 vs 119.74 ms p99 at 16 players.
 - [x] Trace changes and failed cohorts, separating evidence from hypotheses. | Evidence: Compared five-sample logs for runs 52717661165 and 52724176106, the quota traceback in 52802525563 and nine earlier failure archives. Traced the queue check and admission rules below.
 - [x] Record conclusions and limits. | Evidence: Matched all 195 individual 16-player goodput values in 39 master job logs to their artifacts. The largest separation is in p99.9. The available samples cannot isolate one runtime change.
 
 # Goal
 
-Explore whether recent work damaged Barn goodput.
+Explore the goodput drop, isolate and repair its causes, and simplify repeat measurements.
 
 ## State
 
@@ -52,4 +55,6 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 The two completed samples before the #2697 failure were 836 and 918/s with 16-player p99.9 of 1115.55 and 484.08 ms. Keep them outside the successful series. Scheduled run 52804965552 had no artifact at the 18:19 UTC cutoff. The direct check from the cluster head to node7 failed SSH host verification. No trust settings changed.
 
-For causal attribution, alternate the parent of #2695 and #2695 on the same machine with the pinned inputs. Compare 16 alone with the standard 1 then 16 order to separate carryover from competition during measurement. Isolate the permit change first, then the sweep changes. Compare command tails with delivery dispatches, overdue work, and pause timings. No implementation or new benchmark runs were part of this exploration.
+The repeat subsequently failed in sample 5 with 2,049 failures, 1,948 say and 101 look. All 1,445 retained details show E_QUOTA (1,296 at #5959::_head, 149 at #410:do_say). Delivery first dispatches 2,149, completed 1,644, killed 496, overdue 4,920. Background admission 6,572 entries in 1,059.25 aggregate seconds. The first four 16-player samples were 853, 764, 775 and 722/s.
+
+The WSL comparison uses /tmp/gp1230, matched fixture hashes, 16 workers, 5s warmup and 30s measurement. First merged sample passed with 651 and 945/s, 891.09 ms p99.9, 2,167 overdue and 2085.95 ms sweep service at 16. A background sound lookup failed but the catalog opened and no measured command failed. The parser now includes delivery counts and p99.9. Its 29 tests pass. Compare the parent and both sides of the permit change, then the sweep change. Verify the one-command runner and fixes.
