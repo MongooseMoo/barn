@@ -23,7 +23,7 @@ func TestCheckpointStopHelper(t *testing.T) {
 	if err := InstallCheckpointStop(os.Stderr); err != nil {
 		t.Fatal(err)
 	}
-	Pause(CheckpointJournalPublished, "out.db.new")
+	Pause(CheckpointDatabaseRenamed, "out.db.new")
 	os.Exit(3) // reached only after a SIGCONT
 }
 
@@ -38,7 +38,7 @@ func init() {
 }
 
 // TestCheckpointStopNoCodeRunsAfterStopHelper does work right after the stop
-// point returns, the way a checkpoint goes on to its next rename.
+// point returns, the way a checkpoint goes on after its rename.
 func TestCheckpointStopNoCodeRunsAfterStopHelper(t *testing.T) {
 	marker := os.Getenv("BARN_CHECKPOINT_STOP_MARKER")
 	if marker == "" {
@@ -47,7 +47,7 @@ func TestCheckpointStopNoCodeRunsAfterStopHelper(t *testing.T) {
 	if err := InstallCheckpointStop(os.Stderr); err != nil {
 		t.Fatal(err)
 	}
-	Pause(CheckpointJournalPublished, "out.db.new")
+	Pause(CheckpointDatabaseRenamed, "out.db.new")
 	if err := os.WriteFile(marker, []byte("ran"), 0600); err != nil {
 		os.Exit(4)
 	}
@@ -63,7 +63,7 @@ func TestCheckpointStopNoCodeRunsAfterStop(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "after-stop")
 		command := exec.Command(os.Args[0], "-test.run=^TestCheckpointStopNoCodeRunsAfterStopHelper$")
 		command.Env = append(os.Environ(), "BARN_CHECKPOINT_STOP_MARKER="+marker,
-			"BARN_ELLE_CHECKPOINT_STOP="+CheckpointJournalPublished+":1")
+			"BARN_ELLE_CHECKPOINT_STOP="+CheckpointDatabaseRenamed+":1")
 		stderr, err := command.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func waitStopped(t *testing.T, pid int) {
 
 func TestCheckpointStopRecordsThenStopsOwnProcess(t *testing.T) {
 	command := exec.Command(os.Args[0], "-test.run=^TestCheckpointStopHelper$")
-	command.Env = append(os.Environ(), "BARN_CHECKPOINT_STOP_HELPER=1", "BARN_ELLE_CHECKPOINT_STOP="+CheckpointJournalPublished+":1")
+	command.Env = append(os.Environ(), "BARN_CHECKPOINT_STOP_HELPER=1", "BARN_ELLE_CHECKPOINT_STOP="+CheckpointDatabaseRenamed+":1")
 	stderr, err := command.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestCheckpointStopRecordsThenStopsOwnProcess(t *testing.T) {
 		Point string `json:"point"`
 		PID   int    `json:"pid"`
 	}
-	if err := json.Unmarshal([]byte(line), &record); err != nil || record.Point != CheckpointJournalPublished || record.PID != command.Process.Pid {
+	if err := json.Unmarshal([]byte(line), &record); err != nil || record.Point != CheckpointDatabaseRenamed || record.PID != command.Process.Pid {
 		t.Fatalf("boundary record %q: %v", line, err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
