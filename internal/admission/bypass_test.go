@@ -391,7 +391,6 @@ func TestAgedTurnRunsAPlayersInputBeforeItsOldBackground(t *testing.T) {
 // other players, and costs the other players nothing extra either.
 func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 	const width, players, owners, steps = 4, 8, 12, 4000
-	c := New(Options{Limit: width})
 	// Player 1 also has long background slices waiting at all times, and so
 	// have other owners, which share the turns given to bypassed principals.
 	keys := []Key{{Principal: 1, Class: Background}}
@@ -407,6 +406,40 @@ func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 		}
 		return time.Millisecond
 	}
+	turns := countTurns(width, steps, keys, service)
+	t.Logf("turns: background %d, commands %v", turns[0], turns[1:1+players])
+	if turns[0] == 0 {
+		t.Fatal("player 1's background work never ran")
+	}
+	others := 0
+	for _, n := range turns[2 : 1+players] {
+		others += n
+	}
+	if mean := others / (players - 1); turns[1] < mean*3/4 || turns[1] > mean*5/4 {
+		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
+	}
+}
+
+// When every player has a delivery waiting, the 3:1 class weights still
+// apply. Give both classes identical costs so grants measure service.
+func TestWeightedClassesWithCompetingPlayers(t *testing.T) {
+	const players = 16
+	var keys []Key
+	for id := range int64(players) {
+		keys = append(keys, Key{Principal: id, Class: Input}, Key{Principal: id, Class: Background})
+	}
+	turns := countTurns(players, players*400, keys, func(Key) time.Duration { return time.Millisecond })
+	t.Logf("turns per player (input, background): %v", turns)
+	for i := range players {
+		input, background := turns[2*i], turns[2*i+1]
+		if input < 3*background-12 || input > 3*background+12 {
+			t.Fatalf("player %d input %d, background %d, want 3:1. All turns %v", i, input, background, turns)
+		}
+	}
+}
+
+func countTurns(width, steps int, keys []Key, service func(Key) time.Duration) []int {
+	c := New(Options{Limit: width})
 	type owned struct {
 		r   *Reservation
 		key int
@@ -439,17 +472,7 @@ func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 		done.r.Finish(service(keys[done.key]), 0)
 		collect()
 	}
-	t.Logf("turns: background %d, commands %v", turns[0], turns[1:1+players])
-	if turns[0] == 0 {
-		t.Fatal("player 1's background work never ran")
-	}
-	others := 0
-	for _, n := range turns[2 : 1+players] {
-		others += n
-	}
-	if mean := others / (players - 1); turns[1] < mean*3/4 || turns[1] > mean*5/4 {
-		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
-	}
+	return turns
 }
 
 // TestSuspendedCommandDoesNotWaitOutItsPlayersBackground verifies that the rest

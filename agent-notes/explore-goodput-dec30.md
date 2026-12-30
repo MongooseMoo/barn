@@ -57,6 +57,10 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 ## Next step
 
+The mixed series with the service correction (before the class comparison change) is running under /tmp/gp1230/final. Measure the updated class comparison on node2.
+
+At internal/admission/controller.go line 572, shareWithBackgroundLocked compared the chosen player's total service with another player's input-only or awaited service. In TestWeightedClassesWithCompetingPlayers, 16 players always have both commands and deliveries pending at equal costs. Player 0 saw 376 input turns to 26 background instead of the configured 3 to 1 (README and plans/barn-transaction-scheduling-design.md lines 220–223). Compare total service to total service only when deciding whether to spend an input turn on background work. Keep the separate command rankings intact. Across all 16 players grants are now 300–301 to 100–101. The busy-player command test still got 374–375 commands per player. The bypass and idle tests passed 25 repetitions.
+
 Compare history and ordinary permit fixes against unchanged #2697 on node2 and locally. Check the pinned Elle histories and counters in /tmp/gp1230/elle. Measure the subsequent retry accounting fix separately. The WSL command now uses Windows Git for drive-letter worktrees because Linux Git reported a nonexistent path containing /C:/ for both Windows checkouts. The four comparison tests passed.
 
 The two retry-key waits (db/store/store_retry_keys.go lines 153 and 286) call Scope.Idle via engine/task_runtime.go line 250. The execution clock kept running during both waits. TestIdleRetryWaitDoesNotConsumeServiceOrQuantum showed 2.002 seconds billed for 1.002 seconds of service and 1.003 seconds of quantum used for 3 ms of activity. internal/admission/scope.go now moves the segment start ahead by the wait duration. The five idle and pause tests passed 25 times. This change preserves the separate gate wait report.
