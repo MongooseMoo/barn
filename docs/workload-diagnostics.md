@@ -635,7 +635,8 @@ what is known so far, and a `tasks paused` record when it ends.
   a turn`, `waiting for the exclusive commit gate`, `committing` or `waiting for
   another task's retry`.
 - `Sweep` is what a sweep took from the queue. Many more `Waifs` entries than
-  `Distinct` WAIFs means the same ones were queued again and again.
+  `Distinct` WAIFs means the same ones were queued again and again. `Distinct` is
+  counted after the pause, so one under way leaves it out.
 - `Queue` is what waits for the next sweep and how long the oldest entry has
   waited. A queue that grows while `GaveUp` and `SkippedSweeps` do (a sweep a
   finishing task skipped because others ran) becomes one long pause later.
