@@ -16,16 +16,27 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func lastPause(t *testing.T, rt *Runtime, kind PauseKind) Pause {
+// waitForPause returns the latest finished pause that match accepts. The
+// maintenance worker can sweep in the test's place, and files its pause later.
+func waitForPause(t *testing.T, rt *Runtime, match func(Pause) bool) Pause {
 	t.Helper()
-	recent := rt.PauseReport().Recent
-	for _, p := range slices.Backward(recent) {
-		if p.Kind == kind {
-			return p
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		recent := rt.PauseReport().Recent
+		for _, p := range slices.Backward(recent) {
+			if match(p) {
+				return p
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the expected pause is not in %+v", recent)
 		}
 	}
-	t.Fatalf("no %s pause in %+v", kind, recent)
-	return Pause{}
+}
+
+// currentPauses lists the pauses of one kind under way. The maintenance worker
+// can have a sweep of its own under way at any time.
+func currentPauses(rt *Runtime, kind PauseKind) []Pause {
+	return slices.DeleteFunc(rt.PauseReport().Current, func(p Pause) bool { return p.Kind != kind })
 }
 
 // A sweep reports how many entries it took, how many WAIFs they name, how long
@@ -49,12 +60,7 @@ func TestPauseReportDescribesASweep(t *testing.T) {
 	}
 	rt.flushDeferredGCBarrier(time.Second, false)
 
-	report := rt.PauseReport()
-	at := slices.IndexFunc(report.Recent, func(p Pause) bool { return p.Sweep != nil && p.Sweep.Waifs == 3 })
-	if at < 0 {
-		t.Fatalf("no sweep of three entries in %+v", report.Recent)
-	}
-	p := report.Recent[at]
+	p := waitForPause(t, rt, func(p Pause) bool { return p.Sweep != nil && p.Sweep.Waifs == 3 })
 	if p.GaveUp || p.Sweep.Distinct != 1 || p.Sweep.Recycled != 1 || p.Sweep.QueuedNS < int64(time.Minute) {
 		t.Fatalf("sweep = %+v %+v, want one WAIF recycled after a minute", p, *p.Sweep)
 	}
@@ -71,9 +77,7 @@ func TestPauseReportDescribesASweep(t *testing.T) {
 	if sum > p.StoppedNS {
 		t.Fatalf("parts take %d ns of the %d stopped", sum, p.StoppedNS)
 	}
-	if len(report.Current) != 0 {
-		t.Fatalf("%+v still current", report.Current)
-	}
+
 }
 
 // A sweep that a task keeps from running names the task and what it does.
@@ -95,7 +99,7 @@ func TestPauseReportNamesTheTaskThatDidNotStop(t *testing.T) {
 	<-entered
 	rt.AdoptPendingFinalizations([]types.Value{types.NewWaif(0, 0)})
 	rt.flushDeferredGCBarrier(20*time.Millisecond, true)
-	p := lastPause(t, rt, PauseSweep)
+	p := waitForPause(t, rt, func(p Pause) bool { return p.Kind == PauseSweep && p.GaveUp })
 	close(leave)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -118,8 +122,8 @@ func TestPauseReportSeparatesACheckpoint(t *testing.T) {
 	fail := errors.New("capture failed")
 	err := rt.WithCheckpointBarrier(func() error {
 		time.Sleep(10 * time.Millisecond)
-		current := rt.PauseReport().Current
-		if len(current) != 1 || current[0].Kind != PauseCheckpoint || current[0].StoppedNS < int64(10*time.Millisecond) {
+		current := currentPauses(rt, PauseCheckpoint)
+		if len(current) != 1 || current[0].StoppedNS < int64(10*time.Millisecond) {
 			t.Errorf("current = %+v during a checkpoint, want one stopped for 10 ms", current)
 		}
 		return fail
@@ -127,8 +131,11 @@ func TestPauseReportSeparatesACheckpoint(t *testing.T) {
 	if !errors.Is(err, fail) {
 		t.Fatal(err)
 	}
-	if p := lastPause(t, rt, PauseCheckpoint); p.StoppedNS < int64(10*time.Millisecond) || p.GaveUp {
+	if p := waitForPause(t, rt, func(p Pause) bool { return p.Kind == PauseCheckpoint }); p.StoppedNS < int64(10*time.Millisecond) || p.GaveUp {
 		t.Fatalf("pause = %+v, want at least 10 ms stopped", p)
+	}
+	if current := currentPauses(rt, PauseCheckpoint); len(current) != 0 {
+		t.Fatalf("%+v still current after the checkpoint", current)
 	}
 }
 
@@ -205,7 +212,7 @@ func TestLongPauseIsLoggedWhileItLasts(t *testing.T) {
 		}
 		break
 	}
-	current := rt.PauseReport().Current
+	current := currentPauses(rt, PauseCheckpoint)
 	close(leave)
 	if err := errors.Join(<-ran, <-wrote); err != nil {
 		t.Fatal(err)
