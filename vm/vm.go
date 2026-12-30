@@ -1411,6 +1411,9 @@ dispatch:
 				ip += 5 - wideOperand(code, ip+1)
 				if code[ip] == byte(bytecode.OP_FOR_RANGE_CHECK_WIDE) {
 					loop.run(vm, cur, ip)
+					if loop.property.write {
+						propertyMask = 0
+					}
 				}
 				continue
 			case fkSplice:

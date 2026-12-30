@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Differential micro-benchmark: Barn vs Toast, both in-process, timed inside MOO.
 
-Runs the same workload corpus through two batch lanes with no sockets, logins,
-or scheduler round-trips:
+Runs the same workload corpus through two batch lanes without client sockets
+or logins. Barn runs each input as an emergency-mode runtime task.
 
   * Toast: WSL emergency mode (``moo -e in.db out.db < script``), one ``;EXPR``
     per line, run as the database wizard.

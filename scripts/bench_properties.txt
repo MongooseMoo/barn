@@ -1,0 +1,8 @@
+saved_read: for i in [1..200000] x = #0.nothing; endfor return x;
+saved_same: s = #0.nothing; for i in [1..200000] #0.nothing = s; endfor return #0.nothing;
+saved_change: s = #0.nothing; for i in [1..200000] #0.nothing = i; endfor x = #0.nothing; #0.nothing = s; return x;
+name: s = #1.name; for i in [1..200000] #1.name = s; endfor return #1.name;
+added_write: o = create(#1); add_property(o, "p", 0, {player, "rw"}); for i in [1..200000] o.p = i; endfor x = o.p; recycle(o); return x;
+added_read: o = create(#1); add_property(o, "p", 0, {player, "rw"}); for i in [1..200000] x = o.p; endfor recycle(o); return x;
+index: o = create(#1); add_property(o, "p", {1, 2}, {player, "rw"}); for i in [1..100000] o.p[2] = i; endfor x = o.p; recycle(o); return x;
+nested: o = create(#1); add_property(o, "p", {1, {2, 3}}, {player, "rw"}); for i in [1..100000] o.p[2][1] = i; endfor x = o.p; recycle(o); return x;
