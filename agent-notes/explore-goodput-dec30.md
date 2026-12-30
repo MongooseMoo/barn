@@ -53,6 +53,8 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 ## Next step
 
+The parent sample passed at 65 and 925/s, p99.9 184.38 ms and 3,300 overdue, with zero sweep service at 16 players. A merged sweep stopped tasks for 998.71 ms including 361.83 ms history and 538.22 ms anonymous cleanup. engine/gc_handshake.go previously visited every superseded object separately for every parked reader and repeated that walk after hooks. The new store walk visits only the union of served revisions in timestamp order. TestSweepVisitsEachServedRevisionOnce saw four visits for two revisions before the change and passed afterwards. Check nested references, measure this change and investigate delivery fairness independently.
+
 The two completed samples before the #2697 failure were 836 and 918/s with 16-player p99.9 of 1115.55 and 484.08 ms. Keep them outside the successful series. Scheduled run 52804965552 had no artifact at the 18:19 UTC cutoff. The direct check from the cluster head to node7 failed SSH host verification. No trust settings changed.
 
 The repeat subsequently failed in sample 5 with 2,049 failures, 1,948 say and 101 look. All 1,445 retained details show E_QUOTA (1,296 at #5959::_head, 149 at #410:do_say). Delivery first dispatches 2,149, completed 1,644, killed 496, overdue 4,920. Background admission 6,572 entries in 1,059.25 aggregate seconds. The first four 16-player samples were 853, 764, 775 and 722/s.

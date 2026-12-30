@@ -169,11 +169,11 @@ func (s *Runtime) addParkedHistoryRoots(anon map[types.ObjID]struct{}, waifs []t
 	}
 	s.mu.Unlock()
 	set := types.NewWaifSet(waifs)
-	for _, txn := range txns {
-		txn.VisitSnapshotHistoryValues(func(value types.Value) {
-			types.CollectAnonymousRefs(value, anon, true)
-			set.AddReachable(value, true)
-		})
-	}
+	// The caller collected anonymous references from the same roots as
+	// waifs. Expand each additional WAIF only once across all revisions.
+	mark := func(id types.ObjID) { anon[id] = struct{}{} }
+	s.store.VisitSnapshotHistoryValues(txns, func(value types.Value) {
+		set.AddReachableReportingAnonymous(value, true, mark)
+	})
 	return set.Values
 }

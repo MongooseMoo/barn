@@ -210,6 +210,28 @@ func TestDeferredGCSweepKeepsWaifInRetainedHistory(t *testing.T) {
 	}
 }
 
+func TestDeferredGCSweepKeepsAnonymousThroughHistoricalWaif(t *testing.T) {
+	f := newBesideFixture(t)
+	tx := f.store.DirectTxn()
+	id, code := tx.CreateObject([]types.ObjID{0}, 0, true)
+	if code != types.E_NONE {
+		t.Fatal(code)
+	}
+	w := types.NewWaif(0, 0).SetProperty("child", types.NewAnon(id))
+	if code := tx.SetPropertyValue(0, "holder", types.NewList([]types.Value{w, w})); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	f.spin(`spin_started(0); while (spin_go()) endwhile; return #0.holder;`)
+	if code := tx.SetPropertyValue(0, "holder", types.NewInt(0)); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	f.sweepBeside(types.NewAnon(id))
+	if !tx.Valid(id) {
+		t.Fatal("recycled an anonymous object reachable through a historical WAIF")
+	}
+	f.finish()
+}
+
 // (e) A WAIF held only in a running task's read copy of an anonymous object,
 // whose live image has since been changed in place, survives.
 func TestDeferredGCSweepKeepsWaifInRunningAnonymousReadCopy(t *testing.T) {

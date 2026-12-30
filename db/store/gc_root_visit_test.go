@@ -87,3 +87,38 @@ func TestVisitSnapshotHistoryValuesSeesOnlyServedVersions(t *testing.T) {
 		t.Fatalf("later snapshot's history values %v include a version it is never served", got.Values)
 	}
 }
+
+// Parked readers can see the same image at different read timestamps. A
+// suspended reader between two parked readers must not keep its version live.
+func TestSweepVisitsEachServedRevisionOnce(t *testing.T) {
+	s := oneBodyStore(t)
+	first, idleOnly, last := types.NewWaif(0, 0), types.NewWaif(0, 0), types.NewWaif(0, 0)
+	definePropertyP(t, s, 0, first)
+	read := func() *StoreTxn {
+		tx := s.BeginSnapshot(0)
+		t.Cleanup(tx.Release)
+		return tx
+	}
+	write := func(value types.Value) {
+		if ec := s.DirectTxn().SetPropertyValue(0, "p", value); ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	old := read()
+	other := read()
+	write(idleOnly)
+	read()
+	write(last)
+	newer := read()
+	write(types.NewInt(0))
+	live := read()
+	visits := 0
+	got := types.NewWaifSet(nil)
+	s.VisitSnapshotHistoryValues([]*StoreTxn{newer, old, nil, live, other, newer, s.DirectTxn()}, func(v types.Value) {
+		visits++
+		got.Add(v)
+	})
+	if visits != 2 || !got.Has(first) || !got.Has(last) || got.Has(idleOnly) {
+		t.Fatalf("visited %d values %v, want only the two served revisions once each", visits, got.Values)
+	}
+}
