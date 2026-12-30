@@ -60,8 +60,8 @@ type PausePart struct {
 }
 
 // SweepSize is what a sweep took from the queue. Distinct is how many WAIFs the
-// Waifs entries name, counted once the tasks run again, QueuedNS how long the oldest entry had waited, and
-// Recycled how many WAIFs the sweep recycled.
+// Waifs entries name, counted once the tasks run again. QueuedNS is how long
+// the oldest entry had waited, Recycled how many WAIFs the sweep recycled.
 type SweepSize struct {
 	Waifs     int
 	Distinct  int `json:",omitempty"`
