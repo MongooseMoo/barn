@@ -1,3 +1,4 @@
+from argparse import Namespace
 import json
 from pathlib import Path
 import sys
@@ -29,6 +30,19 @@ class ComparisonTests(unittest.TestCase):
             (self.root / ".git").write_text("gitdir: " + location)
             self.assertEqual(bench.revision(self.root), "revision")
             read.assert_called_with([git, "rev-parse", "HEAD"], cwd=self.root, text=True)
+
+    def test_series_defaults_and_diagnostic_override(self):
+        normal = Namespace(runs=None, levels=None, diagnose=False)
+        pins, defaults = bench.series(normal)
+        self.assertGreater(normal.runs, 0)
+        self.assertIn("16", normal.levels.split(","))
+        self.assertTrue(all(pins))
+        self.assertEqual(defaults["BARN_MONGOOSE_BENCH"], "1")
+        self.assertNotIn("BARN_MONGOOSE_TURNS", defaults)
+        probe = Namespace(runs=1, levels="16", diagnose=True)
+        _, settings = bench.series(probe)
+        self.assertEqual((probe.runs, probe.levels), (1, "16"))
+        self.assertEqual(settings, dict(defaults, BARN_MONGOOSE_STALE_READS="1", BARN_MONGOOSE_TURNS="1"))
 
     def compare(self):
         return bench.run(self.root, self.root, self.db, self.db, self.out)

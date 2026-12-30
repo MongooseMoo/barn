@@ -40,14 +40,23 @@ def revision(source):
     return subprocess.check_output([git, "rev-parse", "HEAD"], cwd=source, text=True).strip()
 
 
-def build(args, stage):
+def series(args):
     from distribute_fixture import PIN_FILE, parse_pin
 
     workflow = (ROOT / PIN_FILE).read_text(encoding="utf-8")
     pins = [parse_pin(workflow, key) for key in ("FIXTURE", "SOUND_DB")]
-    settings = dict(re.findall(r"^  (BARN_MONGOOSE_\w+): '?([^'\s]+)'?$", workflow, re.M))
+    settings = dict(re.findall(r"^  (RUNS|LEVELS|BARN_MONGOOSE_\w+): +'?([^'\s]+)'? *$", workflow, re.M))
+    runs, levels = int(settings.pop("RUNS")), settings.pop("LEVELS")
+    if args.runs is None:
+        args.runs = runs
+    if args.levels is None:
+        args.levels = levels
     if args.diagnose:
         settings.update(BARN_MONGOOSE_STALE_READS="1", BARN_MONGOOSE_TURNS="1")
+    return pins, settings
+
+
+def build(args, stage, pins, settings):
     builds = {}
     for side, source in (("base", args.base), ("head", args.head)):
         if source is None:
@@ -123,8 +132,8 @@ def main():
         sub = commands.add_parser(mode)
         sub.add_argument("--base", type=Path)
         sub.add_argument("--head", type=Path, default=ROOT)
-        sub.add_argument("--runs", type=int, default=5)
-        sub.add_argument("--levels", default="1,16")
+        sub.add_argument("--runs", type=int, help="rounds per build (default from the Goodput workflow)")
+        sub.add_argument("--levels", help="player counts in order (default from the Goodput workflow)")
         sub.add_argument("--diagnose", action="store_true", help="record task timelines, stale reads and scheduler turns")
         sub.add_argument("--out", type=Path)
         if mode == "cluster":
@@ -136,6 +145,7 @@ def main():
     args = parser.parse_args()
     if args.command == "run":
         return run(args.bin, args.profiles, args.db, args.sound_db, args.out)
+    pins, settings = series(args)
     if args.runs < 1 or not re.fullmatch(r"[1-9]\d*(,[1-9]\d*)*", args.levels):
         parser.error("supply positive runs and comma-separated player counts")
     levels = args.levels.split(",")
@@ -147,12 +157,12 @@ def main():
     if args.command == "local":
         with tempfile.TemporaryDirectory() as temp:
             stage = Path(temp)
-            db, sound = build(args, stage)
+            db, sound = build(args, stage, pins, settings)
             return run(stage / "bin", ROOT / "profiles" / "barn", db, sound, out / "out")
     from bench_httpd import cluster_job
 
     stage = out / "stage"
-    db, sound = build(args, stage)
+    db, sound = build(args, stage, pins, settings)
     (stage / "scripts").mkdir()
     for name in ("bench_goodput.py", "goodput_series.py", "conformance_suite_alarm.py"):
         shutil.copyfile(ROOT / "scripts" / name, stage / "scripts" / name)
