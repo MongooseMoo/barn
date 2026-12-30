@@ -171,8 +171,46 @@ func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, 
 // recorded the dependency. Replays, diagnostics, private objects and live
 // views keep going through the ordinary resolver.
 func (tx *StoreTxn) CanReusePropertyRead() bool {
-	return tx != nil && !tx.live() && len(tx.owned) == 0 && tx.diag == nil &&
-		(tx.meta == nil || tx.meta.replayReads == nil)
+	return tx.CanBatchProperty() && len(tx.owned) == 0
+}
+
+// CanBatchProperty excludes live views and observers of individual accesses.
+// Unlike a cached read, a batch looks the slot up again at each back edge.
+func (tx *StoreTxn) CanBatchProperty() bool {
+	return tx != nil && !tx.live() && tx.diag == nil && (tx.meta == nil || tx.meta.replayReads == nil)
+}
+
+// RepeatedProperty returns a local slot already read or staged in this
+// snapshot. Never introduce a new read here: its first access must still
+// go through the interpreter (including hot renewal and projection).
+// A blind overwrite that restores the original must run individually so
+// markRestored records its dependency even if a later iteration changes it.
+func (tx *StoreTxn) RepeatedProperty(id types.ObjID, name string, first, last int64) (PropertyView, bool) {
+	obj := tx.objects.value(id)
+	if !validLiveObject(obj) || obj.anonymous {
+		return PropertyView{}, false
+	}
+	key, prop, ok := obj.properties.find(name)
+	rk := propertyReadKey{objID: id, name: key}
+	if !ok || prop.clear || tx.mapKeys[rk] != nil {
+		return PropertyView{}, false
+	}
+	if _, read := tx.propertyReads.get(rk); !read {
+		wk := propertyWriteKey(rk)
+		if pw := tx.propertyWrites[wk]; pw != nil {
+			// An indexed replacement could restore a list at any depth.
+			// The last iteration always executes the actual setter.
+			orig := pw.orig.value
+			if pw.hasOrig && (orig.Type() == types.TYPE_LIST || orig.IsInt() && first <= orig.Int() && orig.Int() < last) {
+				return PropertyView{}, false
+			}
+		} else if tx.staged == nil {
+			return PropertyView{}, false
+		} else if _, defined := tx.staged.propertyDefines[wk]; !defined {
+			return PropertyView{}, false
+		}
+	}
+	return prop.View(key), true
 }
 
 // FindLiveProperty is ObjectExists(objID) and then, when objID exists,

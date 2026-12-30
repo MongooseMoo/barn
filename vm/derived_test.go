@@ -14,6 +14,73 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestPropertyRange(t *testing.T) {
+	for _, tc := range []struct{ setup, body string }{
+		{"", "x=#0.foo;"},
+		{"", "#0.foo=i;"},
+		{"s=#1.name;", "#1.name=s;"},
+		{"o=#0; o.foo={1,2};", "o.foo[2]=i;"},
+		{"o=#0; o.foo={1,{2,3}};", "o.foo[2][1]=i;"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			m, compile := newParityVM(t)
+			m.Store = propertyReadTestStore(t)
+			makeTestWizard(m.Context, m.Store)
+			m.Context.StoreTxn = m.Store.BeginSnapshot(0)
+			defer m.Context.StoreTxn.Release()
+			m.beginProgram(compile(tc.setup + " for i in [1..30] " + tc.body + " endfor return i;"))
+			f := m.CurrentFrame()
+			for bytecode.OpCode(f.Program.Code[f.IP]) != bytecode.OP_LOOP_WIDE {
+				if err := m.Step(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Step(); err != nil {
+				t.Fatal(err)
+			}
+			var loop registerLoop
+			loop.run(m, f, f.IP)
+			if loop.ticks == 0 || f.Locals[loop.next].Int() != 31 {
+				t.Fatal("remaining assignments did not batch")
+			}
+		})
+	}
+}
+
+func TestPropertyRangeRestoresOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		setup, body string
+		initial     types.Value
+	}{
+		{"", "#0.foo=i;", types.NewInt(42)},
+		{"#0.foo={0};", "#0.foo[1]=i;", types.NewList([]types.Value{types.NewInt(42)})},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			m, compile := newParityVM(t)
+			m.Store = propertyReadTestStore(t)
+			makeTestWizard(m.Context, m.Store)
+			if ec := m.Store.DirectTxn().SetPropertyValue(0, "foo", tc.initial); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			tx := m.Store.BeginSnapshot(0)
+			defer tx.Release()
+			m.Context.StoreTxn = tx
+			requireInt(t, m.Run(compile(tc.setup+" for i in [1..100] "+tc.body+" endfor return i;")), 100)
+			other := m.Store.BeginSnapshot(0)
+			defer other.Release()
+			if ec := other.SetPropertyValue(0, "foo", types.NewInt(77)); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := other.Commit(); ec != types.E_NONE {
+				t.Fatal(ec)
+			}
+			if ec := tx.Commit(); ec != types.E_INVARG || !tx.ValidationFailed() {
+				t.Fatalf("restoring the original at i=42 must retain its read, commit = %v", ec)
+			}
+		})
+	}
+}
+
 func TestDerivedPropertySnapshot(t *testing.T) {
 	r := BuildVMRegistry()
 	store := propertyReadTestStore(t)
@@ -121,6 +188,16 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"duplicate columns", `s={}; for x,x in ({4,8}) s={@s,x}; endfor return s;`, false},
 		{"mixed sites", "x=0; for i in [1..1500] x=x+#1.foo+#0.foo; endfor return x;", false},
 		{"local receiver", "o=#1; s=0; for i in [1..1800] s=s+o.foo; endfor return s;", false},
+		{"property read", "for i in [1..1800] x=#0.foo; endfor return {i,x};", false},
+		{"property write", "for i in [1..1800] #0.foo=i; endfor return {i,#0.foo};", false},
+		{"property same", "s=#0.foo; for i in [1..1800] #0.foo=s; endfor return {i,#0.foo};", false},
+		{"property name", "s=#1.name; for i in [1..1800] #1.name=s; endfor return {i,#1.name};", false},
+		{"property list", "o=#0; a=o.foo={1,2}; for i in [1..1800] o.foo[2]=i; endfor return {i,o.foo,a};", false},
+		{"property nested", "o=#0; a=o.foo={1,{2,3}}; for i in [1..1800] o.foo[2][1]=i; endfor return {i,o.foo,a};", false},
+		{"property varying index", "#0.foo={0,0,0,0}; for i in [1..4] #0.foo[i]=i; endfor return #0.foo;", false},
+		{"property alias", "o=#0; #0.foo=#1; for i in [1..3] o=o.foo; endfor return o;", false},
+		{"property map", "for i in [1..1800] #0.m[1]=i; endfor return #0.m;", false},
+		{"property changing source", "x=0; for i in [1..1800] #0.foo=x; x=i; endfor return #0.foo;", false},
 		{"keyed constant", `o=#0; s=0; for i in [1..1800] s=s+o.m["k"]; endfor return s;`, false},
 		{"keyed missing", "o=#0; for i in [1..1800] v=`o.m[\"absent\"] ! E_RANGE => 21'; endfor return v;", false},
 		{"private override", "x=0; for i in [1..70] x=x+#1.foo; if(i==25) #1.foo=17; endif endfor return x;", false},

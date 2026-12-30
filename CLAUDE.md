@@ -372,8 +372,9 @@ python scripts/bench_differ.py --help
 Report (`<out>/report.md`, `results.json`, raw transcripts) is sorted by
 Barn/Toast ratio and records the fixture SHA-256, Barn binary SHA-256, and git
 HEAD. Median/min normally agree within ~1%; wider spread means the workload is
-too short — loop it up. It measures VM + builtins + store reads only (the
-dbtool eval path uses a direct transaction, no scheduler or MVCC commit); use
+too short — loop it up. Barn runs the probe as an emergency-mode runtime
+task. The timed interval surrounds the inner eval and ends before the
+enclosing task completes. Use
 `moo-conformance-tests/bench/bench.py` or `scripts/benchmark-mongoose.ps1` for
 end-to-end latency. Single-thread Go microbenchmarks stay in
 `vm/perf_bench_test.go` (`go test ./vm -run='^$' -bench=BenchmarkVM -benchmem`).
