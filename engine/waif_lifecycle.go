@@ -156,7 +156,9 @@ func (s *Runtime) deferAnonGC(ctx *task.Context, minID types.ObjID, ownVM *vm.VM
 // releaseValues queues every WAIF and anonymous object that values refer to
 // directly, for a holder that is gone and is not a VM settling its own slice:
 // a finished or killed task, a standalone hook, a freed WAIF, a destroyed
-// anonymous object. The sweep recycles those nothing else holds.
+// anonymous object. The sweep recycles those nothing else holds. A WAIF already
+// queued here is not queued again: tasks that each let go of a list of the same
+// WAIFs otherwise queue millions of copies between two sweeps.
 func (s *Runtime) releaseValues(ctx *task.Context, values ...types.Value) {
 	waifs := types.NewWaifSet(nil)
 	anons := make(map[types.ObjID]struct{})
@@ -180,6 +182,14 @@ func (s *Runtime) releaseValues(ctx *task.Context, values ...types.Value) {
 	}
 	change := dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: types.ObjNothing}
 	for _, waif := range waifs.Values {
+		id := waif.WaifIdentity()
+		if _, queued := s.lifecycle.ReleasedWaifs[id]; queued {
+			continue
+		}
+		if s.lifecycle.ReleasedWaifs == nil {
+			s.lifecycle.ReleasedWaifs = make(map[types.WaifIdentity]struct{})
+		}
+		s.lifecycle.ReleasedWaifs[id] = struct{}{}
 		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
 		// One whose verb has begun waits only to be freed, which no save keeps.
 		if !waif.WaifRecycleBegun() {
@@ -475,6 +485,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	waifBatch := s.lifecycle.PendingWaifs
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
+	s.lifecycle.ReleasedWaifs = nil
 	s.lifecycle.PendingAnonGC = nil
 	batch := s.lifecycle.Batch
 	s.lifecycle.Batch++

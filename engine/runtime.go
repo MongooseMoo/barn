@@ -617,6 +617,7 @@ func (s *Runtime) publishShutdown() {
 		settled := s.lifecycle.Batch
 		s.lifecycle.Batch++
 		s.lifecycle.PendingWaifs = nil
+		s.lifecycle.ReleasedWaifs = nil
 		s.lifecycle.PendingAnonGC = nil
 		s.lifecycle.DeferredGCPending.Store(false)
 		pending := s.lifecycle.PendingShutdownRoots
