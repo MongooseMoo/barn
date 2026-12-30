@@ -36,6 +36,7 @@ from conformance_suite_alarm import api, investigate, last_closed, when  # noqa:
 
 RESULT = re.compile(r"players=(\d+) goodput=(\d+)/s failed=(\d+) uncaught=(\d+) .*? p50=(\S+) p99=(\S+) p999=(\S+)")
 DELIVERY = re.compile(r"fork service :_head first_dispatch=(\d+) .*? completed=(\d+) killed=(\d+) overdue=(\d+)")
+SWEEP = re.compile(r"deferred GC sweep service=([\d.]+(?:us|ms))")
 LOAD_AFTER = re.compile(r"^load_after=([0-9.]+)$", re.MULTILINE)  # appended by the workflow
 WORKFLOW = "goodput-series.yml"
 ARTIFACT = "goodput-point"
@@ -66,13 +67,18 @@ def run_results(output):
     """Numeric results by level. The fork report immediately precedes its level's summary."""
     results = {}
     start = 0
-    for match in RESULT.finditer(output):
+    summaries = list(RESULT.finditer(output))
+    for index, match in enumerate(summaries):
         players, goodput, failed, uncaught, p50, p99, p999 = match.groups()
         row = {"goodput": float(goodput), "p50_ms": milliseconds(p50), "p99_ms": milliseconds(p99),
                "p999_ms": milliseconds(p999), "failed": int(failed), "uncaught": int(uncaught)}
         delivery = DELIVERY.search(output, start, match.start())
         if delivery:
             row.update(zip(("dispatched", "delivered", "killed", "overdue"), map(int, delivery.groups())))
+        end = summaries[index + 1].start() if index + 1 < len(summaries) else len(output)
+        sweep = SWEEP.search(output, match.end(), end)
+        if sweep:
+            row["sweep_ms"] = milliseconds(sweep[1])
         results[players] = row
         start = match.end()
     return results
@@ -96,7 +102,7 @@ def point(outputs, levels):
                 continue
             values = [results[level][field] for results in runs]
             medians[level][field] = statistics.median(values)
-            if field in ("goodput", "p999_ms", "overdue"):
+            if field in ("goodput", "p999_ms", "overdue", "sweep_ms"):
                 medians[level][field + "_runs"] = values
     return medians
 

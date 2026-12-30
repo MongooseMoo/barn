@@ -61,6 +61,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(made["16"]["p999_ms_runs"], [600.1, 600.1])
         self.assertNotIn("overdue", point([sample, output()], ["16"])["16"])
 
+    def test_sweep_service_follows_each_summary(self):
+        sample = output().replace("players=16", "deferred GC sweep service=0.00us\nplayers=16")
+        sample += "deferred GC sweep service=2624.79ms\n"
+        made = point([sample], ["1", "16"])
+        self.assertEqual(made["1"]["sweep_ms"], 0)
+        self.assertEqual(made["16"]["sweep_ms"], 2624.79)
+        self.assertNotIn("sweep_ms", run_results(output())["1"])
+
     def test_load_after_a_run_is_read_from_the_line_the_workflow_appends(self):
         self.assertEqual(LOAD_AFTER.findall(output() + "load_after=13.72\n"), ["13.72"])
         self.assertEqual(LOAD_AFTER.findall(output()), [])

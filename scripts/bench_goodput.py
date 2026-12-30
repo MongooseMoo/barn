@@ -96,7 +96,8 @@ def run(bin_dir, profiles, db, sound, out):
         for side in sides:
             row = medians[side][level]
             print(f"{side} {level} players median {row['goodput']:g}/s, p99 {row['p99_ms']:g} ms, "
-                  f"p99.9 {row['p999_ms']:g} ms, overdue deliveries {row.get('overdue', 'unknown')}")
+                  f"p99.9 {row['p999_ms']:g} ms, overdue deliveries {row.get('overdue', 'unknown')}, "
+                  f"sweep service {row.get('sweep_ms', 'unknown')} ms")
         if "base" in medians and medians["base"][level]["goodput"]:
             ratio = medians["head"][level]["goodput"] / medians["base"][level]["goodput"]
             print(f"{level} players goodput change {ratio-1:+.1%}")

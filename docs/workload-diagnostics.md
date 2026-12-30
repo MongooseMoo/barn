@@ -153,7 +153,8 @@ same world. The default is five rounds. Use `--runs 1` for a single observation.
 These comparisons do not wait for the series runner's idle threshold.
 
 The private output directory contains one log per sample and `results.json`
-with binary hashes, rates, latency through p99.9 and event delivery counts.
+with binary hashes, rates, latency through p99.9, event delivery counts and
+total deferred GC sweep service in milliseconds for each measured window.
 Overdue counts delivery forks due but still waiting for their first turn when
 the window ended. A failed sample invalidates the comparison and the command
 returns nonzero after recording the remaining samples. Keep the logs private.
