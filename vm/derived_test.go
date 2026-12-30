@@ -14,7 +14,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestPropertyRange(t *testing.T) {
+func TestPropertyAssignmentsStayInInterpreter(t *testing.T) {
 	for _, tc := range []struct{ setup, body string }{
 		{"", "x=#0.foo;"},
 		{"", "#0.foo=i;"},
@@ -40,8 +40,8 @@ func TestPropertyRange(t *testing.T) {
 			}
 			var loop registerLoop
 			loop.run(m, f, f.IP)
-			if loop.ticks == 0 || f.Locals[loop.next].Int() != 31 {
-				t.Fatal("remaining assignments did not batch")
+			if f.Locals[loop.next].Int() != 2 {
+				t.Fatal("range optimizer skipped property accesses")
 			}
 		})
 	}
