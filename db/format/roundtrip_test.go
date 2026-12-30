@@ -283,7 +283,7 @@ func TestCompareRoundTripStoresInvalidWaifClass(t *testing.T) {
 		t.Fatal("fixture class header is not unique")
 	}
 	raw := bytes.Replace(seed.Bytes(), header, []byte("#0\nClass\n"+strconv.Itoa(int(store.FlagInvalid))+"\n"), 1)
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}

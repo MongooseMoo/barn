@@ -27,7 +27,7 @@ func TestLoadedStoreHoldingWaifIsCollectable(t *testing.T) {
 
 func loadStoreWeakly(t *testing.T, raw []byte) weak.Pointer[store.Store] {
 	t.Helper()
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}

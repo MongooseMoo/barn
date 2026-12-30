@@ -262,8 +262,8 @@ func (b *barnCommand) offlineCheckpointCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "offline-checkpoint",
 		Short: "Write the database as a full checkpoint without running anything",
-		Long: `Write the database as a full checkpoint (the --db path plus .new, with its tasks,
-connections and WAIF sidecar) without running any MOO code.
+		Long: `Write the database as a full checkpoint (the --db path plus .new, with its tasks
+and connections) without running any MOO code.
 
 With --run, first run the program in that file as a background task of the
 database's first wizard, and every task that comes due within a second, until
@@ -286,11 +286,12 @@ none does; the checkpoint then holds the tasks still waiting.`,
 func (b *barnCommand) recoverCheckpointCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recover-checkpoint",
-		Short: "Repair a save that a crash interrupted, before it is renamed",
-		Long: `Repair the save named by --db if a crash interrupted its publication. A server
-repairs it only when it loads or writes that same path, so a service that renames
-game.db.new to game.db before each start must run this first. A whole save is
-left as it is. No MOO code runs.`,
+		Short: "Finish a save that an older Barn was interrupted in, before it is renamed",
+		Long: `Finish the save named by --db if an older Barn died while publishing it. This Barn
+publishes a save in one step, so its own saves never need this. A server finishes
+such a save only when it loads or writes that same path, so a service that renames
+game.db.new to game.db before each start must run this first when it upgrades. A
+whole save is left as it is. No MOO code runs.`,
 		GroupID: "files",
 		Args:    cobra.NoArgs,
 		Example: "  barn recover-checkpoint --db game.db.new",

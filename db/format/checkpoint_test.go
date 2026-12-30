@@ -41,7 +41,7 @@ func TestWriteCheckpointWritesOnlyToNewFile(t *testing.T) {
 	}
 }
 
-func TestWriteCheckpointPreservesWaifIdentityWithoutChangingPortableDump(t *testing.T) {
+func TestWriteCheckpointPreservesWaifSharing(t *testing.T) {
 	objectStore := dbstore.NewStore()
 	waif := types.NewWaif(9, 3)
 	other := types.NewWaif(9, 3)
@@ -66,16 +66,10 @@ func TestWriteCheckpointPreservesWaifIdentityWithoutChangingPortableDump(t *test
 	if err != nil {
 		t.Fatalf("LoadDatabase: %v", err)
 	}
-	if got := reloaded.PendingFinalizations[0].WaifIdentity(); got != waif.WaifIdentity() {
-		t.Fatalf("identity after checkpoint = %s, want %s", got, waif.WaifIdentity())
-	}
-	if got := reloaded.PendingFinalizations[1].WaifIdentity(); got != other.WaifIdentity() {
-		t.Fatalf("second identity after checkpoint = %s, want %s", got, other.WaifIdentity())
-	}
 	if reloaded.PendingFinalizations[0].WaifIdentity() == reloaded.PendingFinalizations[1].WaifIdentity() {
 		t.Fatal("distinct WAIFs became identical after checkpoint")
 	}
-	if reloaded.PendingFinalizations[2].WaifIdentity() != waif.WaifIdentity() {
+	if reloaded.PendingFinalizations[2].WaifIdentity() != reloaded.PendingFinalizations[0].WaifIdentity() {
 		t.Fatal("repeated WAIF reference lost its identity")
 	}
 	for i := 0; i < 2; i++ {

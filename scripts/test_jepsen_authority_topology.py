@@ -448,7 +448,7 @@ class ElleAndOracleTests(unittest.TestCase):
             with self.subTest(witness=witness):
                 row = jc.control_result("hot-memo-guard", results(witness, 3))
                 self.assertEqual((row["outcome"], row["passed"], row["fault_fired"]), ("passed", True, 3))
-        for witness in (None, "elle:G1c", "mixed-pair"):
+        for witness in (None, "elle:G1c", "duplicate-token"):
             with self.subTest(witness=witness):
                 row = jc.control_result("hot-memo-guard", results(witness, 1))
                 self.assertEqual((row["outcome"], row["passed"]), ("missed", False))

@@ -24,7 +24,6 @@ type Checkpoint struct {
 	file                 *os.File
 	database             hashedCheckpointFile
 	view                 *checkpointView
-	identities           []types.WaifIdentity
 	release              func()
 	fs                   checkpointIO
 	captureStarted       bool
@@ -37,19 +36,24 @@ type Checkpoint struct {
 	toastLoadable bool
 	omitted       []int64
 	// saved is set by Reuse, and savedNext is what it becomes on publication.
-	saved     *SavedText
-	savedNext SavedText
-	reused    int
-	// anonymous is what AnonymousIdentities returns.
-	anonymous map[types.ObjID]types.ObjID
+	saved      *SavedText
+	savedNext  SavedText
+	reused     int
+	identities Identities
 }
 
 // Digest returns the SHA-256 of the serialized database.
 func (c *Checkpoint) Digest() [sha256.Size]byte { return c.database.digest }
 
-// AnonymousIdentities returns, by its number in the serialized database, the
-// identity each anonymous object has in the running server.
-func (c *Checkpoint) AnonymousIdentities() map[types.ObjID]types.ObjID { return c.anonymous }
+// Identities are what the running server knows the things in a checkpoint by.
+// The database file only numbers them; a commit log names them.
+type Identities struct {
+	Anonymous map[types.ObjID]types.ObjID // by its number in the file
+	Waifs     []types.WaifIdentity        // in the order the file defines them
+}
+
+// Identities returns those of the serialized database.
+func (c *Checkpoint) Identities() Identities { return c.identities }
 
 type checkpointView struct {
 	store       *store.CheckpointCapture
@@ -82,8 +86,7 @@ func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
 		return nil, err
 	}
 	fs := checkpointIO{rename: renameCheckpointFile, syncDirectory: syncParentDirectory}
-	// Recover before reusing staging names potentially linked to a saved generation.
-	if err := recoverCheckpointPair(outPath, fs); err != nil {
+	if err := recoverPublication(outPath, fs); err != nil {
 		release()
 		return nil, err
 	}
@@ -94,7 +97,14 @@ func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
 			tempPath = file.Name()
 		}
 	} else {
-		file, err = os.Create(tempPath)
+		// An older Barn made its saved copies hard links, so a file it left here
+		// can be the one just recovered to outPath. Never truncate it.
+		if info, statErr := os.Lstat(tempPath); statErr == nil && info.Mode().IsRegular() {
+			err = os.Remove(tempPath)
+		}
+		if err == nil {
+			file, err = os.Create(tempPath)
+		}
 	}
 	if err != nil {
 		release()
@@ -241,7 +251,7 @@ func (c *Checkpoint) Serialize() error {
 		}
 		state.snapshot = snapshot
 		transformTaskSnapshotValues(state.queued, state.suspended, rewriter.Rewrite)
-		c.anonymous = rewriter.AnonymousIdentities()
+		c.identities.Anonymous = rewriter.AnonymousIdentities()
 	}
 	hash := sha256.New()
 	out := &countingWriter{w: io.MultiWriter(c.file, hash)}
@@ -266,11 +276,8 @@ func (c *Checkpoint) Serialize() error {
 	}
 	hash.Sum(c.database.digest[:0])
 	c.database.info = info
-	if databaseHashObserver != nil {
-		databaseHashObserver(c.tempPath)
-	}
 	isolationprobe.Pause(isolationprobe.CheckpointSerialize, c.outPath, c.tempPath)
-	c.identities = writer.waifIdentities
+	c.identities.Waifs = writer.waifIdentities
 	if writer.reuse != nil {
 		c.savedNext = writer.reuse.next
 		c.reused = int(writer.reuse.reused.Load())
@@ -283,10 +290,10 @@ func (c *Checkpoint) Serialize() error {
 // Publish syncs and publishes only already serialized files. It never reads live
 // store, task or connection state.
 func (c *Checkpoint) Publish() error {
-	return c.publish(nil, false)
+	return c.publish(nil)
 }
 
-func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bool) error {
+func (c *Checkpoint) publish(validate func(string) error) error {
 	if c.closed || !c.serialized || c.publishStarted {
 		return fmt.Errorf("checkpoint is closed, not serialized or publication already started")
 	}
@@ -307,25 +314,15 @@ func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bo
 	if err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
-	err = writeWaifIdentitySidecarFile(c.tempPath+waifIdentitySidecarSuffix, c.database.digest, c.identities)
-	c.identities = nil
-	if err != nil {
-		return err
-	}
-	staged, err := hashCheckpointSidecar(c.tempPath, c.database)
-	if err != nil {
-		return err
-	}
 	if validate != nil {
 		if err := validate(c.tempPath); err != nil {
 			return err
 		}
 	}
 	isolationprobe.Pause(isolationprobe.CheckpointStaged, c.outPath, c.tempPath)
-	// A failed publication may already have changed filesystem names. Keep its
-	// staging and journal/recovery artifacts for the existing recovery path.
+	// If the rename fails, the staged database is still a whole checkpoint. Keep it.
 	c.publicationAttempted = true
-	if err := publishHashedCheckpointPair(c.outPath, c.tempPath, staged, c.fs, replaceStaleSidecar); err != nil {
+	if err := publishCheckpointFile(c.outPath, c.tempPath, c.fs); err != nil {
 		return err
 	}
 	if c.saved != nil {
@@ -336,7 +333,7 @@ func (c *Checkpoint) publish(validate func(string) error, replaceStaleSidecar bo
 }
 
 // Close aborts unfinished staging and releases output ownership. It is idempotent
-// and preserves recovery evidence after an attempted publication.
+// and keeps the staged database after an attempted publication.
 func (c *Checkpoint) Close() error {
 	if c.closed {
 		return nil
@@ -352,12 +349,9 @@ func (c *Checkpoint) Close() error {
 		err = c.file.Close()
 		c.file = nil
 	}
-	c.identities = nil
 	if !c.publicationAttempted {
-		for _, path := range []string{c.tempPath, c.tempPath + waifIdentitySidecarSuffix} {
-			if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, removeErr)
-			}
+		if removeErr := os.Remove(c.tempPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, removeErr)
 		}
 	}
 	return err

@@ -7,9 +7,8 @@ not been run.
 ## Steps
 
 1. **Take Barn's newest checkpoint.** A running Barn writes its checkpoint to
-   the `--db` path plus `.new` (`db/format.BeginCheckpoint`), with a WAIF
-   identity sidecar beside it (`.new.waifids`); an emergency checkpoint goes to
-   `.new.PANIC`. The input `--db` file is never rewritten. Stop Barn, or wait
+   the `--db` path plus `.new` (`db/format.BeginCheckpoint`); an emergency
+   checkpoint goes to `.new.PANIC`. The input `--db` file is never rewritten. Stop Barn, or wait
    for a checkpoint to finish, and copy `<db>.new` to a working name, for
    example `back.db`.
 
@@ -61,8 +60,6 @@ not been run.
    *** READ_TASK_QUEUE: Bad suspended task vm, count = 7
    *** DB_LOAD: Cannot load database!
    ```
-
-   `back.db.new.waifids` is Barn's sidecar; Toast does not read it.
 
 3. **Start Toast on the copy** with a build of the `mongoose` branch at
    `b9feffe652680a0010111232e554f09cd6d86b7b` or later

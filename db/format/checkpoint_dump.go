@@ -38,7 +38,7 @@ func checkDumpPaths(source, target string) error {
 		path = filepath.Join(dir, filepath.Base(path))
 		// Reserve the checkpoint locking sibling as well so a dump cannot
 		// replace a file used for cross-process locking.
-		return []string{path, path + waifIdentitySidecarSuffix, path + checkpointJournalSuffix, path + ".lock"}, nil
+		return []string{path, path + checkpointJournalSuffix, path + ".lock"}, nil
 	}
 	input, err := members(source)
 	if err != nil {
@@ -102,7 +102,7 @@ func writeVerifiedDump(path string, database *Database, reload func(string) (*Da
 			return fmt.Errorf("capture reloaded dump: %w", err)
 		}
 		return compareRoundTripPersistence(original, reloaded)
-	}, true)
+	})
 }
 
 // captureDatabase builds the state a checkpoint of database writes, through

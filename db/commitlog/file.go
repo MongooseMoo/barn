@@ -17,17 +17,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/types"
 )
 
 const (
 	fileSuffix   = ".sqlite"
 	unusedSuffix = ".unused"
-	fileFormat   = 1
+	// fileFormat 1 left the identities of the WAIFs to a file beside the database.
+	fileFormat = 2
 )
 
 // errUnfinished reports a file the server stopped making before it held anything.
 var errUnfinished = errors.New("empty commit log file")
+
+// errFormat reports a whole file that this Barn cannot read and another can.
+var errFormat = errors.New("the commit log was written by another version of Barn; start that version on this database and shut it down, which saves everything in the database, or remove the log to lose what it holds")
 
 // A log is a chain of files. Each starts at the moment of a checkpoint and
 // follows the file before it, unless that one could not be finished.
@@ -39,10 +44,9 @@ type fileHeader struct {
 	follows, after int64
 	sum            []byte
 	// checkpoint is the SHA-256 of the checkpoint the file starts at, once that
-	// is written. anonymous gives the running identity of each anonymous object
-	// in it by its number there.
+	// is written, and identities are those of the things in it.
 	checkpoint []byte
-	anonymous  map[types.ObjID]types.ObjID
+	identities format.Identities
 }
 
 // file is an open log file.
@@ -152,11 +156,11 @@ func createFile(dir string, head fileHeader) (_ *file, err error) {
 		}
 	}
 	if err := f.exec(`BEGIN;
-CREATE TABLE file (format INTEGER, run TEXT, follows INTEGER, after INTEGER, sum BLOB, checkpoint BLOB, anonymous BLOB);
+CREATE TABLE file (format INTEGER, run TEXT, follows INTEGER, after INTEGER, sum BLOB, checkpoint BLOB, anonymous BLOB, waifs BLOB);
 CREATE TABLE groups (number INTEGER PRIMARY KEY, clock INTEGER, time INTEGER, sum BLOB, text BLOB)`); err != nil {
 		return nil, err
 	}
-	if err := f.exec("INSERT INTO file VALUES (?, ?, ?, ?, ?, NULL, NULL)", fileFormat, head.run, head.follows, head.after, head.sum); err != nil {
+	if err := f.exec("INSERT INTO file VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL)", fileFormat, head.run, head.follows, head.after, head.sum); err != nil {
 		return nil, err
 	}
 	if err := f.exec("COMMIT"); err != nil {
@@ -166,14 +170,18 @@ CREATE TABLE groups (number INTEGER PRIMARY KEY, clock INTEGER, time INTEGER, su
 }
 
 // bind records which checkpoint the file starts at.
-func (f *file) bind(checkpoint []byte, anonymous map[types.ObjID]types.ObjID) error {
-	text := make([]byte, 0, 16*len(anonymous))
-	for number, id := range anonymous {
-		text = binary.BigEndian.AppendUint64(text, uint64(number))
-		text = binary.BigEndian.AppendUint64(text, uint64(id))
+func (f *file) bind(checkpoint []byte, identities format.Identities) error {
+	anonymous := make([]byte, 0, 16*len(identities.Anonymous))
+	for number, id := range identities.Anonymous {
+		anonymous = binary.BigEndian.AppendUint64(anonymous, uint64(number))
+		anonymous = binary.BigEndian.AppendUint64(anonymous, uint64(id))
 	}
-	f.head.checkpoint, f.head.anonymous = checkpoint, anonymous
-	return f.exec("UPDATE file SET checkpoint = ?, anonymous = ?", checkpoint, text)
+	waifs := make([]byte, 0, types.WaifIdentitySize*len(identities.Waifs))
+	for _, identity := range identities.Waifs {
+		waifs = identity.AppendBytes(waifs)
+	}
+	f.head.checkpoint, f.head.identities = checkpoint, identities
+	return f.exec("UPDATE file SET checkpoint = ?, anonymous = ?, waifs = ?", checkpoint, anonymous, waifs)
 }
 
 func groupSum(previous []byte, number int64, clock uint64, at int64, text []byte) []byte {
@@ -227,7 +235,7 @@ func openFile(dir string, number int64) (_ *file, err error) {
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, f.close())
-			if damage != nil {
+			if damage != nil && !errors.Is(err, errFormat) {
 				err = damage
 			}
 		}
@@ -243,18 +251,27 @@ func openFile(dir string, number int64) (_ *file, err error) {
 	if tables == 0 {
 		return nil, fmt.Errorf("%s: %w", path, errUnfinished)
 	}
-	var format int
-	var anonymous []byte
-	row := conn.QueryRowContext(context.Background(), "SELECT format, run, follows, after, sum, checkpoint, anonymous FROM file")
-	if err := row.Scan(&format, &f.head.run, &f.head.follows, &f.head.after, &f.head.sum, &f.head.checkpoint, &anonymous); err != nil {
+	var version int
+	if err := conn.QueryRowContext(context.Background(), "SELECT format FROM file").Scan(&version); err != nil {
+		return nil, fmt.Errorf("read the format of %s: %w", path, err)
+	}
+	if version != fileFormat {
+		return nil, fmt.Errorf("%s has format %d, not %d: %w", path, version, fileFormat, errFormat)
+	}
+	var anonymous, waifs []byte
+	row := conn.QueryRowContext(context.Background(), "SELECT run, follows, after, sum, checkpoint, anonymous, waifs FROM file")
+	if err := row.Scan(&f.head.run, &f.head.follows, &f.head.after, &f.head.sum, &f.head.checkpoint, &anonymous, &waifs); err != nil {
 		return nil, fmt.Errorf("read the header of %s: %w", path, err)
 	}
-	if format != fileFormat || len(anonymous)%16 != 0 {
-		return nil, fmt.Errorf("%s has format %d, not %d", path, format, fileFormat)
+	if len(anonymous)%16 != 0 || len(waifs)%types.WaifIdentitySize != 0 {
+		return nil, fmt.Errorf("the identities in %s are cut short", path)
 	}
-	f.head.anonymous = make(map[types.ObjID]types.ObjID, len(anonymous)/16)
+	f.head.identities.Anonymous = make(map[types.ObjID]types.ObjID, len(anonymous)/16)
 	for ; len(anonymous) != 0; anonymous = anonymous[16:] {
-		f.head.anonymous[types.ObjID(binary.BigEndian.Uint64(anonymous))] = types.ObjID(binary.BigEndian.Uint64(anonymous[8:]))
+		f.head.identities.Anonymous[types.ObjID(binary.BigEndian.Uint64(anonymous))] = types.ObjID(binary.BigEndian.Uint64(anonymous[8:]))
+	}
+	for ; len(waifs) != 0; waifs = waifs[types.WaifIdentitySize:] {
+		f.head.identities.Waifs = append(f.head.identities.Waifs, types.WaifIdentityFromBytes([types.WaifIdentitySize]byte(waifs)))
 	}
 	f.last, f.sum = f.head.after, f.head.sum
 	return f, nil

@@ -179,10 +179,8 @@ func TestCommitLogOfNewerDatabase(t *testing.T) {
 	db, _ := loggedWorld(t)
 	crashed := filepath.Join(t.TempDir(), "crashed.db")
 	crashCopy(t, db, crashed)
-	for _, suffix := range []string{"", ".waifids"} {
-		if err := os.Rename(crashed+suffix, crashed+".new"+suffix); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Rename(crashed, crashed+".new"); err != nil {
+		t.Fatal(err)
 	}
 	copyTestFile(t, filepath.Join("..", "Test.db"), crashed)
 	if _, err := startLogged(t, crashed, func(*config.CommitLogOptions) {}); err == nil || !strings.Contains(err.Error(), "crashed.db.new") {

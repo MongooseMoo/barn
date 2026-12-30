@@ -107,25 +107,20 @@ func TestOfflineCheckpointKeepsTasksWaifsAndIsStable(t *testing.T) {
 	if kept, errCode := reloadedStore.DirectTxn().PropertyValue(0, "kept"); errCode != types.E_NONE || kept.Type() != types.TYPE_WAIF {
 		t.Fatalf("#0.kept = %v (%v), want a WAIF", kept, errCode)
 	}
-	if _, err := os.Stat(first + ".waifids"); err != nil {
-		t.Fatalf("WAIF sidecar: %v", err)
-	}
 
 	if err := WriteOfflineCheckpoint(io.Discard, first, options, false, false, ""); err != nil {
 		t.Fatalf("second offline checkpoint: %v", err)
 	}
-	for _, suffix := range []string{"", ".waifids"} {
-		a, err := os.ReadFile(first + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(first + ".new" + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(a, b) {
-			t.Fatalf("second pass %q differs from first pass", suffix)
-		}
+	a, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(first + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Fatal("second pass differs from first pass")
 	}
 }
 

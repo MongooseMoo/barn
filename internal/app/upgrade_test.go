@@ -119,7 +119,6 @@ func newUpgradeWorld(t *testing.T) *upgradeWorld {
 	if err := os.Rename(path+".new", path); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Remove(path + ".new.waifids")
 
 	w := &upgradeWorld{t: t, dir: dir}
 	var held []net.Listener

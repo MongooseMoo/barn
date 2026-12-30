@@ -35,7 +35,7 @@ func TestShadowedSlotKeepsPositionAcrossCheckpoints(t *testing.T) {
 		"#1\nchild\n\n0\n-1\n-1\n-1\n-1\n0\n-1\n-1\n0\n1\na\n3\n" +
 		"0\n10\n-1\n5\n0\n11\n-1\n5\n0\n12\n-1\n5\n" +
 		"0 clocks\n0 queued tasks\n0 suspended tasks\n"
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(strings.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(strings.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -433,8 +433,8 @@ func (w *Writer) writeWaif(waif types.Value, depth int) error {
 	w.waifIndex[identity] = idx
 	w.waifIdentities = append(w.waifIdentities, identity)
 
-	// Keep Toast's definition format byte-for-byte portable. Durable identities
-	// are stored in the optional Barn sidecar by checkpoint.go.
+	// Keep Toast's definition format byte for byte. It has no identity;
+	// waifIdentities has them for the commit log.
 	if err := w.writeIntLine("c ", int64(idx), ""); err != nil {
 		return err
 	}

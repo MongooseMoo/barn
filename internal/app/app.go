@@ -442,10 +442,10 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) error {
 	// Managed clients use a TCP connection as their startup signal. Publish
 	// complete profile evidence before reserving a connectable game socket.
 	if cfg.ProfileManifest != "" {
-		// The manifest names the database this process will load. Complete or
-		// roll back an interrupted checkpoint publication first, as
-		// LoadDatabase would, so it hashes the pair recovery selects (a
-		// first publication's database does not exist until then).
+		// The manifest names the database this process will load. Finish a
+		// publication an older Barn was interrupted in first, as LoadDatabase
+		// would, so it hashes the database recovery installs (which may not
+		// exist until then).
 		if err := format.RecoverCheckpoint(srv.DatabaseFile()); err != nil {
 			state.Failed()
 			return fmt.Errorf("recover checkpoint publication: %w", err)

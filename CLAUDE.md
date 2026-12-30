@@ -194,7 +194,7 @@ Request flow: `server` (connections, login, input) → `engine.Runtime`
   stage writes, and commits validate their read sets. A stale read aborts, and
   `engine` retries the task. Anonymous objects bypass per-object COW and take the
   coarse exclusive lock. `db/format` is the only ToastStunt on-disk reader/writer
-  (versions v4/v5/v17, checkpoint, startup repair, waif sidecar). It builds
+  (versions v4/v5/v17, checkpoint, startup repair). It builds
   objects through `store.ObjectBuilder`.
 - **Tasks and fairness:** `task` (task state, queues, suspend generations,
   tracebacks), `internal/admission` (execution occupancy and per-principal

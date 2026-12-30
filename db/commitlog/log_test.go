@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func (w *testWorld) checkpointThen(then func(), tasks ...task.Snapshot) {
 		w.t.Fatal(err)
 	}
 	digest := c.Digest()
-	if err := w.log.Bind(r, digest[:], c.AnonymousIdentities()); err != nil {
+	if err := w.log.Bind(r, digest[:], c.Identities()); err != nil {
 		w.t.Fatal(err)
 	}
 	if err := errors.Join(c.Publish(), w.log.Published(r)); err != nil {
@@ -275,7 +276,7 @@ func TestLogDoesNotAskWithoutEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := w.log.Bind(r, []byte{1}, nil); err == nil {
+		if err := w.log.Bind(r, []byte{1}, format.Identities{}); err == nil {
 			t.Fatal("a file was made in a directory that does not exist")
 		}
 	}
@@ -437,5 +438,78 @@ func TestLogSuspendRightAfterCheckpoint(t *testing.T) {
 	database := w.recover(w.log.options)
 	if n := len(database.SuspendedTasks); n != 1 {
 		t.Errorf("%d saved tasks, want 1", n)
+	}
+}
+
+// A WAIF of the checkpoint is known to the log by an identity the database file
+// does not have. Changing one must not make another.
+func TestLogNamesWaifsOfTheCheckpoint(t *testing.T) {
+	w := newTestWorld(t, config.CommitLogOptions{IntervalMS: 5})
+	tx := w.store.DirectTxn()
+	waifs := make([]types.Value, 20)
+	for i := range waifs {
+		waifs[i] = types.NewWaif(0, 0)
+	}
+	define := func(name string, value types.Value) {
+		if code := tx.DefineProperty(0, name, store.NewProperty(value, 0, store.PropRead, false, true)); code != types.E_NONE {
+			t.Fatal(code)
+		}
+	}
+	define("all", types.NewList(waifs))
+	define("picked", types.NewInt(0))
+	w.checkpoint()
+	if code := tx.SetPropertyValue(0, "picked", types.NewList([]types.Value{waifs[13], waifs[4], types.NewWaif(0, 0)})); code != types.E_NONE {
+		t.Fatal(code)
+	}
+	object := w.recover(w.log.options).Objects[0]
+	all, _ := object.Property("all")
+	picked, _ := object.Property("picked")
+	if picked.Value.Type() != types.TYPE_LIST || picked.Value.Len() != 3 {
+		t.Fatalf("recovered %v", picked.Value)
+	}
+	for i, want := range []int{14, 5} {
+		if picked.Value.Get(i+1).WaifIdentity() != all.Value.Get(want).WaifIdentity() {
+			t.Errorf("WAIF %d of the checkpoint was recovered as another", want)
+		}
+	}
+	for i := 1; i <= all.Value.Len(); i++ {
+		if picked.Value.Get(3).WaifIdentity() == all.Value.Get(i).WaifIdentity() {
+			t.Error("a new WAIF was recovered as one of the checkpoint")
+		}
+	}
+}
+
+// A log of the format before this one has no WAIF identities. It is refused, not
+// used, not set aside, and not called damaged.
+func TestLogOfOlderFormatIsRefused(t *testing.T) {
+	w := newTestWorld(t, config.CommitLogOptions{IntervalMS: 5, IgnoreDamage: true})
+	w.checkpoint()
+	w.name("only in the log")
+	if err := w.settle(); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"ALTER TABLE file DROP COLUMN waifs", "UPDATE file SET format = 1"} {
+		if err := w.log.file.exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := listFiles(w.log.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := w.log.options
+	options.Directory = w.log.dir
+	database, err := format.LoadDatabase(w.path + ".new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Recover(w.path+".new", options, database); !errors.Is(err, errFormat) {
+		t.Fatalf("Recover = %v, want errFormat", err)
+	}
+	if after, err := listFiles(w.log.dir); err != nil || !slices.Equal(before, after) {
+		t.Errorf("log files %v became %v: %v", before, after, err)
 	}
 }

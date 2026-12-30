@@ -35,10 +35,9 @@ func checkpointTaskOrderStore(t *testing.T) *dbstore.Store {
 	return store
 }
 
-// Two checkpoints of the same task state are the same bytes, the WAIF
-// sidecar included. Each queued, suspended and interrupted task holds its own
+// Two checkpoints of the same task state are the same bytes. Each queued, suspended and interrupted task holds its own
 // WAIF, and #0.kept lists them all, so the order tasks are written in also
-// decides the WAIF numbers in the object section and the sidecar.
+// decides the WAIF numbers in the object section.
 func TestCheckpointTaskOrderIsDeterministic(t *testing.T) {
 	const perKind = 8
 	store := checkpointTaskOrderStore(t)
@@ -93,7 +92,7 @@ func TestCheckpointTaskOrderIsDeterministic(t *testing.T) {
 		rt.ProcessReadyTasks()
 	}
 
-	checkpoint := func() (database, sidecar []byte) {
+	checkpoint := func() []byte {
 		t.Helper()
 		queued, suspended := rt.TaskSnapshots()
 		path := filepath.Join(t.TempDir(), "task-order.db")
@@ -104,14 +103,10 @@ func TestCheckpointTaskOrderIsDeterministic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sidecar, err = os.ReadFile(path + ".new.waifids")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return database, sidecar
+		return database
 	}
 
-	firstDatabase, firstSidecar := checkpoint()
+	firstDatabase := checkpoint()
 	for _, header := range []string{"\n8 queued tasks\n", "\n8 suspended tasks\n", "\n8 interrupted tasks\n"} {
 		if !bytes.Contains(firstDatabase, []byte(header)) {
 			t.Fatalf("checkpoint has no %q section header", header[1:len(header)-1])
@@ -119,14 +114,11 @@ func TestCheckpointTaskOrderIsDeterministic(t *testing.T) {
 	}
 
 	for pass := 2; pass <= 5; pass++ {
-		database, sidecar := checkpoint()
+		database := checkpoint()
 		if !bytes.Equal(database, firstDatabase) {
 			at := firstDifference(database, firstDatabase)
 			t.Fatalf("checkpoint %d differs from checkpoint 1 at byte %d; checkpoint 1 up to there:\n%s",
 				pass, at, firstDatabase[:at])
-		}
-		if !bytes.Equal(sidecar, firstSidecar) {
-			t.Fatalf("checkpoint %d WAIF sidecar differs from checkpoint 1 at byte %d", pass, firstDifference(sidecar, firstSidecar))
 		}
 	}
 }

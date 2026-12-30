@@ -960,7 +960,7 @@ class AnalyzeTests(unittest.TestCase):
         _, findings, _ = self.analyze(run)
         self.assertFinding(findings, jc.RECOVERY, "final observation before checkpoint of generation 0")
 
-    def test_scenario_must_reach_its_final_checkpoint_from_the_expected_pair(self):
+    def test_scenario_must_reach_its_final_checkpoint_from_the_expected_checkpoint(self):
         run = healthy_run()
         run.lifecycle = run.lifecycle[:run.lifecycle.index(next(r for r in run.lifecycle
                                                                 if r.get("event") == "resume"
@@ -1026,18 +1026,12 @@ class AnalyzeTests(unittest.TestCase):
             (jc.INCOMPLETE, "Jepsen wrote no history.jsonl")})
 
 
-def pair(name, sidecar=None):
-    """A synthetic database/sidecar digest pair."""
-    return {"database": name.ljust(64, "d"), "waif_identities": (sidecar or name).ljust(64, "w")}
+def evidence(digest):
+    """Published-checkpoint evidence rows (stable_file_digest shape) for a digest."""
+    return {"database": {"sha256": digest}}
 
 
-def evidence(digests):
-    """Published-pair evidence rows (stable_file_digest shape) for a digest pair."""
-    return {"database": {"sha256": digests["database"]},
-            "waif_identities": {"sha256": digests["waif_identities"]}}
-
-
-S0, A, F = pair("s0"), pair("a"), pair("f")
+S0, A, F = (name.ljust(64, "d") for name in ("s0", "a", "f"))
 
 
 class Recovery:
@@ -1045,10 +1039,9 @@ class Recovery:
     (request at t=100, acknowledged at t=200), then is stopped during checkpoint F
     (request at t=300) and recovered as generation 1."""
 
-    def __init__(self, stage="journal-published", journal=(F, A), output=A, temp=None):
+    def __init__(self, stage="staging", output=A):
         self.journal, self.lifecycle, self.next_id = [], [], 0
-        self.artifacts = {"stage": stage, "output": output, "temp": temp, "recovery_directories": {},
-                          "journal": None if journal is None else {"next": journal[0], "previous": journal[1]}}
+        self.artifacts = {"stage": stage, "output": output, "temp": None}
         self.completed = A
         self.start_epoch, self.start_tasks = -1, 0
 
@@ -1069,7 +1062,7 @@ class Recovery:
         keys = list(keys)
         life = [{"event": "recovery-observation", "generation": 0, "observed_generation": None, "keys": [],
                  "ok": True, "epoch": self.start_epoch, "tasks": self.start_tasks, "rows": None},
-                {"event": "admit", "generation": 0, "kind": "initial", "server": {"input_pair": S0}}]
+                {"event": "admit", "generation": 0, "kind": "initial", "server": {"loaded_database_sha256": S0}}]
         if self.completed is not None:
             life += [{"event": "checkpoint-request", "generation": 0, "seq": 1, "purpose": "live",
                       "boundary": {"signal_ns": 100}},
@@ -1085,7 +1078,7 @@ class Recovery:
                   "ok": True, "epoch": epoch, "tasks": tasks,
                   "rows": None if rows is None else [rows.get(key, []) for key in keys]},
                  {"event": "admit", "generation": 1, "kind": "checkpoint-crash", "restart": {"seq": 2},
-                  "server": {"recovered_pair": evidence(recovered)}}]
+                  "server": {"loaded_database_sha256": recovered}}]
         self.lifecycle = life
         return jc.snapshot_checks(life, self.journal)
 
@@ -1123,24 +1116,23 @@ class SnapshotOracleTests(unittest.TestCase):
                                  "operation 2 was first sent after the checkpoint completed; its writes [(1, 2)] "
                                  "are present"])
         case = self.lawful()
-        case.artifacts["stage"] = "both-renamed"
-        case.artifacts["output"] = F
+        case.artifacts.update(stage="not-staging", output=F)
         row = self.assertClean(case.build(F, rows={1: [1, 2]}))
         self.assertEqual(row["selected_cut"], "pending checkpoint 2")
 
     def test_unacknowledged_valid_next_checkpoint_is_accepted(self):
         case = self.lawful()
         case.txn([["append", 1, 3]], send=350, complete=None, kind=None)  # in flight at the stop
-        case.artifacts.update(stage="both-renamed", output=F)
+        case.artifacts.update(stage="not-staging", output=F)
         row = self.assertClean(case.build(F, rows={1: [1, 2, 3]}))
-        self.assertEqual((row["stage"], row["selected_cut"]), ("both-renamed", "pending checkpoint 2"))
+        self.assertEqual((row["stage"], row["selected_cut"]), ("not-staging", "pending checkpoint 2"))
         row = self.assertClean(case.build(F, rows={1: [1, 2]}))  # the in-flight write may be absent too
         self.assertEqual(row["selected_cut"], "pending checkpoint 2")
 
     def test_partial_unknown_transaction_is_rejected_but_a_native_error_may_be_partial(self):
         case = self.lawful()
         case.txn([["append", 1, 3], ["append", 2, 9]], send=280, complete=290, kind="info", error="transport")
-        case.artifacts.update(stage="both-renamed", output=F)
+        case.artifacts.update(stage="not-staging", output=F)
         found = self.messages(case.build(F, rows={1: [1, 2, 3], 2: []}, keys=(1, 2)), jc.CORRECTNESS)
         self.assertEqual(found, ["checkpoint-crash of generation 0: operation 3 (info): recovered [(1, 3)] of its "
                                  "writes [(1, 3), (2, 9)], not all or none"])
@@ -1170,29 +1162,22 @@ class SnapshotOracleTests(unittest.TestCase):
     def test_mixed_snapshot_cut_fits_neither_checkpoint(self):
         case = self.lawful()
         case.txn([["append", 2, 5]], send=210, complete=220)  # between A's acknowledgment and F's request
-        case.artifacts.update(stage="both-renamed", output=F)
+        case.artifacts.update(stage="not-staging", output=F)
         result = case.build(F, rows={1: [1, 2], 2: []}, keys=(1, 2))
         self.assertEqual(self.messages(result, jc.CORRECTNESS),
                          ["checkpoint-crash of generation 0: no permitted cut fits; as pending checkpoint 2: "
                           "operation 3 completed before the checkpoint request; its writes [(2, 5)] are missing"])
 
-    def test_indistinguishable_pairs_accept_whichever_cut_the_rows_satisfy(self):
-        for rows, selected in (({1: [1]}, "completed checkpoint 1"), ({1: [1, 2]}, "pending checkpoint 2")):
-            with self.subTest(rows=rows):
+    def test_an_output_equal_to_the_completed_checkpoint_is_the_pending_one_only_after_its_rename(self):
+        for point, cuts in (("checkpoint/staged", ["completed checkpoint 1"]),
+                            ("checkpoint/database-renamed", ["completed checkpoint 1", "pending checkpoint 2"])):
+            with self.subTest(point=point):
                 case = self.lawful()
-                case.artifacts.update(stage="both-renamed", output=A, journal={"next": A, "previous": A})
-                row = self.assertClean(case.build(A, rows=rows))
-                self.assertEqual((row["candidate_cuts"], row["selected_cut"]),
-                                 (["completed checkpoint 1", "pending checkpoint 2"], selected))
-
-    def test_equal_portable_dump_with_different_waif_identity_is_not_the_other_cut(self):
-        f_same_dump = pair("a", sidecar="other identities")
-        case = self.lawful()
-        case.artifacts.update(stage="journal-published", journal={"next": f_same_dump, "previous": A})
-        row = self.assertClean(case.build(A, rows={1: [1]}))
-        self.assertEqual(row["candidate_cuts"], ["completed checkpoint 1"])
-        found = self.messages(case.build(A, rows={1: [1, 2]}), jc.CORRECTNESS)
-        self.assertTrue(found and "as completed checkpoint 1" in found[0])  # F's rows on A's identities
+                case.build(A, rows={1: [1]})
+                stop = next(row for row in case.lifecycle if row["event"] == "checkpoint-stop")
+                stop["record"] = {"point": point}
+                row = self.assertClean(jc.snapshot_checks(case.lifecycle, case.journal))
+                self.assertEqual((row["candidate_cuts"], row["selected_cut"]), (cuts, "completed checkpoint 1"))
 
     def test_duplicate_recovered_token_is_rejected(self):
         found = self.messages(self.lawful().build(A, rows={1: [1, 1]}), jc.CORRECTNESS)
@@ -1203,24 +1188,15 @@ class SnapshotOracleTests(unittest.TestCase):
         self.assertIn("checkpoint-crash of generation 0: key 1: recovered token 77 was never sent in this generation",
                       found)
 
-    def test_mixed_pair_is_recognised_as_no_permitted_cut_and_breaks_the_publication_contract(self):
-        mixed = {"database": F["database"], "waif_identities": A["waif_identities"]}
-        result = self.lawful().build(mixed, rows={1: [1]})
+    def test_recovery_must_load_the_output(self):
+        result = self.lawful().build(F, rows={1: [1, 2]})  # the output is still A
         self.assertEqual(sorted(self.messages(result, jc.RECOVERY)), sorted([
-            f"checkpoint-crash of generation 0: recovery selected {mixed}; frozen stage journal-published "
-            f"requires {A}",
-            f"checkpoint-crash of generation 0: recovered pair {mixed} matches no permitted cut "
-            f"(['unchanged input', 'completed checkpoint 1', 'pending checkpoint 2'])"]))
-
-    def test_recovery_must_follow_the_frozen_stage(self):
-        case = self.lawful()  # journal published, previous A present: recovery must restore A
-        result = case.build(F, rows={1: [1, 2]})
-        self.assertEqual(self.messages(result, jc.RECOVERY),
-                         [f"checkpoint-crash of generation 0: recovery selected {F}; frozen stage "
-                          f"journal-published requires {A}"])
+            f"checkpoint-crash of generation 0: recovery loaded {F}; the frozen files (staging) require {A}",
+            f"checkpoint-crash of generation 0: recovered {F} matches no permitted cut "
+            f"(['unchanged input', 'completed checkpoint 1'])"]))
 
     def test_no_output_recovers_the_unchanged_input_with_empty_rows(self):
-        case = Recovery(stage="staging", journal=None, output=None)
+        case = Recovery(output=None)
         case.completed = None
         case.txn([["append", 1, 1]], send=310, complete=320)
         row = self.assertClean(case.build(S0, epoch=-1, rows=None))
@@ -1297,7 +1273,7 @@ class SnapshotOracleTests(unittest.TestCase):
             "checkpoint-crash of generation 0: SIGKILL was not observed on the owned PID (exit code 0)",
             "checkpoint-crash of generation 0: no forensic copy of the artifacts was preserved",
             "recovery observation of checkpoint-crash of generation 0 did not succeed within 30.0s: ['TimeoutError']",
-            "live checkpoint 1 of generation 0: no completion with a published pair digest"})
+            "live checkpoint 1 of generation 0: no completion with a published digest"})
         self.assertIn((jc.INCOMPLETE, "scenario: zero completed live checkpoints"),
                       jc.obligations({}, broken, families=(), live=True)[1])
         self.assertNotIn((jc.INCOMPLETE, "scenario: zero completed live checkpoints"),
@@ -1337,7 +1313,6 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual((row["barn"]["size_bytes"], row["checker_jar"]["size_bytes"],
                           row["jepsen"]["jar"]["size_bytes"], row["fixture"]["database"]["size_bytes"]),
                          (4, 8, 10, 7))
-        self.assertEqual(row["fixture"]["waif_identities"]["sha256"], None)
         self.assertEqual(row["config"]["sha256"], sha(jc.CONFIG))
         self.assertTrue(row["java"].startswith("unavailable:"))
         self.assertTrue(row["fixture"]["conformance_revision"].startswith("unavailable:"))
@@ -1423,11 +1398,10 @@ class MainTests(unittest.TestCase):
 
 
 class FakeServer:
-    def __init__(self, executable, db, run_dir, port, log, recovered_input=None):
+    def __init__(self, executable, db, run_dir, port, log):
         self.db, self.run_dir, self.port, self.log = db, run_dir, port, log
         self.paused, self.identity, self.proc = False, {"db": str(db)}, SimpleNamespace(poll=lambda: None)
         self.verified = True
-        self.recovered_input = recovered_input
 
     def start(self):
         self.log.append(("start", self.db.name, self.db.read_bytes(), self.port))
@@ -1449,13 +1423,11 @@ class FakeServer:
         self.log.append(("stop", self.port))
         self.proc = SimpleNamespace(poll=lambda: 0)
         if not self.verified:
-            return {"exit_code": 0, "final_checkpoint": {"verified": False, "reason": "bad pair"}}
-        database, sidecar = Path(str(self.db) + ".new"), Path(str(self.db) + ".new.waifids")
+            return {"exit_code": 0, "final_checkpoint": {"verified": False, "reason": "empty checkpoint output"}}
+        database = Path(str(self.db) + ".new")
         database.write_bytes(b"checkpoint of " + self.db.read_bytes())
-        sidecar.write_bytes(b"sidecar")
         return {"exit_code": 0, "final_checkpoint": {"verified": True, "outputs": {
-            "database": {"path": str(database), "sha256": jc.barn_process.bench.sha256_file(database)},
-            "waif_identities": {"path": str(sidecar), "sha256": jc.barn_process.bench.sha256_file(sidecar)}}}}
+            "database": {"path": str(database), "sha256": jc.barn_process.bench.sha256_file(database)}}}}
 
 
 class CampaignTests(unittest.TestCase):
@@ -1503,7 +1475,7 @@ class CampaignTests(unittest.TestCase):
                                port_source=lambda: next(ports), probe_deadline=0, **options)
         return campaign, log, servers, output
 
-    def test_generations_launch_from_the_fixture_then_the_latest_verified_pair(self):
+    def test_generations_launch_from_the_fixture_then_the_latest_verified_checkpoint(self):
         campaign, log, servers, output = self.campaign()
         campaign.launch("initial")
         self.assertEqual(campaign.live, (0, 9000))
@@ -1514,7 +1486,6 @@ class CampaignTests(unittest.TestCase):
         starts = [entry for entry in log if entry[0] == "start"]
         self.assertEqual([entry[2] for entry in starts],
                          [b"fixture", b"checkpoint of fixture", b"checkpoint of fixture"])
-        self.assertEqual((output / "gen-002" / "input.db.waifids").read_bytes(), b"sidecar")
         rows = jc.load_jsonl(output / "lifecycle.jsonl")
         admits = [row for row in rows if row["event"] == "admit"]
         self.assertEqual([(row["kind"], row["baseline_generation"], row["baseline"]) for row in admits],
@@ -1562,7 +1533,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(campaign.fault("pause")["error"]["kind"], "campaign-failed")
         self.assertIn("not verified", campaign.failures[0])
 
-    def test_tampered_verified_pair_is_refused_before_launch(self):
+    def test_tampered_verified_checkpoint_is_refused_before_launch(self):
         campaign, log, servers, _ = self.campaign()
         campaign.launch("initial")
         campaign.fault("checkpoint")
@@ -1583,7 +1554,7 @@ class CampaignTests(unittest.TestCase):
 
 
 class FakeLiveServer(FakeServer):
-    """FakeServer with SIGALRM checkpoints that write real publication files."""
+    """FakeServer with SIGALRM checkpoints that write real checkpoint files."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1599,13 +1570,11 @@ class FakeLiveServer(FakeServer):
         if self.fail_next:
             return {"status": "failed", "started": 1, "complete": [], "failed": ["disk full"]}
         Path(str(self.db) + ".tmp").unlink()
-        database, sidecar = Path(str(self.db) + ".new"), Path(str(self.db) + ".new.waifids")
+        database = Path(str(self.db) + ".new")
         database.write_bytes(b"live checkpoint of " + self.db.read_bytes())
-        sidecar.write_bytes(b"live sidecar")
         return {"status": "complete", "started": 1, "complete": [10], "failed": [], "duration_ms": 10,
                 "observed_ns": time.monotonic_ns(), "outputs": {
-                    "database": {"path": str(database), "sha256": jc.barn_process.bench.sha256_file(database)},
-                    "waif_identities": {"path": str(sidecar), "sha256": jc.barn_process.bench.sha256_file(sidecar)}}}
+                    "database": {"path": str(database), "sha256": jc.barn_process.bench.sha256_file(database)}}}
 
     def checkpoint_log(self, boundary):
         return {"started": 1, "complete": [], "failed": []}
@@ -1621,8 +1590,6 @@ class LiveCampaignTests(CampaignTests):
         self.assertEqual(campaign.fault("checkpoint-crash")["value"], {"crashed": 0, "generation": 1})
         first, second = servers
         self.assertEqual(second.db, Path(str(first.db) + ".new"))  # the actual output path, not a copy
-        self.assertEqual(second.recovered_input["kind"], "interrupted-checkpoint-output")
-        self.assertEqual(second.recovered_input["stage"], "staging")
         self.assertEqual([entry[0] for entry in log if entry[0] in ("sigalrm", "wait", "crash")],
                          ["sigalrm", "wait", "sigalrm", "crash"])  # one request at a time
         rows = jc.load_jsonl(output / "lifecycle.jsonl")
@@ -1633,20 +1600,22 @@ class LiveCampaignTests(CampaignTests):
         self.assertEqual((stop["observed_state"], stop["artifacts"]["stage"]), ("T", "staging"))
         crash = next(row for row in rows if row["event"] == "checkpoint-crash")
         self.assertEqual({Path(item["copy"]).name for item in crash["forensic"]},
-                         {"input.db", "input.db.new", "input.db.new.waifids", "input.db.tmp"})
+                         {"input.db", "input.db.new", "input.db.tmp"})
         request = next(row for row in rows if row["event"] == "checkpoint-request" and row["purpose"] == "crash")
         self.assertLessEqual(request["delay_seconds"], request["delay_span_seconds"])
         self.assertEqual(request["delay_span_seconds"], jc.DELAY_SPAN * 0.01)
         recovery = next(row for row in rows if row["event"] == "recovery-observation" and row["generation"] == 1)
         self.assertEqual((recovery["observed_generation"], recovery["ok"]), (0, True))
-        self.assertEqual(rows[-2]["restart"], second.recovered_input)
+        self.assertEqual((rows[-2]["restart"]["kind"], rows[-2]["restart"]["stage"]),
+                         ("interrupted-checkpoint-output", "staging"))
 
     def test_without_a_checkpoint_output_the_unchanged_input_is_copied(self):
         campaign, log, servers, output = self.campaign()
         campaign.launch("initial")
         campaign.fault("checkpoint-crash")
         first, second = servers
-        self.assertEqual(second.recovered_input["kind"], "no-checkpoint-output")
+        crash = next(row for row in jc.load_jsonl(output / "lifecycle.jsonl") if row["event"] == "checkpoint-crash")
+        self.assertEqual(crash["restart"]["kind"], "no-checkpoint-output")
         self.assertEqual(second.db, output / "gen-001" / "input.db")
         self.assertEqual(second.db.read_bytes(), first.db.read_bytes())
         request = next(row for row in jc.load_jsonl(output / "lifecycle.jsonl")
@@ -1700,16 +1669,12 @@ class FakeStageServer(FakeLiveServer):
             raise TimeoutError(f"no checkpoint stop record for {requested}")
         return self._stopped(requested)
 
-    def start_until_stop(self, requested, timeout):
-        self.log.append(("start-until-stop", self.db.name, requested, self.environment.get(jc.STOP_ENV)))
-        return self._stopped(requested)
-
 
 class StageCampaignTests(CampaignTests):
     server_type = FakeStageServer
 
     def test_each_generation_is_armed_with_its_step_and_stops_there(self):
-        campaign, log, servers, output = self.campaign(stages=["staged-2", "double-crash"])
+        campaign, log, servers, output = self.campaign(stages=["staged-2", "database-renamed-2"])
         campaign.launch("initial")
         self.assertEqual(servers[0].environment, {jc.STOP_ENV: "checkpoint/staged:2"})
         self.assertEqual(campaign.fault("stage-crash")["value"], {"crashed": 0, "generation": 1})
@@ -1719,23 +1684,13 @@ class StageCampaignTests(CampaignTests):
         self.assertEqual(servers[1].environment, {jc.STOP_ENV: "checkpoint/database-renamed:2"})
         self.assertEqual(servers[1].db, Path(str(servers[0].db) + ".new"))
         self.assertEqual(campaign.fault("stage-crash")["value"], {"crashed": 1, "generation": 2})
-        stopper, relaunched = servers[2], servers[3]
-        self.assertEqual(stopper.environment, {jc.STOP_ENV: "checkpoint/recovery-database-restored:1"})
-        self.assertEqual(stopper.db, relaunched.db)  # the same files are recovered again
-        self.assertEqual(relaunched.environment, {})  # the schedule is used up
-        self.assertIn(("start-until-stop", "input.db.new.new", "checkpoint/recovery-database-restored:1",
-                       "checkpoint/recovery-database-restored:1"), log)
+        self.assertEqual(servers[2].environment, {})  # the schedule is used up
         rows = jc.load_jsonl(output / "lifecycle.jsonl")
         stops = [row for row in rows if row["event"] == "checkpoint-stop"]
         self.assertEqual([(row["stage"], row["record"]["point"], row["observed_state"]) for row in stops],
-                         [("staged-2", "checkpoint/staged", "T"), ("double-crash", "checkpoint/database-renamed", "T")])
-        second = next(row for row in rows if row["event"] == "recovery-stop")
-        self.assertEqual((second["generation"], second["crashed_generation"], second["record"]["point"]),
-                         (2, 1, "checkpoint/recovery-database-restored"))
-        self.assertTrue(second["forensic"])
-        self.assertTrue((output / "gen-002-recovery-forensic").is_dir())
+                         [("staged-2", "checkpoint/staged", "T"), ("database-renamed-2", "checkpoint/database-renamed", "T")])
         self.assertEqual([row.get("stage") for row in rows if row["event"] == "admit"],
-                         ["staged-2", "double-crash", None])
+                         ["staged-2", "database-renamed-2", None])
 
     def test_an_unreached_stop_is_recorded_and_fails_the_campaign(self):
         campaign, log, servers, output = self.campaign(stages=["capture-1"])
@@ -1755,11 +1710,11 @@ class StageCampaignTests(CampaignTests):
         self.assertIn("has no armed stage step", reply["error"]["message"])
 
     def test_a_control_fault_reaches_every_process(self):
-        campaign, log, servers, output = self.campaign(stages=["pair-renamed-1"], control="checkpoint-drop-append")
+        campaign, log, servers, output = self.campaign(stages=["database-renamed-1"], control="checkpoint-drop-append")
         campaign.launch("initial")
         campaign.fault("stage-crash")
         self.assertEqual(servers[0].environment, {jc.FAULT_ENV: "checkpoint-drop-append",
-                                                  jc.STOP_ENV: "checkpoint/pair-renamed:1"})
+                                                  jc.STOP_ENV: "checkpoint/database-renamed:1"})
         self.assertEqual(servers[1].environment, {jc.FAULT_ENV: "checkpoint-drop-append"})
 
 
@@ -1770,7 +1725,7 @@ def stage_run(step, *, seq=2, record=None, state="T", frozen=None, exit_code=-9,
     point, occurrence = spec["point"], spec["occurrence"]
     lifecycle = [{"event": "checkpoint-stop", "generation": 0, "seq": seq, "stage": step, "owned_pid": 4242,
                   "observed_state": state, "record": record or {"point": point, "occurrence": occurrence, "pid": 4242},
-                  "artifacts": {"stage": frozen or spec["frozen"], "journal": None, "output": A}},
+                  "artifacts": {"stage": frozen or spec["frozen"], "output": A}},
                  {"event": "checkpoint-crash", "generation": 0, "seq": seq, "result": {"exit_code": exit_code},
                   "restart": {"kind": "interrupted-checkpoint-output"}}]
     recovery = {"generation": 0, "seq": seq, "recovered": recovered, "candidate_cuts": list(cuts),
@@ -1790,7 +1745,7 @@ class StageCoverageTests(unittest.TestCase):
         row = rows["staged-2"]
         self.assertEqual((row["requested"], row["reached"], row["stopped_state"], row["frozen_stage"],
                           row["killed_exit"], row["selected_cut"], row["verdict"]),
-                         ("checkpoint/staged:2", "checkpoint/staged:2", "T", "sidecar-prepared", -9,
+                         ("checkpoint/staged:2", "checkpoint/staged:2", "T", "staging", -9,
                           "completed checkpoint 1", "healthy"))
         self.assertEqual({name for name, row in rows.items() if row["verdict"] == "not-selected"},
                          set(jc.STAGE_SCHEDULE) - {"staged-2"})
@@ -1813,10 +1768,10 @@ class StageCoverageTests(unittest.TestCase):
         lifecycle, recovery = stage_run("staged-2", record={"point": "checkpoint/staged", "occurrence": 2, "pid": 7})
         _, findings = self.coverage(lifecycle, [recovery], ["staged-2"])
         self.assertIn("from owned PID 4242", findings[0][1])
-        lifecycle, recovery = stage_run("staged-2", frozen="staging")
+        lifecycle, recovery = stage_run("staged-2", frozen="not-staging")
         rows, findings = self.coverage(lifecycle, [recovery], ["staged-2"])
         self.assertEqual(findings, [(jc.INVALID, "stage staged-2: stopped at checkpoint/staged:2 but the frozen "
-                                                 "files are stage 'staging', not 'sidecar-prepared'")])
+                                                 "files are stage 'not-staging', not 'staging'")])
         self.assertEqual(rows["staged-2"]["verdict"], jc.INVALID)
 
     def test_no_stop_state_no_kill_or_no_recovery_is_incomplete(self):
@@ -1825,52 +1780,25 @@ class StageCoverageTests(unittest.TestCase):
         self.assertEqual([kind for kind, _ in findings], [jc.INCOMPLETE] * 3)
 
     def test_recovery_must_be_the_plan_table_cut(self):
-        lifecycle, recovery = stage_run("journal-published-2", cuts=("pending checkpoint 2",), recovered=F)
-        rows, findings = self.coverage(lifecycle, [recovery], ["journal-published-2"])
-        self.assertEqual(findings, [(jc.RECOVERY, f"stage journal-published-2: recovered pair {F} is "
+        lifecycle, recovery = stage_run("staged-2", cuts=("pending checkpoint 2",), recovered=F)
+        rows, findings = self.coverage(lifecycle, [recovery], ["staged-2"])
+        self.assertEqual(findings, [(jc.RECOVERY, f"stage staged-2: recovered {F} is "
                                                   f"['pending checkpoint 2'], not the plan table's completed cut")])
-        self.assertEqual(rows["journal-published-2"]["verdict"], jc.RECOVERY)
+        self.assertEqual(rows["staged-2"]["verdict"], jc.RECOVERY)
 
     def test_the_snapshot_oracle_class_is_the_step_verdict(self):
-        lifecycle, recovery = stage_run("pair-renamed-1", cuts=("pending checkpoint 2",), recovered=F,
+        lifecycle, recovery = stage_run("database-renamed-1", cuts=("pending checkpoint 2",), recovered=F,
                                         classes=[jc.CORRECTNESS], witnesses=["duplicate-token"])
-        rows, findings = self.coverage(lifecycle, [recovery], ["pair-renamed-1"])
+        rows, findings = self.coverage(lifecycle, [recovery], ["database-renamed-1"])
         self.assertEqual(findings, [])  # the oracle reports its own findings
-        self.assertEqual((rows["pair-renamed-1"]["verdict"], rows["pair-renamed-1"]["witnesses"]),
+        self.assertEqual((rows["database-renamed-1"]["verdict"], rows["database-renamed-1"]["witnesses"]),
                          (jc.CORRECTNESS, ["duplicate-token"]))
-
-    def double_crash(self, second_journal):
-        lifecycle, recovery = stage_run("double-crash")
-        journal = {"next": F, "previous": A}
-        lifecycle[0]["artifacts"].update(journal=journal, stage="database-renamed")
-        lifecycle.append({"event": "recovery-stop", "generation": 1, "crashed_generation": 0, "seq": 2,
-                          "owned_pid": 99, "observed_state": "T", "forensic": [{"copy": "x"}],
-                          "record": {"point": "checkpoint/recovery-database-restored", "occurrence": 1, "pid": 99},
-                          "result": {"exit_code": -9},
-                          "artifacts": {"stage": "database-renamed", "journal": second_journal, "output": A}})
-        return self.coverage(lifecycle, [recovery], ["double-crash"])
-
-    def test_double_crash_recovery_converges_to_the_same_pair(self):
-        rows, findings = self.double_crash({"next": F, "previous": A})
-        self.assertEqual(findings, [])
-        row = rows["double-crash"]
-        self.assertEqual((row["second_reached"], row["first_expected"], row["second_expected"], row["verdict"]),
-                         ("checkpoint/recovery-database-restored:1", A, A, "healthy"))
-        rows, findings = self.double_crash({"next": F, "previous": S0})
-        self.assertEqual([kind for kind, _ in findings], [jc.RECOVERY])
-        self.assertIn("repeated recovery does not converge", findings[0][1])
-
-    def test_double_crash_needs_the_second_stop(self):
-        lifecycle, recovery = stage_run("double-crash")
-        _, findings = self.coverage(lifecycle, [recovery], ["double-crash"])
-        self.assertEqual(findings, [(jc.INCOMPLETE, "stage double-crash: no second stop during recovery "
-                                                    "(checkpoint/recovery-database-restored:1) was recorded")])
 
 
 class ControlTests(unittest.TestCase):
-    def results(self, witnesses, reached="checkpoint/pair-renamed:1", exit_code=-9):
+    def results(self, witnesses, reached="checkpoint/database-renamed:1", exit_code=-9):
         return {"recoveries": [{"witnesses": witnesses}],
-                "coverage": [{"stage": "pair-renamed-1", "requested": "checkpoint/pair-renamed:1", "reached": reached,
+                "coverage": [{"stage": "database-renamed-1", "requested": "checkpoint/database-renamed:1", "reached": reached,
                               "killed_exit": exit_code}]}
 
     def test_a_control_passes_only_with_its_designated_witness_at_its_stage(self):
@@ -1893,23 +1821,6 @@ class WitnessTests(unittest.TestCase):
         rows, _ = SnapshotOracleTests.lawful(None).build(A, rows={1: []})
         self.assertEqual(rows[0]["witnesses"], ["lost-checkpointed-update"])
         self.assertEqual(rows[0]["classes"], [jc.CORRECTNESS])
-
-    def test_a_database_kept_without_its_sidecar_is_a_mixed_pair(self):
-        # First publication interrupted between the renames: the output has the
-        # next database and no sidecar; the faulty recovery keeps it that way.
-        mixed = {"database": F["database"], "waif_identities": None}
-        case = Recovery(stage="database-renamed", journal=(F, None), output=mixed)
-        case.completed = None
-        case.txn([["append", 1, 1]], send=310, complete=320)
-        rows, findings = case.build(mixed, rows={1: [1]})
-        self.assertIn((jc.CORRECTNESS, f"checkpoint-crash of generation 0: mixed pair accepted: the recovered "
-                                       f"database is pending checkpoint 2's, but its WAIF identities are None, not "
-                                       f"{F['waif_identities']}"), findings)
-        self.assertIn("mixed-pair", rows[0]["witnesses"])
-        # The mixed output on disk is never itself a permitted pending cut.
-        self.assertEqual(jc.pending_pairs(case.artifacts, None), [F])
-        rows, findings = case.build(F, rows={1: [1]})
-        self.assertEqual(findings, [])
 
 
 class RecoveryObservationCodeTests(unittest.TestCase):
@@ -1944,7 +1855,7 @@ class LateRestartTests(unittest.TestCase):
              "forensic": [{"source": "input.db.new", "copy": "gen-013-forensic/input.db.new"}]},
             {"event": "recovery-observation", "generation": 14, "observed_generation": 13, "keys": [1], "ok": True},
             {"event": "admit", "generation": 14, "kind": "checkpoint-crash", "restart": {"seq": 16},
-             "server": {"recovered_pair": {"database": "input.db.new"}}},
+             "server": {"loaded_database_sha256": A}},
             {"event": "probe", "generation": 14, "reason": "launch", "ok": True},
             {"event": "observation", "generation": 14, "reason": "checkpoint", "keys": [], "ok": True, "value": []},
             {"event": "checkpoint", "generation": 14, "result": {"final_checkpoint": {"verified": True}}},
@@ -2062,7 +1973,7 @@ class TransportCampaignTests(unittest.TestCase):
 
 
 class TaskRetirementTests(unittest.TestCase):
-    """A crash relaunched from an older verified pair rolls back later plants,
+    """A crash relaunched from an older verified checkpoint rolls back later plants,
     and Barn reissues their task ids (run 43009839220: plant 6 got plant 3's
     tids 2236 and 2244 after the transport lane's crash-restart)."""
 
@@ -2086,7 +1997,7 @@ class TaskRetirementTests(unittest.TestCase):
             recovery(1, 1, [11, 12], {}), admit(1, "checkpoint", 0),
             plant(2, 1, "live-checkpoint", [21, 22]),              # after the baseline: rolled back below
             {"event": "task-retire", "generation": 2, "plant": 2, "plant_generation": 1, "baseline_generation": 0},
-            recovery(2, 1, [11, 12], {}), admit(2, "crash", 0),    # relaunch from generation 0's pair
+            recovery(2, 1, [11, 12], {}), admit(2, "crash", 0),    # relaunch from generation 0's checkpoint
             plant(3, 2, "graceful-checkpoint", [21, 23]),          # reissued tid 21
             recovery(3, 1, list(plant_one_at_4), {}),
             recovery(3, 2, [21, 23], None),                        # plant 2's object number now holds another object
@@ -2097,7 +2008,7 @@ class TaskRetirementTests(unittest.TestCase):
         _, findings = jc.task_checks(lifecycle, [], [])
         return [(witness, message) for kind, witness, message in findings if kind == jc.CORRECTNESS]
 
-    def test_retirement_follows_the_relaunched_pair_baseline(self):
+    def test_retirement_follows_the_relaunched_baseline(self):
         lifecycle = self.lifecycle()
         plants = {row["seq"]: row for row in lifecycle if row["event"] == "task-plant"}
         admits = {row["generation"]: row for row in lifecycle if row["event"] == "admit"}

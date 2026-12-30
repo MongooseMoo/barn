@@ -1,9 +1,7 @@
 # Checkpoint publication and recovery
 
-An ordinary checkpoint uses `database.new` and `database.new.waifids`.
-An emergency checkpoint uses `database.new.PANIC` and
-`database.new.PANIC.waifids`. The input database is never the publication target.
-The portable database format and version-1 WAIF identity sidecar are unchanged.
+An ordinary checkpoint is written to `database.new`, an emergency checkpoint to
+`database.new.PANIC`. The input database is never the publication target.
 
 Ordinary checkpoints register the store timestamp and copy the unversioned
 anonymous state while admission is paused. Task and connection snapshots share
@@ -13,67 +11,48 @@ graph and releases the history registration before encoding or publishing
 files. The capture interval still copies task and anonymous state. Shutdown
 and panic checkpoints retain the terminal barrier through publication.
 
-Two file renames cannot publish a pair atomically. Barn saves matching
-generations before changing either output file. For output `database.new`,
-publication creates:
+Barn writes and syncs `database.tmp`, then renames it over `database.new`. The
+rename is atomic, so `database.new` is always one whole checkpoint: the previous
+one until the rename, the new one after it. A process that dies earlier can
+leave `database.tmp` behind; the next checkpoint replaces it, and nothing loads it.
 
-- `database.new.recovery-<random>/next` and `next.waifids`;
-- `previous` and `previous.waifids` in that directory when an output exists;
-- `database.new.publication`, a small versioned recovery journal containing
-  the recovery directory name and hashes of both files in each generation.
+WAIFs that share a value in the world share it again after a load, because the
+file writes each WAIF once and then refers to it. The identity Barn gives a WAIF
+is not in the file. It is new after every load.
 
-A previous portable database without a sidecar remains a supported generation.
-The sidecar hash matters independently: two identical portable dumps can carry
-different stable WAIF identities. Recovery validates both hashes and the sidecar
-header before changing any output. It never accepts a mismatching sidecar.
+## After an interrupted checkpoint
 
-Saved files use hard links when available; otherwise Barn copies and syncs them
-with bounded memory. The publisher treats every saved inode as immutable.
-The journal is published only after the saved pairs and journal file are ready.
-The database and sidecar are then replaced separately. After publication is
-synced, Barn removes and syncs the journal before deleting the saved generations.
+Nothing has to be repaired. A service can rename `database.new` to `database`
+and start.
 
-## After a failed or interrupted publication
+### Files of an older Barn
 
-`LoadDatabase(output)` and the next checkpoint write recover a pending journal
-automatically. Library callers can also call `format.RecoverCheckpoint(output)`;
-pass the output name, including `.new` or `.new.PANIC`, rather than the input name.
-From a script, run `barn recover-checkpoint --db database.new`. A service that
-renames `database.new` to `database` before each start must run it before the
-rename, because the journal names the original path. Move `database.new.waifids`
-with the database, and remove an old `database.waifids` when there is none.
+An older Barn published a second file, `database.new.waifids`, with every
+checkpoint, and kept a journal (`database.new.publication`) and saved copies
+(`database.new.recovery-*`) while it replaced the two.
 
-Recovery keeps a complete newly published pair. Otherwise it restores the
-previous generation. If this was the first publication, it completes the saved
-next generation. Recovery itself can be interrupted and retried: restoration
-never moves away the only saved copy. A reported publication error can therefore
-coexist with a usable newly published pair; callers must still handle the error.
-
-If permissions or storage errors also prevent recovery, the error identifies
-the saved directory and preserves both error causes. Keep the journal and saved
-files together, resolve the filesystem problem, and retry loading or recovery.
-Do not edit or truncate linked files, remove the pending journal, or delete its
-saved directory. Invalid journals, missing saved files, or hash failures are
-reported rather than silently bypassed. With no journal, ordinary strict
-sidecar validation still applies.
-
-A failed journal rename can leave an unreferenced recovery directory because
-the filesystem may have changed even when the rename reported an error. A
-failure after journal removal can also leave saved files. These leftovers are
-deliberately retained; automatic recovery does not scan or delete unrelated
-directories. Operators may remove a leftover only after establishing that no
-pending journal references it and that the desired output pair loads correctly.
+- Barn ignores a `.waifids` file and never writes one. Once this Barn has
+  started, delete it. An older Barn refuses a database beside a `.waifids` file
+  that does not match it, so delete it before going back to one.
+- If the older Barn died while publishing, loading `database.new`, writing the
+  next checkpoint, or `barn recover-checkpoint --db database.new` finishes the
+  publication: the new checkpoint is installed from its saved copy. A
+  service that renames `database.new` before each start must run
+  `recover-checkpoint` before the rename, because the journal names the original
+  path. Pass the output name, including `.new` or `.new.PANIC`.
+- If a saved file is missing or damaged, or storage fails, the error names the
+  saved directory. Keep the journal and the saved files together, fix the storage
+  problem and retry. Recovery can itself be interrupted and repeated.
 
 ## Filesystem durability and ownership
 
-On Unix, staged/copied files and the journal are synced. Barn syncs the saved
-directory and its parent before journal publication, syncs the parent after
-journal publication and output replacement, then syncs journal removal before
-discarding backups. Filesystems must support file and directory `Sync`; errors
-are returned. The protocol relies on those operations' filesystem guarantees.
+On Unix, Barn syncs the staged file before the rename and the directory after it.
+Filesystems must support file and directory `Sync`; errors are returned. An error
+after the rename means that a power loss may still bring back the previous
+checkpoint.
 
-On Windows, staged/copied files and the journal use file `Sync`; replacements
-use `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`,
+On Windows, the staged file uses file `Sync`; the replacement uses `MoveFileExW`
+with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`,
 including extended paths. The package has no Unix-style directory sync on
 Windows. Go documents that rename is not necessarily atomic on non-Unix
 platforms, and Windows write-through moves are not a substitute for a verified
@@ -93,12 +72,12 @@ all processes continue to open the same file.
 
 Barn uses LockFileEx on Windows and flock on Darwin, DragonFly BSD, FreeBSD,
 Linux, NetBSD, OpenBSD and Solaris. On other targets, the library can still
-read a legacy database with no lock or pending journal. Checkpoint publication,
+read a database with no lock or pending journal. Checkpoint publication,
 recovery and reads requiring a lock return an unsupported-operation error.
 
 Other programs must use Barn's locking protocol to coordinate with active
 operations. Use one spelling for the output path, and keep the containing
-directory under the publisher's control. Saved files must stay immutable.
+directory under the publisher's control.
 
 ## Commit log
 
@@ -116,8 +95,9 @@ log, and what it printed may be about a change that is lost.
 
 The log is a directory of numbered SQLite files, by default the database path
 with `.commitlog` added. Each checkpoint starts a new file. A file names the
-checkpoint it follows by the SHA-256 digest of its database, and each group of
-changes carries a checksum over itself and all before it. When a checkpoint is
+checkpoint it follows by the SHA-256 digest of its database, and holds the
+identities of that checkpoint's WAIFs, by which later changes name them. Each group
+of changes carries a checksum over itself and all before it. When a checkpoint is
 published, the files it covers are deleted.
 
 Barn writes a checkpoint at start-up before it runs any task or accepts any
@@ -126,17 +106,21 @@ shutdown deletes the log.
 
 ### Starting
 
-Start Barn the way it is always started: finish or restore the checkpoint, rename
-it to the input name, start. Barn then applies the log, whether or not
+Start Barn the way it is always started: rename the checkpoint to the input
+name, start. Barn then applies the log, whether or not
 `COMMIT_LOG` is still on. Do not move, rename or delete the log directory.
 If Barn died while publishing a checkpoint, the log fits whichever of the two
-checkpoints recovery keeps.
+checkpoints is there.
 
 Barn refuses to start when
 
 - the log is damaged before its end. `COMMIT_LOG_IGNORE_DAMAGE = 1` starts with
   the changes before the damage. Once its first checkpoint is published, the files
   are set aside as `.unused.sqlite`;
+- the log was written by a Barn whose log has another format. Start that Barn on
+  this database once and shut it down cleanly, which saves everything in the
+  database, then start the new one. `COMMIT_LOG_IGNORE_DAMAGE` does not change
+  this. Removing the log loses what it holds;
 - the log follows a newer checkpoint than the input. Use that checkpoint. To go
   back to an older database on purpose, move the log directory away.
 

@@ -37,7 +37,7 @@ func surplusSlotSeed(count int) []byte {
 func TestSurplusSlotSeeds(t *testing.T) {
 	for _, count := range []int{10, 11, 12} {
 		raw := surplusSlotSeed(count)
-		db, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+		db, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 		if err != nil {
 			t.Fatalf("seed %d: %v\n%s", count, err, raw)
 		}
@@ -69,7 +69,7 @@ func TestSurplusSlotSeeds(t *testing.T) {
 }
 
 // FuzzReadDatabase exercises the raw database bytes read at server startup:
-// LoadDatabase -> loadDatabase -> parseDatabaseWithWaifIdentities (reader.go).
+// LoadDatabase -> loadDatabase -> parseDatabase (reader.go).
 // No recovery hides panics. Go's fuzz worker timeout detects stalled inputs;
 // count allocations must stay incremental in the production reader.
 func FuzzReadDatabase(f *testing.F) {
@@ -116,7 +116,7 @@ func FuzzReadDatabase(f *testing.F) {
 	if err := writer.WriteDatabase(); err != nil {
 		f.Fatal(err)
 	}
-	seed, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(suspended.Bytes())), nil)
+	seed, err := parseDatabase(bufio.NewReader(bytes.NewReader(suspended.Bytes())))
 	if err != nil || len(seed.SuspendedTasks) != 1 {
 		f.Fatalf("suspended seed: %v", err)
 	}
@@ -125,7 +125,7 @@ func FuzzReadDatabase(f *testing.F) {
 	f.Add(taskRoundTripRaw(f))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+		database, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 		if err != nil {
 			return
 		}
@@ -175,7 +175,7 @@ func writeAndParse(state persistedState, connections []ActiveConnection) (*Datab
 	if err := writer.WriteDatabase(); err != nil {
 		return nil, fmt.Errorf("write database: %w", err)
 	}
-	reloaded, err := parseDatabaseWithWaifIdentities(bufio.NewReader(&dump), nil)
+	reloaded, err := parseDatabase(bufio.NewReader(&dump))
 	if err != nil {
 		return nil, fmt.Errorf("read written database: %w", err)
 	}

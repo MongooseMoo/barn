@@ -47,15 +47,10 @@ class OwnerFixture:
         owner._log_identity = (row.st_dev, row.st_ino)
         owner._checkpoint_launch_verified = True
 
-    def publish_pair(self, owner, *, bad_header=False):
-        for path, payload in ((owner.checkpoint_path, b"identical database bytes\n"),
-                              (owner.sidecar_path, b"pending")):
-            temporary = Path(str(path) + ".test-tmp")
-            temporary.write_bytes(payload)
-            if path == owner.sidecar_path:
-                digest = "0" * 64 if bad_header else barn.bench.sha256_file(owner.checkpoint_path)
-                temporary.write_bytes(("barn-waif-identities-v1 " + digest + "\n").encode())
-            temporary.replace(path)
+    def publish(self, owner, body=b"identical database bytes\n"):
+        temporary = Path(str(owner.checkpoint_path) + ".test-tmp")
+        temporary.write_bytes(body)
+        temporary.replace(owner.checkpoint_path)
 
     def append_shutdown(self, owner, *, failure=None, complete=True):
         with owner.log_path.open("ab") as stream:
@@ -171,7 +166,7 @@ class BarnProcessTests(OwnerFixture, unittest.TestCase):
         http.assert_not_called()
         sleep.assert_not_called()
 
-    def test_retained_failed_dump_log_rejects_zero_exit_and_missing_pair(self):
+    def test_retained_failed_dump_log_rejects_zero_exit_and_missing_output(self):
         owner, _ = self.owner()
         self.owned_log(owner)
         result = self.mocked_stop(owner, lambda: self.append_shutdown(owner, failure="final checkpoint failed"))
@@ -185,40 +180,37 @@ class BarnProcessTests(OwnerFixture, unittest.TestCase):
     def test_signal_publication_needs_no_invented_success_log_or_changed_bytes(self):
         owner, _ = self.owner()
         self.owned_log(owner)
-        self.publish_pair(owner)  # An earlier background dump is not sufficient.
+        self.publish(owner)  # An earlier background dump is not sufficient.
         old_sha = barn.bench.sha256_file(owner.checkpoint_path)
         def shutdown():
-            self.publish_pair(owner)  # Production atomic replacement, same bytes.
+            self.publish(owner)  # Production atomic replacement, same bytes.
             self.append_shutdown(owner)
         result = self.mocked_stop(owner, shutdown)["final_checkpoint"]
         self.assertEqual(result["status"], "verified")
         self.assertTrue(result["verified"])
         self.assertEqual(result["outputs"]["database"]["sha256"], old_sha)
-        self.assertEqual(result["outputs"]["waif_identities"]["size_bytes"], 89)
         self.assertNotIn("checkpoint complete", result["reason"])
 
     def test_missing_stale_corrupt_or_unfinished_output_never_verifies(self):
-        for case in ("missing", "stale", "bad-header", "journal", "no-complete", "symlink", "failure-with-pair", "skipped"):
+        for case in ("missing", "stale", "empty", "no-complete", "symlink", "failure-with-output", "skipped"):
             with self.subTest(case=case):
                 owner, _ = self.owner()
                 self.owned_log(owner)
                 if case == "stale":
-                    self.publish_pair(owner)
+                    self.publish(owner)
                 def shutdown():
                     if case not in ("missing", "stale"):
-                        self.publish_pair(owner, bad_header=case == "bad-header")
-                    if case == "journal":
-                        owner.journal_path.write_bytes(b"unfinished")
+                        self.publish(owner, b"" if case == "empty" else b"identical database bytes\n")
                     if case == "symlink":
-                        owner.sidecar_path.unlink()
-                        owner.sidecar_path.symlink_to(owner.db)
-                    failure = ("final checkpoint failed" if case == "failure-with-pair" else
+                        owner.checkpoint_path.unlink()
+                        owner.checkpoint_path.symlink_to(owner.db)
+                    failure = ("final checkpoint failed" if case == "failure-with-output" else
                                "final checkpoint skipped (checkpointing disabled)" if case == "skipped" else None)
                     self.append_shutdown(owner, failure=failure, complete=case != "no-complete")
                 result = self.mocked_stop(owner, shutdown)["final_checkpoint"]
                 self.assertFalse(result["verified"])
                 self.assertIn(result["status"], ("unknown", "failed"))
-                if case in ("bad-header", "journal", "failure-with-pair", "skipped"):
+                if case in ("empty", "failure-with-output", "skipped"):
                     self.assertEqual(result["status"], "failed")
 
     def test_prior_shutdown_markers_or_replaced_log_cannot_prove_our_final_dump(self):
@@ -228,7 +220,7 @@ class BarnProcessTests(OwnerFixture, unittest.TestCase):
                 self.owned_log(owner)
                 self.append_shutdown(owner)
                 def shutdown():
-                    self.publish_pair(owner)
+                    self.publish(owner)
                     if replaced:
                         temporary = Path(str(owner.log_path) + ".replacement")
                         temporary.write_bytes(owner.log_path.read_bytes())
@@ -238,15 +230,13 @@ class BarnProcessTests(OwnerFixture, unittest.TestCase):
                 self.assertEqual(result["status"], "unknown")
                 self.assertFalse(result["verified"])
 
-    def test_preexisting_output_pair_or_journal_refuses_launch_including_broken_symlink(self):
-        for name in ("checkpoint_path", "sidecar_path", "journal_path"):
-            with self.subTest(name=name):
-                owner, root = self.owner()
-                getattr(owner, name).symlink_to(root / "missing-target")
-                with patch.object(barn.subprocess, "Popen") as spawn:
-                    with self.assertRaisesRegex(RuntimeError, "absent before launch"):
-                        owner.start()
-                spawn.assert_not_called()
+    def test_preexisting_output_refuses_launch_including_broken_symlink(self):
+        owner, root = self.owner()
+        owner.checkpoint_path.symlink_to(root / "missing-target")
+        with patch.object(barn.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(RuntimeError, "absent before launch"):
+                owner.start()
+        spawn.assert_not_called()
 
     def test_cpu_includes_system_and_user_threads_without_a_main_thread_alias(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -544,7 +534,7 @@ def digest_json(hex_digest):
 
 
 class CheckpointArtifactTests(unittest.TestCase):
-    """Frozen publication files laid out as db/format/checkpoint_publication.go leaves them."""
+    """Frozen checkpoint files as db/format leaves them."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -552,154 +542,55 @@ class CheckpointArtifactTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.db = self.root / "input.db"
         self.db.write_bytes(b"input")
-        self.out = Path(str(self.db) + ".new")
-        self.tmp = Path(str(self.db) + ".tmp")
+        self.out, self.tmp = Path(str(self.db) + ".new"), Path(str(self.db) + ".tmp")
 
-    def pair(self, path, body):
-        path.write_bytes(body)
-        Path(str(path) + ".waifids").write_bytes(b"sidecar of " + body)
-        return {"database": barn.bench.sha256_file(path),
-                "waif_identities": barn.bench.sha256_file(Path(str(path) + ".waifids"))}
-
-    def journal(self, recovery, next_pair, previous_pair):
-        row = {"Version": 1, "Generation": recovery.name,
-               "Next": {"Database": digest_json(next_pair["database"]),
-                        "Sidecar": digest_json(next_pair["waif_identities"]), "HasSidecar": True}}
-        if previous_pair:
-            row["Previous"] = {"Database": digest_json(previous_pair["database"]),
-                               "Sidecar": digest_json(previous_pair["waif_identities"]), "HasSidecar": True}
-        Path(str(self.out) + ".publication").write_text(json.dumps(row))
-
-    def stage(self, name, previous=True):
-        """Build the files of one stage; returns (previous pair A, staged pair F)."""
-        a = self.pair(self.out, b"checkpoint A") if previous else None
-        f = self.pair(self.tmp, b"checkpoint F")
-        recovery = self.root / (self.out.name + ".recovery-x1")
-        if name == "staging":
-            Path(str(self.tmp) + ".waifids").unlink()
-            return a, None
-        if name == "sidecar-prepared":
-            return a, f
-        recovery.mkdir()
-        self.pair(recovery / "next", b"checkpoint F")
-        if previous:
-            self.pair(recovery / "previous", b"checkpoint A")
-        if name == "cleanup":
-            self.tmp.rename(self.out)
-            Path(str(self.tmp) + ".waifids").rename(Path(str(self.out) + ".waifids"))
-            return a, f
-        self.journal(recovery, f, a)
-        if name in ("database-renamed", "both-renamed"):
-            self.tmp.rename(self.out)
-        if name == "both-renamed":
-            Path(str(self.tmp) + ".waifids").rename(Path(str(self.out) + ".waifids"))
-        return a, f
-
-    def test_each_stage_is_classified_from_the_files_with_its_required_recovery(self):
-        expected = {"staging": "A", "sidecar-prepared": "A", "journal-published": "A",
-                    "database-renamed": "A", "both-renamed": "F", "cleanup": "output"}
-        for name, wanted in expected.items():
-            with self.subTest(stage=name):
-                self.setUp()
-                a, f = self.stage(name)
-                artifacts = barn.checkpoint_artifacts(self.db)
-                self.assertEqual(artifacts["stage"], name)
-                recovery = barn.expected_recovery(artifacts)
-                self.assertEqual(recovery, {"A": a, "F": f, "output": f}[wanted])
-        self.setUp()
-        artifacts = barn.checkpoint_artifacts(self.db)
-        self.assertEqual((artifacts["stage"], barn.expected_recovery(artifacts)), ("not-staged", None))
-
-    def test_first_publication_recovers_its_saved_next_pair_and_journal_digests_are_hex(self):
-        for name in ("journal-published", "database-renamed"):
-            with self.subTest(stage=name):
-                self.setUp()
-                _, f = self.stage(name, previous=False)
-                artifacts = barn.checkpoint_artifacts(self.db)
-                self.assertEqual(artifacts["stage"], name)
-                self.assertIsNone(artifacts["journal"]["previous"])
-                self.assertEqual(artifacts["journal"]["next"], f)
-                self.assertEqual(barn.expected_recovery(artifacts), f)
-                self.assertEqual(artifacts["recovery_directories"][self.out.name + ".recovery-x1"]["next"], f)
-        self.setUp()
-        self.stage("staging", previous=False)
-        self.assertIsNone(barn.expected_recovery(barn.checkpoint_artifacts(self.db)))  # unchanged input
-
-    def test_unreadable_journal_is_reported_not_guessed(self):
-        self.stage("journal-published")
-        Path(str(self.out) + ".publication").write_text("{not json")
-        artifacts = barn.checkpoint_artifacts(self.db)
-        self.assertIn("error", artifacts["journal"])
-        with self.assertRaisesRegex(ValueError, "unreadable publication journal"):
-            barn.expected_recovery(artifacts)
+    def test_the_stage_is_whether_a_temporary_file_exists(self):
+        self.assertEqual(barn.checkpoint_artifacts(self.db),
+                         {"database": str(self.db), "output": None, "temp": None, "stage": "not-staging"})
+        self.tmp.write_bytes(b"checkpoint A")
+        digest = barn.bench.sha256_file(self.tmp)
+        self.assertEqual(barn.checkpoint_artifacts(self.db),
+                         {"database": str(self.db), "output": None, "temp": digest, "stage": "staging"})
+        self.tmp.replace(self.out)
+        self.assertEqual(barn.checkpoint_artifacts(self.db),
+                         {"database": str(self.db), "output": digest, "temp": None, "stage": "not-staging"})
 
     def test_forensic_copy_keeps_every_artifact_and_never_moves_one(self):
-        self.stage("journal-published")
+        self.out.write_bytes(b"checkpoint A")
+        self.tmp.write_bytes(b"checkpoint F")
+        log = Path(str(self.db) + ".commitlog")
+        log.mkdir()
+        (log / "1.sqlite").write_bytes(b"log")
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         copied = barn.preserve_artifacts(self.db, self.root / "forensic")
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         names = {Path(row["copy"]).relative_to(self.root / "forensic").as_posix() for row in copied}
-        self.assertEqual(names, {"input.db", "input.db.new", "input.db.new.waifids", "input.db.tmp",
-                                 "input.db.tmp.waifids", "input.db.new.publication",
-                                 "input.db.new.recovery-x1/next", "input.db.new.recovery-x1/next.waifids",
-                                 "input.db.new.recovery-x1/previous", "input.db.new.recovery-x1/previous.waifids"})
+        self.assertEqual(names, {"input.db", "input.db.new", "input.db.tmp", "input.db.commitlog/1.sqlite"})
         for row in copied:
             self.assertEqual(row["sha256"], barn.bench.sha256_file(Path(row["source"])))
 
+    def test_adopting_a_checkpoint_renames_it_over_the_input_and_keeps_the_log(self):
+        log = Path(str(self.db) + ".commitlog")
+        log.mkdir()
+        barn.adopt_checkpoint(self.db)  # no checkpoint: the input stays
+        self.assertEqual(self.db.read_bytes(), b"input")
+        self.out.write_bytes(b"checkpoint A")
+        barn.adopt_checkpoint(self.db)
+        self.assertEqual((self.db.read_bytes(), self.out.exists(), log.is_dir()), (b"checkpoint A", False, True))
+
 
 class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
-    def test_ordinary_launch_refuses_an_input_with_a_pending_journal_but_a_declared_recovery_proceeds(self):
-        owner, root = self.owner()
-        owner.input_journal_path.write_text("{}")
-        with patch.object(barn.subprocess, "Popen") as spawn:
-            with self.assertRaisesRegex(RuntimeError, "pending checkpoint publication journal"):
-                owner.start()
-        spawn.assert_not_called()
-        owner.recovered_input = {"kind": "interrupted-checkpoint-output"}
-        owner.proc = owner.pidfd = owner.start_ticks = None
-        with patch.object(barn.socket, "socket"), \
-             patch.object(barn.subprocess, "Popen", side_effect=RuntimeError("spawned")):
-            with self.assertRaisesRegex(RuntimeError, "spawned"):
-                owner.start()
-        self.assertEqual(owner.identity["input_journal_sha256"], barn.bench.sha256_file(owner.input_journal_path))
-        self.assertEqual(owner.identity["input_pair"], {"database": barn.bench.sha256_file(owner.db),
-                                                        "waif_identities": None})
-
-    def test_absent_input_needs_a_journal_to_recover_it(self):
-        owner, _ = self.owner()
-        owner.db.unlink()
-        with patch.object(barn.subprocess, "Popen") as spawn:
-            with self.assertRaisesRegex(RuntimeError, "input database is absent"):
-                owner.start()
-        spawn.assert_not_called()
-        # A first publication interrupted after its journal: Barn recovers the
-        # saved next pair before building its manifest (internal/app/app.go).
-        owner.input_journal_path.write_text("{}")
-        owner.recovered_input = {"kind": "interrupted-checkpoint-output"}
-        owner.proc = owner.pidfd = owner.start_ticks = None
-        with patch.object(barn.socket, "socket"), \
-             patch.object(barn.subprocess, "Popen", side_effect=RuntimeError("spawned")):
-            with self.assertRaisesRegex(RuntimeError, "spawned"):
-                owner.start()
-        self.assertIsNone(owner.identity["prepared_database_sha256"])
-        self.assertIsNone(owner.identity["input_pair"])
-
-    def test_manifest_names_the_database_recovery_selected(self):
+    def test_manifest_must_name_the_unchanged_input(self):
         owner, _ = self.owner()
         self.profile(owner)
-        owner.db.write_bytes(b"what recovery restored")
-        row = json.loads(owner.profile_path.read_text())
-        owner.profile_path.write_text(json.dumps(dict(row, database_checksum=barn.bench.sha256_file(owner.db))))
-        # An ordinary launch never changes its input, so a different file is refused.
-        with self.assertRaisesRegex(RuntimeError, "profile does not match"):
-            owner._validate_profile()
-        owner.recovered_input = {"kind": "interrupted-checkpoint-output"}
         owner._validate_profile()
         self.assertEqual(owner.identity["loaded_database_sha256"], barn.bench.sha256_file(owner.db))
-        # The manifest must still name the file actually at --db.
-        owner.profile_path.write_text(json.dumps(row))
-        with self.assertRaisesRegex(RuntimeError, "profile does not match"):
-            owner._validate_profile()
+        owner.db.write_bytes(b"another database")
+        row = json.loads(owner.profile_path.read_text())
+        for checksum in (row["database_checksum"], barn.bench.sha256_file(owner.db)):
+            owner.profile_path.write_text(json.dumps(dict(row, database_checksum=checksum)))
+            with self.assertRaisesRegex(RuntimeError, "profile does not match"):
+                owner._validate_profile()
 
     def test_added_environment_reaches_the_process_and_is_recorded(self):
         owner, _ = self.owner()
@@ -715,27 +606,6 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
         constructed = barn.OwnedBarnServer(owner.executable, owner.db, owner.run_dir, 1, config=owner.config,
                                            registry=owner.registry, environment={"BARN_ELLE_FAULT": "x"})
         self.assertEqual(constructed.identity["added_environment"], {"BARN_ELLE_FAULT": "x"})
-
-    def test_recovered_pair_is_the_intact_pair_left_after_recovery(self):
-        owner, _ = self.owner()
-        owner.db.write_bytes(b"recovered")
-        sidecar = Path(str(owner.db) + ".waifids")
-        sidecar.write_bytes(("barn-waif-identities-v1 " + barn.bench.sha256_file(owner.db) + "\n").encode())
-        pair = owner._recovered_pair()
-        self.assertEqual((pair["database"]["sha256"], pair["waif_identities"]["sha256"]),
-                         (barn.bench.sha256_file(owner.db), barn.bench.sha256_file(sidecar)))
-        owner.input_journal_path.write_text("{}")
-        with self.assertRaisesRegex(RuntimeError, "still has its publication journal"):
-            owner._recovered_pair()
-        owner.input_journal_path.unlink()
-        sidecar.write_bytes(b"barn-waif-identities-v1 " + b"0" * 64 + b"\n")
-        with self.assertRaisesRegex(RuntimeError, "not intact"):
-            owner._recovered_pair()
-        # A database loaded without its sidecar is evidence for the oracle, not a launch failure.
-        sidecar.unlink()
-        pair = owner._recovered_pair()
-        self.assertEqual((pair["database"]["sha256"], pair["waif_identities"]),
-                         (barn.bench.sha256_file(owner.db), None))
 
     def test_stop_records_are_the_json_boundary_lines_only(self):
         data = (b'time=now level=INFO msg="checkpoint started"\n'
@@ -782,33 +652,6 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
                 owner.wait_stop(boundary, "checkpoint/serialize:1", 0)
         owner.log_file.close()
 
-    def test_start_until_stop_returns_at_the_recovery_stop_without_readiness(self):
-        owner, _ = self.owner()
-        owner.recovered_input = {"kind": "interrupted-checkpoint-output"}
-        owner.input_journal_path.write_text("{}")
-        child = owner.proc
-        owner.proc = owner.pidfd = owner.start_ticks = None
-
-        def spawn(*args, **kwargs):
-            kwargs["stdout"].write(json.dumps({"msg": "checkpoint stop", "point":
-                                               "checkpoint/recovery-database-restored", "occurrence": 1,
-                                               "pid": child.pid}).encode() + b"\n")
-            kwargs["stdout"].flush()
-            return child
-
-        with patch.object(barn.socket, "socket"), patch.object(barn.subprocess, "Popen", side_effect=spawn), \
-             patch.object(barn.os, "pidfd_open", return_value=77), \
-             patch.object(barn, "process_state", return_value={"start_ticks": 444}), \
-             patch.object(barn, "run_state", return_value="T"), \
-             patch.object(owner, "verify_owned") as guard, patch.object(barn.bench, "wait_port") as port:
-            stopped = owner.start_until_stop("checkpoint/recovery-database-restored:1")
-        port.assert_not_called()
-        guard.assert_called_once()
-        self.assertEqual((stopped["record"]["point"], stopped["observed_state"]),
-                         ("checkpoint/recovery-database-restored", "T"))
-        self.assertTrue(owner.paused and owner._ownership_established)
-        owner.log_file.close()
-
     def test_checkpoint_markers_read_text_and_json_records(self):
         data = (b'time=now level=INFO msg="checkpoint started"\n'
                 b'time=now level=INFO msg="checkpoint complete" duration_ms=17\n'
@@ -819,7 +662,7 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
         self.assertEqual((markers["started"], markers["complete"]), (2, [17, 4]))
         self.assertEqual(markers["failed"], ['{"level":"ERROR","msg":"checkpoint failed","err":"disk"}'])
 
-    def test_request_signals_sigalrm_and_completion_needs_the_log_record_and_a_fresh_pair(self):
+    def test_request_signals_sigalrm_and_completion_needs_the_log_record_and_a_fresh_output(self):
         owner, _ = self.owner()
         self.owned_log(owner)
         with patch.object(owner, "verify_owned"), patch.object(barn.signal, "pidfd_send_signal") as send:
@@ -831,15 +674,12 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
         with patch.object(barn.time, "monotonic", side_effect=[0, 1, 2]), patch.object(barn.time, "sleep"):
             with self.assertRaisesRegex(TimeoutError, "no checkpoint completion"):
                 owner.wait_checkpoint(boundary, 1)
-        self.publish_pair(owner)
+        self.publish(owner)
         with owner.log_path.open("ab") as stream:
             stream.write(b'time=now level=INFO msg="checkpoint complete" duration_ms=9\n')
         result = owner.wait_checkpoint(boundary, 1)
         self.assertEqual((result["status"], result["duration_ms"], result["started"]), ("complete", 9, 1))
         self.assertEqual(result["outputs"]["database"]["sha256"], barn.bench.sha256_file(owner.checkpoint_path))
-        owner.journal_path.write_text("{}")
-        with self.assertRaisesRegex(RuntimeError, "journal remains"):
-            owner.wait_checkpoint(boundary, 1)
         owner.log_file.close()
 
     def test_live_log_read_tolerates_appends_but_not_truncation_or_replacement(self):
@@ -868,7 +708,7 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
             markers = owner.checkpoint_log(boundary)
         self.assertEqual(markers, {"started": 1, "complete": [], "failed": []})  # the partial line waits
         self.assertEqual(owner.checkpoint_log(boundary)["complete"], [8])
-        with self.assertRaisesRegex(barn.PairRejected, "changed while reading"):
+        with self.assertRaisesRegex(barn.CheckpointRejected, "changed while reading"):
             with patch.object(barn, "file_identity", side_effect=growing):
                 calls.clear()
                 owner._log_since(boundary["log_offset_bytes"])  # an exited process's log may not grow
@@ -876,7 +716,7 @@ class LiveCheckpointOwnerTests(OwnerFixture, unittest.TestCase):
         replaced = owner.log_path.with_name("replacement.log")
         replaced.write_bytes(owner.log_path.read_bytes())
         replaced.replace(owner.log_path)
-        with self.assertRaisesRegex(barn.PairRejected, "changed or exceeds"):
+        with self.assertRaisesRegex(barn.CheckpointRejected, "changed or exceeds"):
             owner.checkpoint_log(boundary)
 
     def test_failed_checkpoint_and_exit_are_reported_not_acknowledged(self):

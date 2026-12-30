@@ -20,7 +20,7 @@ Historical sketches and illustrative Go snippets are not design authority.
 | `bytecode` | opcode definitions, programs, verification, tick charges, and disassembly | lowering or task scheduling |
 | `types` | tagged MOO runtime values and value operations | object persistence |
 | `db/store` | the MVCC object store: versioned objects, properties, verbs, inheritance, topology, anonymous objects, task rows, transactions, and commit validation | text database syntax |
-| `db/format` | v4/v5/v17 text parsing, v17 checkpoint output, publication and recovery, startup repair, and the WAIF identity sidecar | live object mutation policy |
+| `db/format` | v4/v5/v17 text parsing, v17 checkpoint output, publication and recovery, and startup repair | live object mutation policy |
 | `vm` | frames, stacks, opcode execution, property access, verb dispatch, anonymous-object GC, and explicit outcomes | socket lifecycle |
 | `task` | task state, lifecycle and suspension, the per-task `Context` passed through the VM and builtins, and persistence snapshots | the saved interpreter or runnable-task selection |
 | `engine` | task creation and catalog, the scheduler and its workers, transactions and retry, suspension handoff, checkpoint capture, and GC coordination | transport reads and writes |

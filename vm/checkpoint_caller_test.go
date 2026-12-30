@@ -26,6 +26,10 @@ func TestCheckpointRestoresForkCaller(t *testing.T) {
 				caller = types.NewAnon(id)
 			case "waif":
 				caller = types.NewWaif(0, 2)
+				if code := store.DirectTxn().DefineProperty(0, "caller_waif",
+					dbstore.NewProperty(caller, 2, dbstore.PropRead, false, true)); code != types.E_NONE {
+					t.Fatal(code)
+				}
 			}
 			const driver = "checkpoint_caller_driver"
 			if _, code := store.AddVerb(0, dbstore.NewVerb([]string{driver}, 2,
@@ -65,8 +69,14 @@ func TestCheckpointRestoresForkCaller(t *testing.T) {
 					t.Fatalf("restored caller = %v, want live anonymous object", got)
 				}
 			case "waif":
-				if got.Type() != types.TYPE_WAIF || got.WaifIdentity() != caller.WaifIdentity() {
-					t.Fatalf("restored caller = %v, want original WAIF identity", got)
+				// A load gives every WAIF a new identity, so compare with the
+				// property that held the same WAIF.
+				held, code := reloaded.DirectTxn().PropertyValue(0, "caller_waif")
+				if code != types.E_NONE {
+					t.Fatal(code)
+				}
+				if got.Type() != types.TYPE_WAIF || held.Type() != types.TYPE_WAIF || got.WaifIdentity() != held.WaifIdentity() {
+					t.Fatalf("restored caller = %v, want the WAIF its property holds, %v", got, held)
 				}
 			case "numbered":
 				if saved.Frames[0].CallerValue != nil || !got.Equal(caller) {

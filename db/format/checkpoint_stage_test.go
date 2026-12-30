@@ -8,11 +8,10 @@ import (
 
 	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
-	"github.com/MongooseMoo/barn/types"
 )
 
 func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
-	for _, phase := range []string{"begin", "invalid-store", "captured", "writer-failed", "serialized", "sync-failed", "sidecar-failed"} {
+	for _, phase := range []string{"begin", "invalid-store", "captured", "writer-failed", "serialized", "sync-failed"} {
 		t.Run(phase, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "abort.db")
 			checkpoint, err := BeginCheckpoint(path)
@@ -60,14 +59,6 @@ func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
 					t.Fatalf("sync error = %v", err)
 				}
 			}
-			if phase == "sidecar-failed" {
-				if err := os.Mkdir(path+".tmp"+waifIdentitySidecarSuffix, 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := checkpoint.Publish(); err == nil {
-					t.Fatal("sidecar creation unexpectedly succeeded")
-				}
-			}
 			closeErr := checkpoint.Close()
 			if checkpoint.view != nil {
 				t.Fatal("Close retained its captured view")
@@ -78,7 +69,7 @@ func TestCheckpointStageAbortReleasesFilesAndPath(t *testing.T) {
 			if err := checkpoint.Close(); err != nil {
 				t.Fatalf("repeated Close: %v", err)
 			}
-			for _, suffix := range []string{".tmp", ".tmp" + waifIdentitySidecarSuffix, ".new"} {
+			for _, suffix := range []string{".tmp", ".new"} {
 				if _, err := os.Stat(path + suffix); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("abort retained %s: %v", suffix, err)
 				}
@@ -140,52 +131,4 @@ func TestCheckpointStageRejectsOutOfOrderAndRepeatedCalls(t *testing.T) {
 	if err := checkpoint.Publish(); err == nil {
 		t.Fatal("published after Close")
 	}
-}
-
-func TestCheckpointStageClosePreservesFailedPublicationRecovery(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "recovery.db")
-	objectStore := store.NewStore()
-	old := []types.Value{types.NewWaif(9, 3)}
-	objectStore.SetPendingFinalizations(old)
-	if err := WriteCheckpoint(path, objectStore, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	fresh := []types.Value{types.NewWaif(9, 3), types.NewWaif(9, 3)}
-	objectStore.SetPendingFinalizations(fresh)
-	checkpoint, err := BeginCheckpoint(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := checkpoint.Capture(objectStore, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkpoint.Serialize(); err != nil {
-		t.Fatal(err)
-	}
-	publicationFailed := false
-	checkpoint.fs.rename = func(from, to string) error {
-		if to == path+".new"+waifIdentitySidecarSuffix {
-			publicationFailed = true
-			return os.ErrPermission
-		}
-		if publicationFailed && to == path+".new" {
-			return os.ErrPermission
-		}
-		return renameCheckpointFile(from, to)
-	}
-	if err := checkpoint.Publish(); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("publication error = %v", err)
-	}
-	if err := checkpoint.Close(); err != nil {
-		t.Fatal(err)
-	}
-	_, generation, err := readCheckpointJournal(path + ".new")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertCheckpointIdentities(t, filepath.Join(generation, "previous"), old)
-	assertCheckpointIdentities(t, filepath.Join(generation, "next"), fresh)
-	// Loading reacquires the same path, repairs the failed publication and keeps
-	// the saved previous pair. Close must not discard either recovery generation.
-	assertCheckpointIdentities(t, path+".new", old)
 }

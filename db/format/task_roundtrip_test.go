@@ -90,7 +90,7 @@ func taskRoundTripRaw(t testing.TB) []byte {
 
 func parseRaw(t *testing.T, raw []byte) *Database {
 	t.Helper()
-	database, err := parseDatabaseWithWaifIdentities(bufio.NewReader(bytes.NewReader(raw)), nil)
+	database, err := parseDatabase(bufio.NewReader(bytes.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,17 +183,12 @@ func TestTaskRoundTripRetainsQueuedAndSuspendedTasks(t *testing.T) {
 	}
 }
 
-func TestVerifiedDumpPreservesTasksAndReplacesStaleIdentitySidecar(t *testing.T) {
+func TestVerifiedDumpPreservesTasksAndSharedWaif(t *testing.T) {
 	database := parseRaw(t, taskRoundTripRaw(t))
 	database.ActiveConnections = []ActiveConnection{{Player: 0, Listener: 0}}
 	database.QueuedTasks[0].StoredVerb = "fork_verb f*ork"
-	original, _ := database.Objects[0].Property("shared")
 	path := filepath.Join(t.TempDir(), "dump.db")
 	if err := os.WriteFile(path, []byte("previous database"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	sidecar := path + waifIdentitySidecarSuffix
-	if err := os.WriteFile(sidecar, []byte("stale identity sidecar"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeVerifiedDump(path, database, LoadDatabaseReadOnly); err != nil {
@@ -215,20 +210,16 @@ func TestVerifiedDumpPreservesTasksAndReplacesStaleIdentitySidecar(t *testing.T)
 		t.Errorf("queued fork lost its stored names or anonymous reference: %+v", queued)
 	}
 	restored, _ := reloaded.Objects[0].Property("shared")
-	if identity := restored.Value.WaifIdentity(); identity != original.Value.WaifIdentity() ||
-		queued.Variables["w"].WaifIdentity() != identity ||
+	if identity := restored.Value.WaifIdentity(); queued.Variables["w"].WaifIdentity() != identity ||
 		reloaded.SuspendedTasks[0].Snapshot.VM.Frames[0].Locals[1].WaifIdentity() != identity {
 		t.Error("WAIF identity was not shared by the reloaded property and tasks")
 	}
 }
 
-func TestVerifiedDumpRecoversPriorDatabaseAfterSidecarRenameFailure(t *testing.T) {
+func TestVerifiedDumpKeepsPriorDatabaseWhenRenameFails(t *testing.T) {
 	old := taskRoundTripRaw(t)
 	path := filepath.Join(t.TempDir(), "dump.db")
 	if err := os.WriteFile(path, old, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+waifIdentitySidecarSuffix, []byte("stale identity sidecar"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	next := parseRaw(t, old)
@@ -250,29 +241,17 @@ func TestVerifiedDumpRecoversPriorDatabaseAfterSidecarRenameFailure(t *testing.T
 	if err := checkpoint.Serialize(); err != nil {
 		t.Fatal(err)
 	}
-	failure := errors.New("injected sidecar rename failure")
-	rename := checkpoint.fs.rename
-	checkpoint.fs.rename = func(from, to string) error {
-		if from == checkpoint.tempPath+waifIdentitySidecarSuffix {
-			return failure
-		}
-		return rename(from, to)
-	}
+	failure := errors.New("injected rename failure")
+	checkpoint.fs.rename = func(string, string) error { return failure }
 	validate := func(path string) error {
 		_, err := LoadDatabaseReadOnly(path)
 		return err
 	}
-	if err := checkpoint.publish(validate, true); !errors.Is(err, failure) {
+	if err := checkpoint.publish(validate); !errors.Is(err, failure) {
 		t.Fatalf("publish error = %v, want injected rename failure", err)
 	}
 	if restored, err := os.ReadFile(path); err != nil || !bytes.Equal(restored, old) {
-		t.Fatalf("previous database bytes were not restored: %v", err)
-	}
-	if _, err := os.Stat(path + waifIdentitySidecarSuffix); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stat stale sidecar = %v, want missing sidecar", err)
-	}
-	if _, err := os.Stat(path + checkpointJournalSuffix); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stat recovery journal = %v, want completed recovery", err)
+		t.Fatalf("the previous database changed: %v", err)
 	}
 }
 

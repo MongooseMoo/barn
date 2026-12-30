@@ -378,7 +378,7 @@ ship a server built with this checker tag.
 
 The checkpoint path has its own pause points, listed with the call each one
 follows in `internal/isolationprobe/checkpoint.go` (`checkpoint/capture` through
-`checkpoint/recovery-database-restored`). A `barn` command built with this tag
+`checkpoint/database-renamed`). A `barn` command built with this tag
 and started with `BARN_ELLE_CHECKPOINT_STOP=<point>:<occurrence>` (occurrence
 from 1, counted per point) writes one JSON line to stderr on reaching that
 occurrence (`msg` `checkpoint stop`, `point`, `occurrence`, `pid`, `artifacts`)
@@ -389,10 +389,8 @@ the process stops before the code after the point runs; a process-directed
 (Jepsen CI run 42964137644 froze every rename stop with both renames done).
 An unknown point or a non-Linux platform is a startup error.
 
-Three checkpoint faults serve the Jepsen stage schedule's negative controls
-(`scripts/jepsen_checkpoint.py` `CONTROLS`): `checkpoint-mixed-pair` makes
-recovery keep the next database without its WAIF identity sidecar instead of
-restoring a pair (`db/format/checkpoint_publication.go` `recoverCheckpointPair`);
+Two checkpoint faults serve the Jepsen stage schedule's negative controls
+(`scripts/jepsen_checkpoint.py` `CONTROLS`):
 `checkpoint-drop-append` and `checkpoint-duplicate-append` make the writer omit
 or repeat the last token of each nonempty list in a property named `jp*`, the
 Jepsen property rows (`db/format/checkpoint_fault.go`). Their tests in

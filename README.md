@@ -72,8 +72,7 @@ bin/barn serve --db game.db --listen tcp://:7777
 ```
 
 Barn never writes to the database file you give it. It saves to `game.db.new`
-every hour and at shutdown, along with a small `game.db.new.waifids` file. Keep
-those two together, and start from them next time.
+every hour and at shutdown. Start from that file next time.
 
 `--listen` can be repeated, one URL per listener:
 
