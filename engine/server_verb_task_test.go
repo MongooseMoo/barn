@@ -216,6 +216,25 @@ func TestSuspendedLoginHookTakesTurnsAsItsConnection(t *testing.T) {
 	}
 }
 
+// All visitors share one key. When only one of them could ask for a permit at a
+// time, as one player's commands do, every page waited for each page before it.
+func TestLoginHooksAskForPermitsTogether(t *testing.T) {
+	s := &scheduler{parked: map[admission.Key]int{}}
+	visitors := backgroundAdmissionKey(&Task{State: task.State{LoginHook: true, Owner: -7}})
+	player := backgroundAdmissionKey(&Task{State: task.State{FromCommand: true, Owner: 5}})
+	s.parked[visitors], s.parked[player] = 1, 1
+	if s.enoughWaitingLocked(visitors) {
+		t.Error("a second visitor may not ask while one waits")
+	}
+	if !s.enoughWaitingLocked(player) {
+		t.Error("a second command of one player may ask while one waits")
+	}
+	s.parked[visitors] = backgroundWaiters
+	if !s.enoughWaitingLocked(visitors) {
+		t.Error("visitors may ask without limit")
+	}
+}
+
 func TestCreateLoginHookTaskSettlesBeforeReturning(t *testing.T) {
 	store := dbstore.NewStore()
 	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
