@@ -10,6 +10,74 @@ import (
 
 var errWriteRefused = errors.New("refused")
 
+func TestCachedPropertySurvivesMovedAndFrozenSlots(t *testing.T) {
+	s, id, _ := elisionFixture(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	_, outcome, ec, err := tx.WriteLocalProperty(id, "aliases", types.NewInt(1), func(PropertyView) error { return nil })
+	if outcome != LocalWriteDone || ec != types.E_NONE || err != nil {
+		t.Fatalf("stage: %v %v %v", outcome, ec, err)
+	}
+	table := tx.objects.value(id).properties
+	// Insert before and after the cached slot and force a leaf split.
+	for i := range propChunkSize + 1 {
+		table.put("a"+string(rune('A'+i)), NewProperty(types.NewInt(int64(i)), id, 0, false, true))
+	}
+	table.put("z", NewProperty(types.NewInt(9), id, 0, false, true))
+	assert := func(table propTable, key string, want int64) {
+		t.Helper()
+		if p, ok := table.lookup(key); !ok || p.value != types.NewInt(want) {
+			t.Fatalf("slot %s: %v %v", key, p.value, ok)
+		}
+	}
+	if !tx.WriteCachedProperty(id, "aliases", id, types.NewInt(2)) {
+		t.Fatal("miss after split")
+	}
+	assert(table, "aliases", 2)
+	assert(table, "aA", 0)
+	assert(table, "z", 9)
+	frozen := table.clone()
+	if !tx.WriteCachedProperty(id, "aliases", id, types.NewInt(3)) {
+		t.Fatal("miss after freeze")
+	}
+	assert(frozen, "aliases", 2)
+	assert(table, "aliases", 3)
+}
+
+func TestCachedPropertyUsesCurrentAccessAndValue(t *testing.T) {
+	s, parent, child := elisionFixture(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	if ec := tx.DefineProperty(parent, "private", NewProperty(types.NewInt(0), parent, 0, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	_, result, ec, err := tx.WriteLocalProperty(parent, "private", types.NewInt(1), func(PropertyView) error { return nil })
+	if result != LocalWriteDone || ec != types.E_NONE || err != nil {
+		t.Fatalf("first write: %v %v %v", result, ec, err)
+	}
+	if _, ok := tx.CachedProperty(parent, "private", child); ok || tx.WriteCachedProperty(parent, "private", child, types.NewInt(2)) {
+		t.Fatal("borrowed authority")
+	}
+	if !tx.WriteCachedProperty(parent, "private", parent, types.NewInt(3)) {
+		t.Fatal("owner write")
+	}
+	if v, ok := tx.CachedProperty(parent, "private", parent); !ok || v != types.NewInt(3) {
+		t.Fatalf("read %v %v", v, ok)
+	}
+	if ec := tx.SetPropertyInfo(parent, "private", &child, nil); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if tx.WriteCachedProperty(parent, "private", parent, types.NewInt(4)) {
+		t.Fatal("stale owner")
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if v, ec := s.DirectTxn().PropertyValue(parent, "private"); ec != types.E_NONE || v != types.NewInt(3) {
+		t.Fatalf("committed %v %v", v, ec)
+	}
+}
+
 // writeLocalPropertyBySteps is what WriteLocalProperty replaces: the calls the
 // VM made for objID.name = value before it, with their outcomes in its terms.
 func writeLocalPropertyBySteps(tx *StoreTxn, objID types.ObjID, name string, value types.Value, check func(PropertyView) error) (types.Value, LocalWriteOutcome, types.ErrorCode, error) {

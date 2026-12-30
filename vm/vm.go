@@ -540,6 +540,8 @@ const (
 	fkCallVerb
 	fkReturn
 	fkGetProp
+	fkGetDynamic
+	fkIndexKeyed
 	fkKeyedConstant
 	fkDiv
 	fkLogical
@@ -604,6 +606,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
+	t[bytecode.OP_GET_PROP_DYNAMIC] = fkGetDynamic
+	t[bytecode.OP_INDEX_KEYED] = fkIndexKeyed
 	t[bytecode.OP_GET_PROP_KEYED] = fkKeyedConstant
 	t[bytecode.OP_DIV] = fkDiv
 	t[bytecode.OP_AND_WIDE] = fkLogical
@@ -1098,6 +1102,7 @@ func (vm *VM) executeLoop() types.Result {
 	//     Guarded by TestFallOffEndReturnsZero, TestEmptyProgramReturnsZero, and
 	//     TestEveryCompiledProgramEndsWithTerminator.
 	var properties [7]propertyReadSite
+	var assignments [4]propertyAssignment
 	var propertyMask uint8
 	var loop registerLoop
 	var tag opTagger
@@ -1178,15 +1183,6 @@ dispatch:
 			case fkPushInt:
 				vm.Push(types.NewInt(int64(binary.BigEndian.Uint64(code[ip+1 : ip+9]))))
 				ip += 9
-				continue
-			case fkPush:
-				if code[ip+2] == byte(bytecode.OP_POP) {
-					// A statement that is only a literal, as every comment is.
-					ip += 3
-					continue
-				}
-				vm.Push(cur.Program.Constants[code[ip+1]])
-				ip += 2
 				continue
 			case fkSetVar:
 				if vm.fastTick() {
@@ -1300,10 +1296,18 @@ dispatch:
 				vm.syncContextTicks()
 				err = vm.executeCallBuiltin(int(vm.FetchByte()))
 				goto executed
-			case fkIndex:
+			case fkIndex, fkIndexKeyed:
+				if op == bytecode.OP_INDEX_KEYED && (vm.SP < 3 || vm.Peek(2).Type() != types.TYPE_OBJ) {
+					break
+				}
 				if vm.fastTick() {
 					if vm.fastListIndex() {
 						ip++
+						if op == bytecode.OP_INDEX_KEYED {
+							// The extra receiver is needed only for map dependencies.
+							vm.replaceTop2(vm.Peek(0))
+							ip += 2
+						}
 						continue
 					}
 					vm.Ticks--
@@ -1323,6 +1327,18 @@ dispatch:
 					ip += 6
 					continue
 				}
+			case fkGetDynamic:
+				if vm.SP >= 2 && vm.Peek(0).Type() == types.TYPE_STR && vm.Peek(1).Type() == types.TYPE_OBJ && cur.Program.PropertyUses[ip] == nil {
+					name := vm.Peek(0).Str()
+					if vm.Context != nil && !bytecode.IsBuiltinPropertyName(name) && vm.Context.StoreTxn.CanReusePropertyRead() && vm.Store != nil && vm.fastTick() {
+						if value, ok := vm.Context.StoreTxn.CachedProperty(vm.Peek(1).ID(), name, vm.Context.Programmer); ok {
+							vm.replaceTop2(value)
+							ip++
+							continue
+						}
+						vm.Ticks--
+					}
+				}
 			case fkGetProp:
 				slot := ip % len(properties)
 				if propertyMask&(1<<slot) != 0 && properties[slot].hit(vm, cur, ip) {
@@ -1330,6 +1346,10 @@ dispatch:
 					if op == bytecode.OP_GET_PROP_WIDE {
 						ip++
 					}
+					continue
+				}
+				if end := vm.stagedRead(cur, ip, op); end != 0 {
+					ip = end
 					continue
 				}
 			case fkLogical:
@@ -1410,10 +1430,19 @@ dispatch:
 			case fkLoop:
 				ip += 5 - wideOperand(code, ip+1)
 				if code[ip] == byte(bytecode.OP_FOR_RANGE_CHECK_WIDE) {
-					loop.run(vm, cur, ip)
-					if loop.property.write {
-						propertyMask = 0
+					// For an ordinary, unbatched body, reuse only the decoded
+					// header. Execute the check and induction step once per trip.
+					if !opTagging && loop.header && loop.ticks == 0 && loop.pc == ip && loop.program == cur.Program {
+						a, b := locals[loop.next], locals[loop.end]
+						if a.IsInt() && b.IsInt() && a.Int() <= b.Int() && a.Int() < math.MaxInt64 &&
+							!locals[loop.visible].CouldHoldFinalizable() && vm.fastTick() {
+							locals[loop.visible] = a
+							locals[loop.next] = types.NewInt(a.Int() + 1)
+							ip += 18
+						}
+						continue
 					}
+					loop.run(vm, cur, ip)
 				}
 				continue
 			case fkSplice:
@@ -1452,6 +1481,10 @@ dispatch:
 					continue
 				}
 			case fkKeyedConstant:
+				if end := vm.stagedRead(cur, ip, op); end != 0 {
+					ip = end
+					continue
+				}
 				// A constant index has no effects between capture and use.
 				// Cache only a successful pair. At either tick boundary take
 				// the original instructions so saved stacks and PCs agree.
@@ -1480,9 +1513,16 @@ dispatch:
 					ip = cur.IP
 					continue
 				}
-			case fkGetVar:
-				v := locals[code[ip+1]]
-				if v.IsUnbound() {
+			case fkGetVar, fkPush:
+				var v types.Value
+				if op == bytecode.OP_PUSH {
+					if code[ip+2] == byte(bytecode.OP_POP) {
+						// A statement that is only a literal, as every comment is.
+						ip += 3
+						continue
+					}
+					v = cur.Program.Constants[code[ip+1]]
+				} else if v = locals[code[ip+1]]; v.IsUnbound() {
 					if cur.argsOnStack && int(code[ip+1])+1 == cur.Program.BuiltinSlots.Args &&
 						ip+3 < len(code) && code[ip+3] == byte(bytecode.OP_INDEX) && bytecode.IsImmediateInt(bytecode.OpCode(code[ip+2])) {
 						i := bytecode.GetImmediateValue(bytecode.OpCode(code[ip+2]))
@@ -1500,8 +1540,15 @@ dispatch:
 					}
 					break
 				}
-				// Fuse local receivers in the interpreter only. Canonical
+				// Fuse receivers in the interpreter only. Canonical
 				// bytecode remains intact for coverage and saved continuations.
+				if !opTagging && code[ip+2] == byte(bytecode.OP_SET_LOCAL) && v.Type() == types.TYPE_OBJ {
+					if end := assignments[((ip+2)>>1)%len(assignments)].execute(vm, cur, ip+2, v); end != 0 {
+						propertyMask = 0
+						ip = end
+						continue
+					}
+				}
 				vm.Push(v)
 				ip += 2
 				if opTagging {
@@ -1514,8 +1561,10 @@ dispatch:
 						ip += 2
 						continue
 					}
-					// The receiver and property PC are already in place. Retrying
-					// the same site in fkGetProp cannot turn this miss into a hit.
+					if end := vm.stagedRead(cur, ip, op); end != 0 {
+						ip = end
+						continue
+					}
 					goto generic
 				}
 				if op != bytecode.OP_CALL_VERB {

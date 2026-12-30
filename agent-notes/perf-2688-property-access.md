@@ -1,4 +1,5 @@
-<!-- codex-stop: 01a2c5c2-c2ad-7673-9175-ed59a25ecf66 -->
+<!-- superseded by perf-2688-property-operations.md -->
+The figures below measure elimination of intermediate operations. They do not show that Barn made ordinary property operations faster.
 - [x] Reproduce #2688 from latest origin/master in its own worktree | Evidence: scripts/bench_properties.txt, 56/56 matching probes per lane, 4.48x for index and 3.80x for added_read.
 - [x] Match or beat Toast for all rows with equal results | Evidence: 56/56 on each engine, matching results, slowest relative median 1.34 ms vs 30.49 ms for nested.
 - [ ] Commit, push and open PR

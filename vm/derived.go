@@ -21,6 +21,7 @@ type registerLoop struct {
 	pc                 int
 	ticks              int64
 	next, end, visible byte
+	header             bool // a verified range prelude, even for bodies that cannot be batched
 	typeFailed         bool
 	branches           bool
 	inputs             []registerInput
@@ -29,7 +30,6 @@ type registerLoop struct {
 	calls              []registerCall
 	verbs              []registerVerb
 	edit               registerOp
-	property           registerProperty
 }
 
 type registerInput struct {
@@ -63,9 +63,6 @@ const (
 	regJump
 	regJumpFalse
 	regJumpTrue
-	regPropertyRead
-	regListRef
-	regListPut
 	registerCount    = 32
 	registerCallArgs = 4
 )
@@ -90,6 +87,7 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 		return false
 	}
 
+	l.header = true
 	var bindings, current [256]byte
 	var stack [registerCount]byte
 	sp, next := 0, byte(1)
@@ -119,38 +117,7 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 		}
 		switch op {
 		case bytecode.OP_JUMP_IF_FALSE_WIDE, bytecode.OP_AND_WIDE, bytecode.OP_OR_WIDE, bytecode.OP_NOT:
-			if l.property.name != "" {
-				return false
-			}
 			return l.deriveBranches(frame, pc+18, stop)
-		case bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE, bytecode.OP_GET_PROP_KEYBASE:
-			if sp != 1 || l.property.name != "" || !l.property.slot(p, op, &at) || l.property.builtin {
-				return false
-			}
-			l.property.receiver, l.property.read = stack[0], next
-			l.ops = append(l.ops, registerOp{kind: regPropertyRead, dst: next})
-			stack[0] = next
-			next++
-		case bytecode.OP_PUSH_REF:
-			if l.property.read == 0 || sp != 2 {
-				return false
-			}
-			l.ops = append(l.ops, registerOp{regListRef, stack[0], stack[1], next})
-			stack[0] = next
-			next++
-			sp--
-		case bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE, bytecode.OP_SET_PROP_KEYED:
-			if !l.property.slot(p, op, &at) || at+1 != stop || code[at] != byte(bytecode.OP_POP) ||
-				(op == bytecode.OP_SET_PROP_KEYED && sp != 4) || (op != bytecode.OP_SET_PROP_KEYED && sp != 3) {
-				return false
-			}
-			if l.property.read != 0 && l.property.receiver != stack[sp-1] {
-				return false
-			}
-			l.property.receiver, l.property.write = stack[sp-1], true
-			l.property.value = stack[1]
-			at++
-			sp = 0
 		case bytecode.OP_GET_VAR:
 			slot := code[at]
 			at++
@@ -184,12 +151,6 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 			stack[sp] = stack[sp-1]
 			sp++
 		case bytecode.OP_INDEX_SET:
-			if l.property.read != 0 && sp == 3 {
-				l.ops = append(l.ops, registerOp{regListPut, stack[1], stack[2], current[code[at]]})
-				at++
-				sp = 1
-				break
-			}
 			if sp != 3 || stack[0] != stack[1] || at+2 != stop || code[at+1] != byte(bytecode.OP_POP) ||
 				base != int(code[at]) || code[pc+20] != byte(bytecode.OP_POP) {
 				return false
@@ -354,9 +315,6 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 	if sp != 0 || base >= 0 && l.edit.kind == 0 {
 		return false
 	}
-	if l.property.name != "" && !l.independentProperty() {
-		return false
-	}
 	if l.edit.kind != 0 {
 		for _, op := range l.ops {
 			if op.kind != fkCallBuiltin && (op.a == bindings[l.edit.dst] || op.b == bindings[l.edit.dst]) {
@@ -465,10 +423,6 @@ func (l *registerLoop) runBatch(vm *VM, frame *StackFrame, pc int) {
 	count := budget / l.ticks
 	if remaining := uint64(last.Int()) - uint64(first.Int()); remaining < uint64(count) {
 		count = int64(remaining) + 1
-	}
-	if l.property.name != "" {
-		l.runProperty(vm, frame, &regs, first.Int(), count)
-		return
 	}
 	if l.edit.kind != 0 && !edit.begin(locals[l.edit.dst], l.edit.kind, int(count)) {
 		return

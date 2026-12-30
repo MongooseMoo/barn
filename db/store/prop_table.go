@@ -59,6 +59,7 @@ func (s *propState) editor() *propEdit {
 	if s.edit == nil || s.edit.frozen.Load() {
 		s.edit = new(propEdit)
 	}
+	s.edit.revision++
 	return s.edit
 }
 
@@ -198,6 +199,25 @@ func (t propTable) find(name string) (string, Property, bool) {
 		}
 	}
 	return "", Property{}, false
+}
+
+// A private leaf address lasts until a put or remove can move its slot,
+// or a clone freezes the edit. Never write through an old address.
+type privateSlot struct {
+	edit     *propEdit
+	revision uint64
+	prop     *Property
+}
+
+func (t propTable) privateSlot(key string) privateSlot {
+	s := t.s
+	if edit := s.edit; edit != nil && !edit.frozen.Load() {
+		if i, ok := s.baseIndex(key); ok {
+			return privateSlot{edit, edit.revision, s.set.privateSlot(edit, i)}
+		}
+		return privateSlot{edit, edit.revision, s.over.privateSlot(edit, key)}
+	}
+	return privateSlot{}
 }
 
 // put stores prop under key. It panics on the zero propTable.

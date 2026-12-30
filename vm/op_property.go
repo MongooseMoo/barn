@@ -53,6 +53,37 @@ func (vm *VM) executeGetPropWide() error {
 	return vm.readPropertySite(nil, true)
 }
 
+// stagedRead performs one whole-slot read after a write, when the ordinary
+// read site was invalidated. Only lists can skip the keyed map machinery.
+func (vm *VM) stagedRead(f *StackFrame, pc int, op bytecode.OpCode) int {
+	if vm.SP == 0 || vm.Peek(0).Type() != types.TYPE_OBJ || vm.Store == nil || vm.Context == nil ||
+		!vm.Context.StoreTxn.CanReusePropertyRead() {
+		return 0
+	}
+	p := f.Program
+	index, end := int(p.Code[pc+1]), pc+2
+	if op != bytecode.OP_GET_PROP {
+		index = index<<8 | int(p.Code[pc+2])
+		end++
+	} else if index == 255 {
+		return 0
+	}
+	if index >= len(p.Constants) || p.Constants[index].Type() != types.TYPE_STR || p.IsBuiltinPropertyConstant(index) || !vm.fastTick() {
+		return 0
+	}
+	v, ok := vm.Context.StoreTxn.CachedProperty(vm.Peek(0).ID(), p.Constants[index].Str(), vm.Context.Programmer)
+	if !ok || (op == bytecode.OP_GET_PROP_KEYED || p.PropertyUses[pc] != nil) && v.Type() != types.TYPE_LIST {
+		vm.Ticks--
+		return 0
+	}
+	if op == bytecode.OP_GET_PROP_KEYED {
+		vm.Push(v)
+	} else {
+		vm.Stack[vm.SP-1] = v
+	}
+	return end
+}
+
 func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 	frame := vm.CurrentFrame()
 	pc := frame.IP - 1
@@ -630,6 +661,9 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 				return err
 			}
 		}
+		if objVal.Type() == types.TYPE_OBJ && txn.CanReusePropertyRead() && txn.WriteCachedProperty(objID, propName, vm.Context.Programmer, value) {
+			return nil
+		}
 	}
 	previous, outcome, errCode, err := txn.WriteLocalProperty(objID, propName, value, vm.checkPropertyWritePerm)
 	switch outcome {
@@ -719,7 +753,7 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 // Wizards and property owners always have access. The wizard flag is read
 // last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyReadPerm(prop dbstore.PropertyView) error {
-	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropRead != 0 {
+	if dbstore.PropertyAllows(prop.Owner, prop.Perms, vm.Context.Programmer, dbstore.PropRead) {
 		return nil
 	}
 	return vm.propertyReadWizard()
@@ -749,7 +783,7 @@ func (vm *VM) propertyWriteWizard() error {
 // Wizards and property owners always have access. The wizard flag is read
 // last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyWritePerm(prop dbstore.PropertyView) error {
-	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropWrite != 0 {
+	if dbstore.PropertyAllows(prop.Owner, prop.Perms, vm.Context.Programmer, dbstore.PropWrite) {
 		return nil
 	}
 	return vm.propertyWriteWizard()

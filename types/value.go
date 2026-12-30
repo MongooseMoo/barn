@@ -314,7 +314,18 @@ func (v Value) Identical(other Value) bool {
 			return false
 		}
 		for i := range a {
-			if !a[i].Identical(b[i]) {
+			// Persistent edits share all unchanged elements. For unboxed
+			// scalars the tag and payload decide identity completely.
+			if a[i].tag != b[i].tag {
+				return false
+			}
+			if a[i].IsInt() {
+				if a[i].n != b[i].n {
+					return false
+				}
+				continue
+			}
+			if a[i] != b[i] && !a[i].Identical(b[i]) {
 				return false
 			}
 		}

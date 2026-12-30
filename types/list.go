@@ -621,6 +621,84 @@ func (v Value) Set(index int, value Value) Value {
 	return listValue(v.sliceList().set(index, value))
 }
 
+// ListEdits allocates short, immutable list versions together. Every Set
+// takes fresh slots. Retaining one result can keep its page alive, so never
+// put references to other pages (or arbitrary heap values) on the page.
+// A writer belongs to one interpreter. Results may be shared freely.
+type ListEdits struct{ page *listEditPage }
+
+type listEditPage struct {
+	headers    [20]sliceList
+	values     [40]Value
+	next, used int
+	size       int
+}
+
+// Set performs one 1-based list edit. As with Value.Set the input stays
+// intact. Invalid indexes, quota failures and values needing the task's
+// finalizer-aware size check decline the instruction.
+func (e *ListEdits) Set(base Value, index int, value Value, limit int) (Value, bool) {
+	if index < 1 || base.MayHoldFinalizable() || value.MayHoldFinalizable() {
+		return None, false
+	}
+	if base.n == 0 {
+		items := base.denseList().elements
+		if index > len(items) {
+			return None, false
+		}
+		if len(items) < 8 {
+			p := e.page
+			if p == nil || p.next == len(p.headers) || p.used+len(items) > len(p.values) {
+				p = new(listEditPage)
+				e.page = p
+			}
+			// A child just built in this page may be stored in its parent.
+			size := listVarOverhead
+			if value.ref != nil {
+				if value.Type() != TYPE_LIST || p.next == 0 || value.ref != unsafe.Pointer(&p.headers[p.next-1]) {
+					goto ordinary
+				}
+				size += p.size
+			} else if value.IsInt() {
+				size += valueVarSize
+			} else {
+				size += cachedValueBytes(value)
+			}
+			end := p.used + len(items)
+			dst := p.values[p.used:end:end]
+			for i, v := range items {
+				if i == index-1 {
+					continue
+				}
+				if v.ref != nil {
+					goto ordinary
+				}
+				if v.IsInt() {
+					size += valueVarSize
+				} else {
+					size += cachedValueBytes(v)
+				}
+				dst[i] = v
+			}
+			if limit > 0 && size > limit {
+				return None, false
+			}
+			dst[index-1] = value
+			s := &p.headers[p.next]
+			p.next++
+			p.used, p.size = end, size
+			s.elements = dst
+			s.finalizableInitial = finalizableNone
+			return listValue(s), true
+		}
+	} else if index > base.listLength() {
+		return None, false
+	}
+ordinary:
+	v := base.Set(index, value)
+	return v, limit <= 0 || ValueBytes(v) <= limit
+}
+
 // Append returns a new list with value appended (COW).
 func (v Value) Append(value Value) Value {
 	return listValue(v.sliceList().append(value))

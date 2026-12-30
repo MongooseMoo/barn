@@ -14,7 +14,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-func TestPropertyRange(t *testing.T) {
+func TestPropertyAssignmentsStayInInterpreter(t *testing.T) {
 	for _, tc := range []struct{ setup, body string }{
 		{"", "x=#0.foo;"},
 		{"", "#0.foo=i;"},
@@ -40,8 +40,8 @@ func TestPropertyRange(t *testing.T) {
 			}
 			var loop registerLoop
 			loop.run(m, f, f.IP)
-			if loop.ticks == 0 || f.Locals[loop.next].Int() != 31 {
-				t.Fatal("remaining assignments did not batch")
+			if f.Locals[loop.next].Int() != 2 {
+				t.Fatal("range optimizer skipped property accesses")
 			}
 		})
 	}
@@ -198,6 +198,16 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"property alias", "o=#0; #0.foo=#1; for i in [1..3] o=o.foo; endfor return o;", false},
 		{"property map", "for i in [1..1800] #0.m[1]=i; endfor return #0.m;", false},
 		{"property changing source", "x=0; for i in [1..1800] #0.foo=x; x=i; endfor return #0.foo;", false},
+		{"observed writes", "s=0; for i in [1..1800] #0.foo=i; s=s+#0.foo; endfor return s;", false},
+		{"alternating receivers", "s=0; for i in [1..1200] o=i%2 ? #1 | #0; o.foo=i; s=s+o.foo; endfor return {s,#1.foo,#0.foo};", false},
+		{"changing names", `s=""; for i in [1..120] n=i%2 ? "east" | "west"; #1.name=n; s=s+#1.name; endfor return s;`, false},
+		{"dynamic writes", `s=0; for i in [1..1200] n=i%2 ? "foo" | "secret"; #0.(n)=i; s=s+#0.(n); endfor return s;`, false},
+		{"dynamic builtin", `o=#1; for i in [1..500] n=i%2 ? "name" | "foo"; o.(n)="here"; endfor return {o.name,o.foo};`, false},
+		{"dynamic expression", `o=#0; n="foo"; for i in [1..500] o.(n)=i+o.(n); endfor return o.foo;`, false},
+		{"staged list bounds", "o=#0; o.foo={1,2}; s=0; for i in [1..600] j=i%3; o.foo[1]=i; s=s+`o.foo[j] ! E_RANGE => 0'; endfor return s;", false},
+		{"nested results and aliases", "o=#0; o.foo={{1,2},{3,4}}; s=0; i=0; while (i<1200) i=i+1; j=1+i%2; before=o.foo; v=(o.foo[j][j]=i); s=s+before[j][j]+o.foo[j][j]+v; endwhile return {s,before,o.foo};", false},
+		{"deep edit", "o=#0; o.foo={{{0,1,2}}}; for i in [1..700] o.foo[1][1][3]=i; endfor return o.foo;", false},
+		{"list edit quota", "o=#0; o.foo={0}; v=1; for i in [1..12] o.foo[1]=v; v={v,v}; endfor return o.foo;", true},
 		{"keyed constant", `o=#0; s=0; for i in [1..1800] s=s+o.m["k"]; endfor return s;`, false},
 		{"keyed missing", "o=#0; for i in [1..1800] v=`o.m[\"absent\"] ! E_RANGE => 21'; endfor return v;", false},
 		{"private override", "x=0; for i in [1..70] x=x+#1.foo; if(i==25) #1.foo=17; endif endfor return x;", false},

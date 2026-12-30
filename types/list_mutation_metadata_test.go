@@ -6,6 +6,43 @@ import (
 	"testing"
 )
 
+func TestListEditsRetainIndependentVersions(t *testing.T) {
+	var edits ListEdits
+	var versions []Value
+	list := NewList2(NewInt(1), NewList2(NewInt(0), NewInt(3)))
+	size := ValueBytes(list)
+	for i := range 100 {
+		versions = append(versions, list)
+		child, ok := edits.Set(list.Get(2), 1, NewInt(int64(i+1)), size)
+		if !ok {
+			t.Fatal("child")
+		}
+		next, ok := edits.Set(list, 2, child, size)
+		if !ok || ValueBytes(next) != size {
+			t.Fatal("parent")
+		}
+		list = next
+	}
+	for i, old := range versions {
+		if old.Get(2).Get(1) != NewInt(int64(i)) {
+			t.Fatal("mutated version", i)
+		}
+	}
+	if _, ok := edits.Set(list, 2, list.Get(2), size-1); ok {
+		t.Fatal("quota")
+	}
+	for n := 1; n <= 10; n++ {
+		base := NewList(make([]Value, n))
+		for index := 0; index <= n+1; index++ {
+			v := NewInt(17)
+			got, ok := edits.Set(base, index, v, 0)
+			if ok != (index > 0 && index <= n) || ok && !got.Identical(base.Set(index, v)) {
+				t.Fatalf("length %d index %d", n, index)
+			}
+		}
+	}
+}
+
 func TestInlineListsKeepFinalizableMetadata(t *testing.T) {
 	integer := NewInt(1)
 	anonymous := NewAnon(9)

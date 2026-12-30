@@ -20,6 +20,14 @@ var propertyWriteBenchWorkloads = []struct {
 	// Every write after the first is elided: the slot already holds 7.
 	{"same_value_100k", "for i in [1..100000]; #0.bp_w = 7; endfor; return #0.bp_w;"},
 	{"dynamic_100k", `for i in [1..100000]; #0.("bp_w") = i; endfor; return #0.bp_w;`},
+	{"name_100k", `s=#0.name; for i in [1..100000] #0.name=s; endfor return #0.name;`},
+	{"new_read_100k", `add_property(#0,"fresh",0,{#0,"rw"}); for i in [1..100000] x=#0.fresh; endfor return x;`},
+	{"new_write_100k", `add_property(#0,"fresh",0,{#0,"rw"}); for i in [1..100000] #0.fresh=i; endfor return #0.fresh;`},
+	{"indexed_100k", `#0.bp_w={0,0}; for i in [1..100000] #0.bp_w[2]=i; endfor return #0.bp_w;`},
+	{"nested_100k", `#0.bp_w={0,{0,0}}; for i in [1..100000] #0.bp_w[2][1]=i; endfor return #0.bp_w;`},
+	{"observe_100k", `s=0; for i in [1..100000] #0.bp_w=i; s=s+#0.bp_w; endfor return s;`},
+	{"changing_50k", `o=#0; s=0; for i in [1..50000] n=i%2 ? "bp_w" | "bp_m"; o.(n)=i; s=s+o.(n); endfor return s;`},
+	{"alias_30k", `o=#0; o.bp_w={{0,0},{0,0}}; i=0; s=0; while (i<30000) i=i+1; j=1+i%2; before=o.bp_w; v=(o.bp_w[j][j]=i); s=s+before[j][j]+o.bp_w[j][j]+v; endwhile return s;`},
 }
 
 // BenchmarkPropertyWrite runs each workload in a task snapshot transaction, as

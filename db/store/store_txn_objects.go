@@ -220,6 +220,35 @@ func (tx *StoreTxn) ObjectIsAnonymous(objID types.ObjID) (bool, types.ErrorCode)
 	return obj.anonymous, types.E_NONE
 }
 
+// WriteCachedName uses an existing private scalar write. Test the live
+// programmer flag each time. Non-wizards use the full protection, owner
+// and player checks in the caller.
+func (tx *StoreTxn) WriteCachedName(id, programmer types.ObjID, value types.Value) bool {
+	if tx.lastPropWrite == nil || tx.trackNewReads || tx.diag != nil || value.Type() != types.TYPE_STR {
+		return false
+	}
+	obj := tx.lastPropWrite.named
+	if obj == nil || obj.id != id || !validLiveObject(obj) {
+		return false
+	}
+	if programmer == id {
+		if !obj.flags.Has(FlagWizard) {
+			return false
+		}
+	} else if !tx.IsWizard(programmer) {
+		return false
+	}
+	tx.invalidateObjectBytes()
+	name := value.Str()
+	if obj.name != name {
+		w := tx.staged.scalarWrites[id]
+		w.name = name
+		tx.staged.scalarWrites[id] = w
+	}
+	obj.name, obj.nameVal = name, value
+	return true
+}
+
 func (tx *StoreTxn) SetObjectName(objID types.ObjID, name string) types.ErrorCode {
 	if tx.direct {
 		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.SetObjectName(objID, name) })
@@ -236,6 +265,12 @@ func (tx *StoreTxn) SetObjectName(objID types.ObjID, name string) types.ErrorCod
 	write.name = name
 	tx.resourceAccess(ConflictScalar, objID, "", true)
 	lazySet(&st.scalarWrites, objID, write)
+	if !tx.live() && tx.diag == nil && !tx.trackNewReads {
+		if tx.lastPropWrite == nil {
+			tx.lastPropWrite = &lastPropWriteCache{}
+		}
+		tx.lastPropWrite.named = obj
+	}
 	return types.E_NONE
 }
 
