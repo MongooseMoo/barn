@@ -550,7 +550,7 @@ func (tx *StoreTxn) rebaseMapKeyWritesLocked(writes *writeSet) types.ErrorCode {
 			if st.faultSkipReplay() {
 				continue
 			}
-			next, valid := st.replay(prop.value)
+			next, valid := st.replay(prop.value, tx.publishedBytesWithin)
 			if !valid {
 				return types.E_INVARG
 			}

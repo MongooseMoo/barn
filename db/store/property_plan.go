@@ -199,7 +199,7 @@ func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, 
 	if err := check(prop.View(rk.name)); err != nil {
 		return types.None, true, err
 	}
-	if !st.acceptProjection(prop.value, value, limit) {
+	if !st.acceptProjection(prop.value, value, limit, tx.ValueBytesWithin) {
 		return types.None, false, nil
 	}
 	tx.clearLastPropWrite()
@@ -217,7 +217,7 @@ func (tx *StoreTxn) WriteProjected(id types.ObjID, name string, p *slotop.Plan, 
 	return prop.value, true, nil
 }
 
-func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bool {
+func (st *mapKeyState) acceptProjection(before, value types.Value, limit int, within sizeCheck) bool {
 	op := *st.pending
 	var ok bool
 	op.limit = limit
@@ -241,7 +241,7 @@ func (st *mapKeyState) acceptProjection(before, value types.Value, limit int) bo
 	}
 	// In non-debug MOO a failed expression can flow into a setter as
 	// an error value. Accept only a result the operation actually produced.
-	if expected, valid := op.apply(before); !valid || !expected.Identical(value) {
+	if expected, valid := op.apply(before, within); !valid || !expected.Identical(value) {
 		return false
 	}
 	st.pending = nil
@@ -336,7 +336,7 @@ func (st *mapKeyState) cancelEntryEdits() bool {
 	return true
 }
 
-func (op projection) apply(v types.Value) (types.Value, bool) {
+func (op projection) apply(v types.Value, within sizeCheck) (types.Value, bool) {
 	var next types.Value
 	switch op.plan.Kind {
 	case slotop.Add, slotop.Subtract:
@@ -354,7 +354,7 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 		}
 		if op.plan.Kind == slotop.SetAdd {
 			if found != 0 {
-				return v, op.fits(v)
+				return v, op.fits(v, within)
 			}
 			next = v.Append(op.arg)
 		} else if found != 0 {
@@ -385,7 +385,7 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 			return types.None, false
 		}
 		inner = inner.MapSet(op.second, op.value)
-		if !op.fits(inner) {
+		if !op.fits(inner, within) {
 			return types.None, false
 		}
 		next = v.MapSet(op.arg, inner)
@@ -396,7 +396,7 @@ func (op projection) apply(v types.Value) (types.Value, bool) {
 		observed, ok := op.predicate(v)
 		return v, ok && (observed == op.present || isolationprobe.Fault("predicate-revalidate"))
 	}
-	return next, op.fits(next)
+	return next, op.fits(next, within)
 }
 
 // sum adds or subtracts two numbers of one type. Rounding depends on the
@@ -430,17 +430,27 @@ func (op projection) trims(v types.Value) bool {
 		op.arg.Int() >= 0 && op.arg.Int() <= int64(v.Len())
 }
 
-func (op projection) fits(v types.Value) bool {
-	return op.limit <= 0 || (!v.MayHoldFinalizable() && types.ValueBytes(v) <= op.limit)
+// sizeCheck reports whether a value that can hold WAIFs is at most limit bytes
+// in one view of the store. A nil sizeCheck, or one that cannot tell, refuses.
+type sizeCheck func(v types.Value, limit int) bool
+
+func (op projection) fits(v types.Value, within sizeCheck) bool {
+	switch {
+	case op.limit <= 0:
+		return true
+	case !v.MayHoldFinalizable():
+		return types.ValueBytes(v) <= op.limit
+	}
+	return within != nil && within(v, op.limit)
 }
 
-func (st *mapKeyState) replay(v types.Value) (types.Value, bool) {
+func (st *mapKeyState) replay(v types.Value, within sizeCheck) (types.Value, bool) {
 	if st.pending != nil {
 		return types.None, false
 	}
 	for _, op := range st.ops {
 		var ok bool
-		v, ok = op.apply(v)
+		v, ok = op.apply(v, within)
 		if !ok {
 			return types.None, false
 		}
@@ -455,7 +465,7 @@ func (tx *StoreTxn) projectionsValid(st *mapKeyState, prop Property) bool {
 	if st.pending == nil && len(st.ops) == 0 {
 		return true
 	}
-	_, ok := st.replay(prop.value)
+	_, ok := st.replay(prop.value, tx.publishedBytesWithin)
 	if tx.diag != nil {
 		c := &tx.store.conflicts
 		c.mu.Lock()

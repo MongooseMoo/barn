@@ -520,6 +520,65 @@ func (tx *StoreTxn) ValueBytesWithin(value types.Value, limit int) bool {
 	return tx.checkQuotaValues(one[:], 0, limit)
 }
 
+// publishedBytesWithin reports whether value, merged from the live slot and this
+// transaction's own update, is at most limit bytes once this transaction is
+// published. Only a commit calls it, under its publication locks. A commit that
+// writes a slot holding WAIFs excludes every other one (claimValues), so no WAIF
+// changes between this and the publication. It refuses what it cannot measure,
+// and the task then runs again and measures the list in its own view.
+func (tx *StoreTxn) publishedBytesWithin(value types.Value, limit int) bool {
+	known := true
+	unknown := func() (int, bool) {
+		known = false
+		return 0, true
+	}
+	var sizer types.ValueSizer
+	size := sizer.BytesOnce(value, func(w types.Value) (int, bool) {
+		if !known {
+			return 0, true
+		}
+		live, ok := w.WaifImageAt(tx.store.waifs.domain, tx.store.readTimestamp())
+		if !ok || live.InvalidClass() {
+			return unknown()
+		}
+		// This transaction depends on the layouts it has used. A class it did
+		// not use may have changed since the WAIF was last reconciled.
+		layout := tx.usedWaifLayout(w.Class())
+		if layout == nil {
+			return unknown()
+		}
+		image := tx.waifs[w.WaifIdentity()]
+		var bytes int
+		switch {
+		case image == nil || image.staged == nil:
+			if live.Layout() != layout {
+				return unknown()
+			}
+			bytes, ok = live.ShallowBytes(layout.OverflowSlots())
+		case image.checkedClass != layout || len(image.projection) != 0 || live.Timestamp() != image.base.Timestamp():
+			return unknown() // the published image merges two updates
+		default:
+			bytes, ok = types.WaifShallowBytes(image.staged, layout.OverflowSlots())
+		}
+		if !ok {
+			return unknown() // it holds another WAIF
+		}
+		return bytes, true
+	}, nil)
+	return known && size <= limit
+}
+
+// usedWaifLayout returns the layout this transaction reconciled class's WAIFs
+// with, or nil.
+func (tx *StoreTxn) usedWaifLayout(class types.ObjID) *types.WaifLayout {
+	for _, image := range tx.waifs {
+		if image.checkedClass != nil && image.class() == class {
+			return image.checkedClass
+		}
+	}
+	return nil
+}
+
 // EditedValueBytesWithin checks a list insertion, list replacement or MapSet.
 // index is None for insertion and the original subscript for replacement.
 func (tx *StoreTxn) EditedValueBytesWithin(base, result, index, added types.Value, limit int) bool {
