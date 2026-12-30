@@ -3,8 +3,33 @@ package admission
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestIdleRetryWaitDoesNotConsumeServiceOrQuantum(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New(Options{Limit: 1})
+		owner := c.TryEnter(Key{Principal: 1, Class: Background})
+		owner.Start()
+		time.Sleep(time.Millisecond)
+		resume := owner.Idle()
+		input := c.TryEnter(Key{Principal: 2, Class: Input})
+		input.Start()
+		time.Sleep(time.Second)
+		input.Finish()
+		resume()
+		time.Sleep(2 * time.Millisecond)
+		owner.Waited(time.Millisecond)
+		if used := owner.elapsed(); used != 3*time.Millisecond {
+			t.Errorf("quantum used = %v, want 3ms", used)
+		}
+		owner.Finish()
+		if got := c.Snapshot(); got.Service != time.Second+2*time.Millisecond || got.GateWait != time.Millisecond {
+			t.Fatalf("charged the same second twice or lost the gate wait: %+v", got)
+		}
+	})
+}
 
 // While a permit's owner waits for another task, only work that somebody waits for
 // may use the permit. The owner goes on without asking for it again.

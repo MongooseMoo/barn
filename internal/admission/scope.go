@@ -129,6 +129,7 @@ func (s *Scope) Idle() (busy func()) {
 	}
 	c := s.controller
 	borrowed := s.reservation.borrowed
+	waiting := time.Now()
 	c.mu.Lock()
 	c.standing++
 	// A borrower that starts waiting cannot fill a standing slot itself.
@@ -145,6 +146,12 @@ func (s *Scope) Idle() (busy func()) {
 			c.dispatchLocked()
 		}
 		c.mu.Unlock()
+		// The permit was available to other work. Charge neither service
+		// nor quantum to this owner for the retry wait. Gate waits are
+		// reported separately and do not include this interval.
+		if !s.started.IsZero() {
+			s.started = s.started.Add(time.Since(waiting))
+		}
 	}
 }
 

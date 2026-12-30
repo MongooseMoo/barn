@@ -53,7 +53,9 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 ## Next step
 
-Compare the two fixes against unchanged #2697 on node2 and locally. Check the pinned Elle histories and counters in /tmp/gp1230/elle. Keep admission waits and delivery failures visible.
+Compare history and ordinary permit fixes against unchanged #2697 on node2 and locally. Check the pinned Elle histories and counters in /tmp/gp1230/elle. Measure the subsequent retry accounting fix separately. The WSL command now uses Windows Git for drive-letter worktrees because Linux Git reported a nonexistent path containing /C:/ for both Windows checkouts. The four comparison tests passed.
+
+The two retry-key waits (db/store/store_retry_keys.go lines 153 and 286) call Scope.Idle via engine/task_runtime.go line 250. The execution clock kept running during both waits. TestIdleRetryWaitDoesNotConsumeServiceOrQuantum showed 2.002 seconds billed for 1.002 seconds of service and 1.003 seconds of quantum used for 3 ms of activity. internal/admission/scope.go now moves the segment start ahead by the wait duration. The five idle and pause tests passed 25 times. This change preserves the separate gate wait report.
 
 The new scripts/bench_goodput.py cluster command completed the 16-only node2 comparison on pinned inputs. Before the sweep changes and at #2697 respectively, rates were 559 and 622/s, p99.9 323.82 and 896.66 ms, sweep service 0 and 2624.79 ms, overdue 2453 and 1402. No measured command failed. This separates the large latency spikes from the throughput drop. The WSL history-only profile had 917/s, 263.95 ms p99.9, 472.44 ms sweep service and 4692 overdue. The sweep barrier accounted for 1.17 CPU seconds across the entire profiled process. Retain the raw logs privately. Report sweep service per window in the numeric output as well. The parser's 30 tests and comparison's 3 tests passed.
 
