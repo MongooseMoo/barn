@@ -165,6 +165,7 @@ def measure(binaries, world, out, args):
                 if diagnose:
                     (out / "census-after.json").write_bytes(get(debug + "/debug/conflict-census"))
                     (out / "vars.json").write_bytes(get(debug + "/debug/vars"))
+                    (out / "timelines.json").write_bytes(get(debug + "/debug/task-timelines"))
         finally:
             process.kill()  # the world it wrote is thrown away, so there is nothing to save
             process.wait()
