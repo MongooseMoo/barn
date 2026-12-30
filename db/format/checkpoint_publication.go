@@ -50,7 +50,8 @@ func sameCheckpointFile(current, hashed os.FileInfo) bool {
 // one.
 func publishCheckpointFile(outPath, tempPath string, fs checkpointIO) error {
 	if err := fs.rename(tempPath, outPath); err != nil {
-		return fmt.Errorf("publish checkpoint (staged database %s): %w", tempPath, err)
+		//lint:ignore ST1005 Toast logs this text for the same failure, and the conformance suite checks it.
+		return fmt.Errorf("Renaming temporary dump file (%s): %w", tempPath, err)
 	}
 	isolationprobe.Pause(isolationprobe.CheckpointDatabaseRenamed, outPath, tempPath)
 	if err := fs.syncDirectory(outPath); err != nil {

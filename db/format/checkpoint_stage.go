@@ -99,7 +99,10 @@ func beginCheckpoint(outPath, tempPath string) (*Checkpoint, error) {
 	} else {
 		// An older Barn made its saved copies hard links, so a file it left here
 		// can be the one just recovered to outPath. Never truncate it.
-		if err = os.Remove(tempPath); err == nil || errors.Is(err, os.ErrNotExist) {
+		if info, statErr := os.Lstat(tempPath); statErr == nil && info.Mode().IsRegular() {
+			err = os.Remove(tempPath)
+		}
+		if err == nil {
 			file, err = os.Create(tempPath)
 		}
 	}
