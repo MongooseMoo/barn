@@ -9,7 +9,8 @@ from bench_httpd import edited, pin, point, saved_at, sentences, uncaught  # noq
 
 
 def one_run(goodput, failed=0):
-    return {"16": {"goodput": goodput, "p50_ms": goodput / 10, "p99_ms": goodput * 2, "failed": failed}}
+    return {"16": {"goodput": goodput, "p50_ms": goodput / 10, "p99_ms": goodput * 2, "failed": failed,
+                   "server_cpu_s": 40.0, "server_cpu_wait_s": 2.0}}
 
 
 class WorldTests(unittest.TestCase):
@@ -47,7 +48,8 @@ class EditTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     def test_point_takes_medians_and_adds_failures(self):
         row = point([one_run(30, 1), one_run(10), one_run(20, 2)], (16,))["16"]
-        self.assertEqual(row, {"goodput": 20, "p50_ms": 2.0, "p99_ms": 40, "failed": 3, "goodput_runs": [30, 10, 20]})
+        self.assertEqual(row, {"goodput": 20, "p50_ms": 2.0, "p99_ms": 40, "failed": 3,
+                               "server_cpu_s": 40.0, "server_cpu_wait_s": 2.0, "goodput_runs": [30, 10, 20]})
 
     def test_sentences_compare_two_sides(self):
         text = sentences({"base": point([one_run(20)], (16,)), "head": point([one_run(30)], (16,))})

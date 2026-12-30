@@ -122,6 +122,18 @@ def edited(world, edits, target):
     return target
 
 
+def cpu_seconds(pid):
+    """Seconds the threads of a process ran, and seconds they were ready but waited for a CPU."""
+    ran = waited = 0
+    for stat in Path(f"/proc/{pid}/task").glob("*/schedstat"):
+        try:
+            now = stat.read_text().split()
+        except OSError:  # the thread ended
+            continue
+        ran, waited = ran + int(now[0]), waited + int(now[1])
+    return ran / 1e9, waited / 1e9
+
+
 def on(cpus):
     return lambda: os.sched_setaffinity(0, cpus)
 
@@ -152,18 +164,23 @@ def measure(binaries, world, out, args):
                 diagnose = args.diagnose and level == max(args.clients)
                 if diagnose:
                     (out / "census-before.json").write_bytes(get(debug + "/debug/conflict-census"))
+                before = cpu_seconds(process.pid)
                 load = subprocess.Popen([str(binaries / "barn_httpload"), "--url", f"http://127.0.0.1:{HTTP}",
                                          "--clients", str(level), "--warmup", f"{args.warmup}s", "--measure", f"{args.measure}s"],
                                         stdout=subprocess.PIPE, text=True, preexec_fn=on(clients))
                 if diagnose:  # one profile after the other, both inside the measured time
                     time.sleep(args.warmup)
                     half = max(1, args.measure // 2)
+                    for number in range(8):
+                        (out / f"goroutines-{number}.txt").write_bytes(get(debug + "/debug/pprof/goroutine?debug=2"))
                     (out / "cpu.pprof").write_bytes(get(f"{debug}/debug/pprof/profile?seconds={half}", half + 60))
                     (out / "moo.pprof").write_bytes(get(f"{debug}/debug/pprof/moo?seconds={half}", half + 60))
                 text, _ = load.communicate(timeout=args.warmup + args.measure + 90)
                 if load.returncode:
                     raise RuntimeError(f"barn_httpload exited with {load.returncode}")
                 results[str(level)] = json.loads(text)
+                ran, waited = (now - then for now, then in zip(cpu_seconds(process.pid), before))
+                results[str(level)] |= {"server_cpu_s": round(ran, 1), "server_cpu_wait_s": round(waited, 1)}
                 if diagnose:
                     (out / "census-after.json").write_bytes(get(debug + "/debug/conflict-census"))
                     (out / "vars.json").write_bytes(get(debug + "/debug/vars"))
@@ -184,6 +201,8 @@ def point(runs, levels):
     for level in map(str, levels):
         rows = [run[level] for run in runs]
         medians[level] = {field: statistics.median(row[field] for row in rows) for field in ("goodput", "p50_ms", "p99_ms")}
+        for field in ("server_cpu_s", "server_cpu_wait_s"):
+            medians[level][field] = statistics.median(row[field] for row in rows)
         medians[level]["failed"] = sum(row["failed"] for row in rows)
         medians[level]["goodput_runs"] = [row["goodput"] for row in rows]
     return medians
@@ -197,6 +216,7 @@ def sentences(points):
             row = levels[level]
             lines.append(f"{side}, {level} clients: {row['goodput']:.0f} correct pages a second, p50 {row['p50_ms']:.1f} ms, "
                          f"p99 {row['p99_ms']:.1f} ms, {row['failed']} failed. "
+                         f"The server ran {row['server_cpu_s']:.0f} CPU seconds and waited {row['server_cpu_wait_s']:.0f} for a CPU. "
                          f"Runs: {', '.join(f'{value:.0f}' for value in row['goodput_runs'])}.")
         if len(points) == 2 and points["base"][level]["goodput"]:
             lines.append(f"head serves {points['head'][level]['goodput'] / points['base'][level]['goodput']:.2f} times "
