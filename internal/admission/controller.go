@@ -210,6 +210,7 @@ type Controller struct {
 	queue                          []*Request
 	active                         int
 	standing                       int // active segments that wait for another task
+	borrowed                       int // awaited segments granted in place of standing ones
 	preempted                      int // yielded segments awaiting readmission
 	background                     int // active and preempted segments that drain first
 	paused                         int
@@ -241,6 +242,7 @@ type Reservation struct {
 	weight, classWeight float64
 	resume              bool
 	began, since        uint64
+	borrowed            bool
 	finished            bool
 }
 type Stats struct {
@@ -532,11 +534,18 @@ func (c *Controller) pauseHoldsLocked(key Key, resume bool) bool {
 	return c.paused != 0 && !resume && (key.drainsFirst() || c.inputHeld != 0)
 }
 
+// freeLocked reports ordinary capacity. A borrower occupies its lender's
+// slot, not the next ordinary slot to be released. Once a lender resumes,
+// its borrower counts against the limit until a slot becomes available.
+func (c *Controller) freeLocked() bool {
+	return c.active-min(c.standing, c.borrowed) < c.options.Limit
+}
+
 // heldLocked reports whether a request may not have a permit now, whatever its
 // principal. A permit whose owner waits for another task serves awaited work.
 // Other work would only become one more open transaction.
 func (c *Controller) heldLocked(key Key, resume bool) bool {
-	room := c.active < c.options.Limit || key.awaited() && c.active-c.standing < c.options.Limit
+	room := c.freeLocked() || key.awaited() && c.active-c.standing < c.options.Limit
 	return !room || c.pauseHoldsLocked(key, resume)
 }
 
@@ -719,6 +728,10 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 		cw = float64(c.options.BackgroundWeight)
 	}
 	r := &Reservation{c: c, key: key, estimate: p.estimate[cl], weight: w, classWeight: cw, resume: resume}
+	if key.awaited() && !c.freeLocked() {
+		r.borrowed = true
+		c.borrowed++
+	}
 	p.reserved += float64(r.estimate) / w
 	p.classes[cl].reserved += float64(r.estimate) / cw
 	c.sequence++
@@ -836,7 +849,7 @@ func (c *Controller) PrincipalService(key Key) time.Duration {
 func (c *Controller) Free() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active < c.options.Limit && c.paused == 0
+	return c.freeLocked() && c.paused == 0
 }
 
 // Finish replaces the dispatch estimate with measured execution occupancy.
@@ -924,6 +937,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 		}
 	}
 	c.active--
+	if r.borrowed {
+		c.borrowed--
+	}
 	if c.active+c.preempted == 0 {
 		close(c.idle)
 	}

@@ -128,13 +128,22 @@ func (s *Scope) Idle() (busy func()) {
 		return func() {}
 	}
 	c := s.controller
+	borrowed := s.reservation.borrowed
 	c.mu.Lock()
 	c.standing++
+	// A borrower that starts waiting cannot fill a standing slot itself.
+	if borrowed {
+		c.borrowed--
+	}
 	c.dispatchLocked()
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		c.standing--
+		if borrowed {
+			c.borrowed++
+			c.dispatchLocked()
+		}
 		c.mu.Unlock()
 	}
 }

@@ -67,6 +67,55 @@ func TestIdlePermitServesAwaitedWorkOnly(t *testing.T) {
 	}
 }
 
+// Lending one slot must not take away an unrelated slot when it comes
+// free. Otherwise a stream of inputs can keep every delivery out of service.
+func TestIdleLoanLeavesOtherPermitsAvailable(t *testing.T) {
+	c := New(Options{Limit: 2})
+	owner := c.TryEnter(Key{Principal: 1, Class: Background})
+	other := c.TryEnter(Key{Principal: 2, Class: Background})
+	busy := owner.Idle()
+	input := c.TryEnter(Key{Principal: 3, Class: Input})
+	if input == nil {
+		t.Fatal("input did not borrow the waiting owner's permit")
+	}
+	delivery := c.Enqueue(Key{Principal: 4, Class: Background})
+	other.Finish()
+	var r *Reservation
+	select {
+	case r = <-delivery.Ready():
+	default:
+		t.Fatalf("delivery could not use the other permit: %+v", c.Snapshot())
+	}
+	if c.Free() {
+		t.Fatal("counted the loan twice")
+	}
+	busy()
+	r.Finish(0, 0)
+	if c.Free() {
+		t.Fatal("the loan outlived the owner's wait")
+	}
+	input.Finish()
+	owner.Finish()
+	if !c.Free() || c.Snapshot().Active != 0 {
+		t.Fatalf("after return: %+v", c.Snapshot())
+	}
+}
+
+func TestBorrowerCannotLendItsOwnWaitToBackground(t *testing.T) {
+	c := New(Options{Limit: 1})
+	owner := c.TryEnter(Key{Principal: 1, Class: Background})
+	resume := owner.Idle()
+	input := c.TryEnter(Key{Principal: 2, Class: Input})
+	resume()
+	owner.Finish()
+	finishWait := input.Idle()
+	if c.Free() {
+		t.Fatal("a borrowed segment's own wait made its slot free for unawaited work")
+	}
+	finishWait()
+	input.Finish()
+}
+
 // A pause holds new work back from idle permits as from free ones.
 func TestPauseHoldsIdlePermits(t *testing.T) {
 	c := New(Options{Limit: 1})
