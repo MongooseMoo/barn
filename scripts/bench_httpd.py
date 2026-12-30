@@ -48,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -188,6 +189,10 @@ def measure(binaries, world, out, args):
                 results[str(level)] = json.loads(text)
                 ran, waited = (now - then for now, then in zip(cpu_seconds(process.pid), before))
                 results[str(level)] |= {"server_cpu_s": round(ran, 1), "server_cpu_wait_s": round(waited, 1)}
+                try:
+                    (out / f"pauses-{level}.json").write_bytes(get(debug + "/debug/pauses"))
+                except urllib.error.HTTPError:
+                    pass  # a side from before the report existed
                 if diagnose:
                     (out / "census-after.json").write_bytes(get(debug + "/debug/conflict-census"))
                     (out / "vars.json").write_bytes(get(debug + "/debug/vars"))
