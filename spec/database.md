@@ -430,8 +430,7 @@ dangling anonymous reference in `last_move` of any numbered object the dump
 writes is written as `#-1`.
 
 `db/format/checkpoint.go` writes `<path>.tmp`, syncs it, and publishes it as
-`<path>.new` together with the `.waifids` WAIF identity sidecar through a
-`<path>.new.publication` recovery journal; it never replaces `<path>`. An
+`<path>.new` with one atomic rename; it never replaces `<path>`. An
 ordinary periodic or `dump_database()` checkpoint pauses tasks only for a short
 capture at one store timestamp; the object walk, serialization and publication
 run while tasks continue. Shutdown and panic dumps keep tasks paused through

@@ -1,5 +1,10 @@
 # Jepsen expansion plan
 
+> Since this plan was built, a checkpoint is one file published with one rename.
+> The journal, the WAIF identity sidecar, mixed pairs, the stages between the two
+> renames and the crash during recovery described below no longer exist, and
+> `STAGE_SCHEDULE` in `scripts/jepsen_checkpoint.py` is the current table.
+
 ## Goal
 Plan a substantial improvement to Barn's Jepsen testing with Claude fable 5.2 through the external agents protocol, aimed at finding real correctness defects. Q authorized implementation of the full plan on 2026-11-10 ("build this out fully and completely"); publication rules are unchanged.
 

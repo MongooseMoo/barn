@@ -59,28 +59,26 @@ transactions and witnesses. The observation and journal timestamps establish
 that the check follows all known client work in the generation. Archived
 campaigns without an observation start timestamp retain their original checks.
 
-A checkpoint is a graceful owned SIGTERM whose database/WAIF pair the owner
+A checkpoint is a graceful owned SIGTERM whose database the owner
 verified; the baseline is the ledger read just before it. Every later
-generation starts from a copy of the latest verified pair. Disconnects and
+generation starts from a copy of the latest verified checkpoint. Disconnects and
 timeouts are `:info` unknowns.
 
 The live phase (`--phase-live`, default 60 s; 0 disables it) checkpoints
 while clients continue. A `live-checkpoint` sends SIGALRM, which calls Barn's
 `requestCheckpoint` directly, and is acknowledged only by the `checkpoint
 complete` log record plus the stable digest of the published
-`.new`/`.new.waifids` pair; the next request waits for that (Barn queues one
+`.new`; the next request waits for that (Barn queues one
 request and drops further ones). A `checkpoint-crash` reads the generation's
 rows, sends SIGALRM, waits a seeded random delay (up to 1.5x the last
 checkpoint's duration), stops the owned process (state T), records the frozen
-publication stage from the files (`not-staged`, `staging`,
-`sidecar-prepared`, `journal-published`, `database-renamed`, `both-renamed`,
-`cleanup`), kills it, copies every artifact to `gen-NNN-forensic/`, and
-restarts from the interrupted checkpoint's actual output path in place, with
-its journal, saved generations and sidecar together (or from a copy of the
-unchanged input when no output or journal exists). Before admission, one task
+stage from the files (`staging` while the temporary file exists, else
+`not-staging`), kills it, copies every artifact to `gen-NNN-forensic/`, and
+restarts from the interrupted checkpoint's actual output path in place (or from a copy of the
+unchanged input when no output exists). Before admission, one task
 reads the epoch marker, the queued task count and every recovered row. The
-snapshot oracle then requires: the recovered pair is the one the frozen stage
-permits and equals the unchanged input, the completed checkpoint A or the
+snapshot oracle then requires: the loaded database is that output, or the input
+when there is none, and equals the unchanged input, the completed checkpoint A or the
 pending checkpoint F; for that cut, every write acknowledged before its
 request is present and nothing first sent after A's acknowledgment is; each
 transaction's writes are recovered all or none; an included transaction's
@@ -97,25 +95,21 @@ The stage schedule (`--stages all` or a list of `STAGE_SCHEDULE` steps; needs
 Barn built with `-tags elle`) replaces the fixed and live phases with one
 client phase per step (`--stage-seconds`, default 10). Each generation is
 launched with `BARN_ELLE_CHECKPOINT_STOP` set to its step's point and
-occurrence (occurrence 2 means after one completed live checkpoint, so a
-previous pair exists). Its `stage-crash` requests the checkpoint, waits for
+occurrence (occurrence 2 means after one completed live checkpoint). Its `stage-crash` requests the checkpoint, waits for
 the process's own `checkpoint stop` record and /proc state T, records the
 reached point from that record, then classifies, kills and restarts exactly as
-a `checkpoint-crash`, so the snapshot oracle applies unchanged. The
-`double-crash` step also starts the restarted Barn with a stop between its
-recovery's restore renames, kills it there, keeps that second artifact set in
-`gen-NNN-recovery-forensic/`, and recovers the same files again. `results.json`
+a `checkpoint-crash`, so the snapshot oracle applies unchanged. `results.json`
 `coverage` has one row per step: requested and reached point, stopped state,
 frozen stage, kill exit, recovered cut and verdict; a selected step that was
 not reached, stopped, killed and recovered is incomplete, a record from another
-point or process is invalid, recovery to a cut other than the plan table's or
-a double crash that does not converge is a recovery failure, and unselected
+point or process is invalid, recovery to a cut other than the step's
+is a recovery failure, and unselected
 steps are listed as `not-selected`.
 
 `--control NAME` runs a negative control: its elle fault
 (`BARN_ELLE_FAULT`, every process) and its one stage step. It exits 0 only
 when the run reports the designated witness, and 6 otherwise. The stage controls'
-witnesses are `mixed-pair`, `lost-checkpointed-update` and `duplicate-token`.
+witnesses are `lost-checkpointed-update` and `duplicate-token`.
 The controls without a stage step are `pending-effect-retry`
 (`duplicated-live-retry-effect`), `transport-stall` (`stalled-recovery`), and
 `relationship-reads`, `verb-memo` and `hot-memo-guard`, which need an Elle G2
@@ -136,7 +130,7 @@ Analysis checks each scenario obligation (pause observed as a stopped owned
 PID, SIGKILL observed, verified checkpoint, successful reads and writes of each
 selected family before and after each crash and checkpoint, the next
 generation admitted from the
-expected pair, final observations, progress probes) and each generation's
+expected checkpoint, final observations, progress probes) and each generation's
 runtime log, and exits with one result class:
 
 | Exit | Verdict | Examples |
@@ -169,7 +163,7 @@ suspensions. Each launch reads every plant's held state before admission, then t
 `recycled-reference-valid`, `ran-before-release`, `unexpected-task`,
 `effect-before-release`. Once per campaign the harness flips the saved
 program fingerprint of one planted task in the first graceful checkpoint
-(rewriting the sidecar's digest header) and launches from that pair: Barn must
+and launches from that copy: Barn must
 drop exactly that task with its declared ERROR record and restore the rest
 (`invalid-task-policy`); a deliberately invalid task is not a lost valid task.
 Expectations are pinned on the managed Toast oracle by
@@ -202,7 +196,7 @@ the owned test connections and the owned Barn PID:
 | `truncate-reply` | 8 reply bytes read, then the socket is closed | `:info`, partial raw kept |
 | `slow-reader` | the reply is read 16 bytes at a time, 20 ms apart | `:ok` (or `:info` on timeout) |
 | `pause` | SIGSTOP for 4 s, longer than SocketTransport's 3 s read timeout, then SIGCONT | in-flight replies arrive late |
-| `crash-restart` | `crash` (SIGKILL, relaunch from the verified pair) | as the crash fault |
+| `crash-restart` | `crash` (SIGKILL, relaunch from the verified checkpoint) | as the crash fault |
 
 No client transaction is retried. A stream whose read timed out is never
 reused: the late reader reads it for up to 30 s and journals `late-reply`
@@ -238,7 +232,7 @@ python3 scripts/jepsen_checkpoint.py --analyze jepsen-evidence \
 Evidence: `provenance.json` (binary, configuration, source tree, checker and
 Jepsen jars, fixture and transport hashes, conformance revision, runner, CPU,
 filesystem, parameters), `journal.jsonl` (the adapter journal),
-`lifecycle.jsonl` (each generation's source pair hashes, baseline, recovered
+`lifecycle.jsonl` (each generation's source hash, baseline, recovered
 ledger, server identity, stop/crash results, probes, observations),
 `history.jsonl` (the Jepsen history with raw native replies), `gen-*/` (server
 logs and profile manifests), `gen-NNN.edn` with Elle logs and witnesses,

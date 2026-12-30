@@ -12,10 +12,7 @@
 # With TOAST_LOADABLE_LOG set, the command's output (one `omitted task` line
 # per task left out, then its `wrote` line) is also appended to that file.
 # The converted copy replaces {db}, and Toast writes its own checkpoint to
-# {db}.new. The copy's WAIF identity sidecar is removed: Toast neither reads
-# nor rewrites it, and Barn refuses a database beside a sidecar that does not
-# match it (db/format waif identity sidecar), so one left beside {db} would
-# stop Barn loading what Toast writes there later.
+# {db}.new.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
@@ -37,5 +34,4 @@ else
     "$barn" offline-checkpoint --db "$db" --toast-loadable --log-dir= >&2
 fi
 mv -f "$db.new" "$db"
-rm -f "$db.new.waifids"
 exec "$toast" "${startup[@]}" "$db" "$db.new" -p "$port"

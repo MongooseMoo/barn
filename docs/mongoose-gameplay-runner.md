@@ -81,8 +81,7 @@ pass the operator `/readyz` check before control login; startup, profile, proces
 identity and final input hashes remain in the run manifest. Owned SIGTERM
 shutdown allows up to 90 seconds for Barn's final database dump. A forced stop
 invalidates the cohort. Barn process exit0 alone is insufficient: acceptance
-also requires verified publication of a fresh `.db.new`/`.db.new.waifids` pair,
-a sidecar header matching the database SHA-256, no recovery journal or explicit
+also requires verified publication of a fresh `.db.new`, no explicit
 checkpoint failure, and the owned shutdown log boundary/completion. The signal
 path emits no positive checkpoint-success log. Missing or uncertain evidence
 invalidates the cohort while preserving completed domain results separately.
