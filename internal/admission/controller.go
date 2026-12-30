@@ -609,8 +609,11 @@ func (c *Controller) dispatchLocked() {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
 				if c.overdueLocked(q, p) && p.active < c.options.PrincipalLimit && !c.heldLocked(q.key, q.resume) {
-					if aged == nil || q.since < oldest || (q.since == oldest && p.last < agedLast) {
-						aged, oldest, agedLast = p, q.since, p.last
+					// A queue can hold thousands of old forks. Service since
+					// they came due ends the principal's previous wait.
+					since := max(q.since, p.lastOf(q.key))
+					if aged == nil || since < oldest || (since == oldest && p.last < agedLast) {
+						aged, oldest, agedLast = p, since, p.last
 					}
 				}
 			}
@@ -776,8 +779,8 @@ func (c *Controller) Limit() int { return c.options.Limit }
 
 // AgedOrder returns the indices of candidates eligible for a bounded periodic
 // turn (waited at least Limit grants since due and since their principal's
-// last grant, with at least Limit grants since lastAged), ordered from oldest
-// due first and rotating ties by each principal's last grant.
+// last grant, with at least Limit grants since lastAged), ordered by longest
+// continuous wait and rotating ties by each principal's last grant.
 func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int {
 	if len(keys) == 0 {
 		return nil
@@ -812,7 +815,7 @@ func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int
 		if c.sequence < pLast || c.sequence-pLast < width {
 			continue
 		}
-		out = append(out, candidate{idx: i, due: due, last: pLast})
+		out = append(out, candidate{idx: i, due: max(due, pLast), last: pLast})
 	}
 	c.mu.Unlock()
 	if len(out) == 0 {

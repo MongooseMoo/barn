@@ -186,6 +186,48 @@ func TestBypassBoundedPeriodicTurnRotatesTiesAndPicksOldestRequest(t *testing.T)
 	}
 }
 
+// Long queues must not take every periodic turn by keeping their original
+// due times, even when new work has been bypassed for several pool widths.
+func TestBypassOldBacklogsCannotMonopolizePeriodicTurns(t *testing.T) {
+	const width = 2
+	c := New(Options{Limit: width})
+	cheap := Key{Principal: 1, Class: Input}
+	holder, _ := c.Acquire(t.Context(), cheap)
+	defer holder.Finish(0, 0)
+	for _, id := range []int64{10, 20, 30} {
+		r, _ := c.Acquire(t.Context(), Key{Principal: id, Class: Background})
+		r.Finish(time.Second, 0)
+	}
+	running, _ := c.Acquire(t.Context(), cheap)
+	var older []*Request
+	for range 16 {
+		for _, id := range []int64{10, 20} {
+			_, q := c.acquireOrEnqueue(Key{Principal: id, Class: Background}, 0)
+			older = append(older, q)
+		}
+	}
+	delivery := c.Enqueue(Key{Principal: 30, Class: Background})
+	next := c.Enqueue(cheap)
+	for range 4 * width {
+		running.Finish(time.Millisecond, 0)
+		if len(delivery.ready) != 0 {
+			return
+		}
+		if len(next.ready) != 0 {
+			running = <-next.ready
+			next = c.Enqueue(cheap)
+			continue
+		}
+		for _, q := range older {
+			if len(q.ready) != 0 {
+				running = <-q.ready
+				break
+			}
+		}
+	}
+	t.Fatalf("two older backlogs took every periodic turn: %+v", c.Snapshot())
+}
+
 // TestBypassSkipsCancelledAndGrantsNoForkCredit verifies that cancelling an
 // aged request advances to the next oldest eligible request without wasting a
 // turn, and that enqueueing many extra requests gives a principal no extra

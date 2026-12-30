@@ -12,10 +12,55 @@ func visitedWaifs(visit func(func(types.Value))) *types.WaifSet {
 	return set
 }
 
-func definePropertyP(t *testing.T, s *Store, id types.ObjID, value types.Value) {
+func definePropertyP(t testing.TB, s *Store, id types.ObjID, value types.Value) {
 	t.Helper()
 	if ec := s.DirectTxn().DefineProperty(id, "p", NewProperty(value, 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
 		t.Fatal(ec)
+	}
+}
+
+// Four groups of four parked readers share revisions of the same objects.
+// Measure the two calling patterns against the same immutable history.
+func BenchmarkParkedHistoryRoots(b *testing.B) {
+	s := NewStore()
+	const objects = 1024
+	for id := range types.ObjID(objects) {
+		if err := s.Add(NewObject(id, 0)); err != nil {
+			b.Fatal(err)
+		}
+		definePropertyP(b, s, id, types.NewWaif(0, 0))
+	}
+	var readers []*StoreTxn
+	for range 4 {
+		for range 4 {
+			tx := s.BeginSnapshot(0)
+			b.Cleanup(tx.Release)
+			readers = append(readers, tx)
+		}
+		for id := range types.ObjID(objects) {
+			if ec := s.DirectTxn().SetPropertyValue(id, "p", types.NewWaif(0, 0)); ec != types.E_NONE {
+				b.Fatal(ec)
+			}
+		}
+	}
+	for _, mode := range []string{"per-reader", "union"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				roots := types.NewWaifSet(nil)
+				visit := func(value types.Value) { roots.AddReachable(value, true) }
+				if mode == "per-reader" {
+					for _, tx := range readers {
+						tx.VisitSnapshotHistoryValues(visit)
+					}
+				} else {
+					s.VisitSnapshotHistoryValues(readers, visit)
+				}
+				if roots.Len() != 4*objects {
+					b.Fatalf("got %d distinct historical roots, want %d", roots.Len(), 4*objects)
+				}
+			}
+		})
 	}
 }
 

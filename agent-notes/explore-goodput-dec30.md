@@ -1,6 +1,6 @@
 <!-- codex-stop: 01a2c820-a325-7210-8f8a-8fdcd7b26218 -->
-- [ ] Identify the cause with matched workload comparisons.
-- [ ] Fix the verified problems and cover them with regressions.
+- [x] Identify the cause with matched workload comparisons. | Evidence: A failed master run in WSL reproduced all 553 quota failures at the delivery fork. Isolated permit and sweep comparisons, four failing regression cases and the node2 pair below distinguish backlog, sweep cost and command throughput. The fraction of the original slowdown attributable to each is uncertain.
+- [x] Fix the verified problems and cover them with regressions. | Evidence: Store, live sweep, command completion and scheduler regressions passed, including 25 repetitions of the admission cases. See the measurements for remaining backlogs and the invalid direct workload.
 - [x] Make before/after measurement easy and verify the results. | Evidence: The local and cluster commands ran against the pinned files. The runner emitted medians on valid pairs, retained failures and returned 1 for invalid comparisons.
 - [x] Establish the goodput comparison on recent master. | Evidence: Replayed scripts/goodput_series.py on 39 matching points through run 52724176106. The last 20 vs 4 medians were 930 vs 937 commands/s and 93.65 vs 119.74 ms p99 at 16 players.
 - [x] Trace changes and failed cohorts, separating evidence from hypotheses. | Evidence: Compared five-sample logs for runs 52717661165 and 52724176106, the quota traceback in 52802525563 and nine earlier failure archives. Traced the queue check and admission rules below.
@@ -11,6 +11,38 @@
 Explore the goodput drop, isolate and repair its causes, and simplify repeat measurements.
 
 ## State
+
+Final matched comparison in .tmp/gp-rotated on node2, one pair of runs with 1 then 16 players. The two builds used identical fixture pins, profile and settings. No measured command failed on either build.
+
+| Players | Metric | Unchanged master | Fixed |
+| --- | --- | ---: | ---: |
+| 1 | commands/s | 380 | 430 |
+| 16 | commands/s | 676 | 802 |
+| 16 | p50 ms | 12.94 | 14.19 |
+| 16 | p99 ms | 153.05 | 89.52 |
+| 16 | p99.9 ms | 1010.20 | 245.52 |
+| 16 | completed delivery forks | 2981 | 6708 |
+| 16 | overdue delivery forks | 3020 | 454 |
+| 16 | uncaught events | 4 | 36 |
+| 16 | deferred sweep service ms | 3711.75 | 0 |
+
+16-player goodput rose 18.6% (1.19 times), overdue deliveries fell 85.0% and p50 rose 9.7%. All 15 sweep requests gave up on the corrected build at 16. This pair does not establish a durable gain or isolate the effect of completed sweeps. The result on this machine is separate from the dedicated series runner.
+
+The final runtime fixes ordinary permits blocked by borrowers, retry wait time charged as execution, a second comparison across players overriding the class weights, and periodic turns monopolized by old backlogs. Deferred GC collects the union of revisions needed by parked readers. During the direct WSL run that failed before the last change, all 1,075 failed commands had quota errors. The next two direct runs had zero command failures and 907 and 959 successful commands/s (median 933/s) with p99.9 245.49 and 193.77 ms. Delivery completions were 6,720 and 7,758 with 576 and 1,183 overdue. None of the 29 attempts reached the sweep barrier. The invalid run supplies no throughput baseline.
+
+Final isolation evidence under /tmp/gp1230/elle-rotated has six true verdicts, no errors, 40 rounds each on seeds 412, 395 and 396, two retry reservations on each seed and 4, 1 and 10 hot renewals respectively. The full suite with deliberately broken controls is separate, described below.
+
+### Earlier comparisons
+
+The local fixes preserve quota enforcement, sweep eligibility, separate input and continuation ranking and command deadlines. Before changing periodic turns, the node2 comparison in .tmp/gp-mixed ran the pinned 1 then 16 workload once per build. All measured commands passed. One player ran at 386 vs 383/s. At 16 players the results were 785 vs 780/s (down 0.6%), p50 12.12 vs 14.44 ms, p99 94.01 vs 103.51 ms, p99.9 958 vs 254.96 ms, completed delivery forks 4,434 vs 5,865 and overdue 2,432 vs 1,046 (down 57%). Uncaught events were 26 vs 44, separate from failed commands. The baseline did 2297.29 ms of sweep service and the corrected build gave up on all 15 attempts in this window. No inference about completed sweep cost from this pair.
+
+In /tmp/gp1230/mixed, both WSL samples on the scheduler before the periodic turn change passed (605 and 596/s with one player, 1044 and 977/s with 16). The 16-player median was 1010.5/s, p99 75.635 ms, p99.9 222.7 ms and 4,485 overdue. Both windows had 15 sweep attempts and none completed. In the first run #249 had 53 delivery completions and 856 overdue. These results do not establish sustained recovery or elimination of quota failures.
+
+The root microbenchmark compares calling patterns on the same build, with 16 parked readers in four groups, 1,024 objects and 4,096 distinct historical roots. Five 300 ms Windows samples had median 3.077379 ms per-reader vs 1.084115 ms union (2.84 times faster), 255 vs 80 allocations. Run with `go test ./db/store -run '^$' -bench '^BenchmarkParkedHistoryRoots$' -benchmem -benchtime=300ms -count=5`.
+
+For a direct comparison from this Windows worktree run `python scripts/bench_goodput.py cluster --node node2 --base ../gp-master-1230 --runs 1`. In WSL use `python3 scripts/bench_goodput.py local --base ../gp-master-1230 --runs 1`. Leave off `--runs 1` for the workflow round count. Use `--diagnose` separately. Both builds use the calling checkout's pinned fixtures and profile.
+
+### Intermediate builds
 
 The first mixed pair on node2 measured base 336 and 529/s, head 360 and 560/s, p99.9 845.64 vs 517.27 ms and 2,009 vs 1,543 deliveries overdue at 16. The WSL pair in /tmp/gp1230/paired is invalid. The baseline had one late who at the 10-second deadline (task 2136496050) and the head passed at 442 and 640/s. A separate checker was active in WSL. No medians were printed and the runner exited 1. Both comparisons use the first two repairs. Keep the later service accounting measurement distinct.
 
@@ -44,9 +76,9 @@ The alarm uses p99 at 16, p50 at one and 16-player goodput (scripts/goodput_seri
 
 ## Surprises
 
-The WSL baseline in /tmp/gp1230/final also had one failed command, this time #2 say, task 2136495838, timeout after synchronous return. Both runs had 1 then 16 players. Do not credit a late result or use either pair for a goodput delta. Current master did not retain a timeline in either report.
+The two baseline samples in /tmp/gp1230/final both failed. The first had a late #2 say, task 2136495838. The second had 553 E_QUOTA failures (533 say and 20 look, all at #5959::_head), with 4,952 overdue. As with the earlier WSL pair, keep these out of the goodput comparison.
 
-Pinned checker evidence in /tmp/gp1230/elle includes 42 manifests, histories, logs and negative witnesses. results.json has 62 records and no errors. 14 histories accepted, 46 deliberate violations rejected, healthy lifecycle passed and damaged lifecycle rejected. Seed 412, 395 and 396 coverage respectively included 12, 6 and 10 hot renewals and 2 retry reservations each. The checker started with the parked history and ordinary permit fixes, before the later accounting and class comparison edits.
+Pinned checker evidence in /tmp/gp1230/elle includes 42 manifests, histories, logs and negative witnesses. results.json has 62 records and no errors. 14 histories accepted, 46 deliberate violations rejected, healthy lifecycle passed and damaged lifecycle rejected. Seed 412, 395 and 396 coverage respectively included 12, 6 and 10 hot renewals and 2 retry reservations each. The checker started with the parked history and ordinary permit fixes, before the later accounting and class comparison edits. The scheduler rerun before the periodic turn change under /tmp/gp1230/elle-mixed passed all six healthy verdicts, 40 rounds per seed with 6, 6 and 9 hot renewals and two reserved retries each.
 
 In run 52802525563 sample 3 all 56 failures (53 say, 3 look) raised E_QUOTA at #5959::_head line 4, reached from _enqueue line 28. The pinned dump puts the delivery fork there. At the end 4,878 such forks were overdue. The 899/s failed cohort is invalid. Private evidence stays on the cluster.
 
@@ -65,9 +97,9 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 ## Repairs and comparisons
 
-First node2 observation with all runtime changes was 437/s and 684/s with 16-player p99.9 472.14 ms, 4,555 completed deliveries, 2,037 overdue and no failed commands. Preserve both samples before comparing medians.
+The intermediate scheduler comparing total service on both sides ran on node2 in .tmp/gp-final. The 16-player rates were 684 and 735/s, with 2,037 and 1,225 overdue.
 
-Both node2 runs passed with a 16-player median of 709.5/s and p99.9 478.475 ms. A WSL run in /tmp/gp1230/weighted on the same runtime failed 4,024 commands, all quota, with 4,987 deliveries overdue and only 726 dispatched. All 15 sweep attempts gave up. Background admission totaled 19m12.867279s for 2,989 entries. The admission counter for intervening grants reached 76,756. #249 had 616 waiting :_head deliveries with zero slices. The synthetic test with equally busy players does not cover this combination.
+Both node2 runs passed with a 16-player median of 709.5/s and p99.9 478.475 ms. A WSL run in /tmp/gp1230/weighted on the same runtime failed 4,024 commands, all quota, with 4,987 deliveries overdue and only 726 dispatched. All 15 sweep attempts gave up. Background admission totaled 19m12.867279s for 2,989 entries. The admission counter for intervening grants reached 76,756. #249 had 616 waiting :_head deliveries with zero slices. The synthetic test with equally busy players does not cover this combination. The second WSL run passed with 906/s and 4,017 overdue. The pair is invalid.
 
 At internal/admission/controller.go line 572, shareWithBackgroundLocked compared the chosen player's total service with another player's input-only or awaited service. In TestWeightedClassesWithCompetingPlayers, 16 players always have both commands and deliveries pending at equal costs. Player 0 saw 376 input turns to 26 background instead of the configured 3 to 1 (README and plans/barn-transaction-scheduling-design.md lines 220–223). Comparing total service on both sides fixed the equal-cost case but failed with mixed costs. With tasks twice as costly for half the players, one got 230 input and 51 background turns. The corrected implementation applies the class weights after principal selection, without comparing principals a second time. That player now gets 210 input and 71 background turns. The busy-player command test still got 374–375 commands per player. The bypass and idle tests passed 25 repetitions.
 
@@ -85,8 +117,18 @@ The two completed samples before the #2697 failure were 836 and 918/s with 16-pl
 
 The repeat subsequently failed in sample 5 with 2,049 failures, 1,948 say and 101 look. All 1,445 retained details show E_QUOTA (1,296 at #5959::_head, 149 at #410:do_say). Delivery first dispatches 2,149, completed 1,644, killed 496, overdue 4,920. Background admission 6,572 entries in 1,059.25 aggregate seconds. The first four 16-player samples were 853, 764, 775 and 722/s.
 
-The WSL comparison uses /tmp/gp1230, matched fixture hashes, 16 workers, 5s warmup and 30s measurement. First merged sample passed with 651 and 945/s, 891.09 ms p99.9, 2,167 overdue and 2085.95 ms sweep service at 16. A background sound lookup failed but the catalog opened and no measured command failed.
+The WSL comparison uses /tmp/gp1230, matched fixture hashes, 16 workers, 5s warmup and 30s measurement. First unchanged master sample passed with 651 and 945/s, 891.09 ms p99.9, 2,167 overdue and 2085.95 ms sweep service at 16. A background sound lookup failed but the catalog opened and no measured command failed.
+
+### Periodic turns
+
+Starting directly at 16 players in /tmp/gp1230/direct16 showed 1,075 quota failures (1,033 at #5959::_head, 42 at #410:do_say) with 3,178 delivery tasks overdue. Other queued forks such as do_say count too. The largest measured bypass grew to 46,516 grants. In TestBypassOldBacklogsCannotMonopolizePeriodicTurns two old backlogs took all four periodic turns despite a third principal waiting. Use the later of due and last relevant service for inter-principal age in both AgedOrder and dispatchLocked. The original principal-wide tie break remains. All bypass and lending tests passed 25 times.
+
+### Direct comparison
+
+The two direct 16-player runs are in /tmp/gp1230/rotated.
+
+The first direct 16-player run with periodic rotation finished at 907/s and 245.49 ms p99.9 with zero failures, 6,720 completed deliveries and 576 overdue (565 for #249). The earlier direct run failed 1,075 commands and had 4,257 completions, 3,178 overdue. Max intervening grants since startup went from 46,516 to 15,954. These two windows had 15 sweep attempts each and none completed. In the repeat with rotation, the maximum gap was 21,172 grants.
 
 ## Next step
 
-Compare the correction for mixed service costs on node2 and WSL against the recorded failures.
+Local implementation and measurement are complete. A longer series that includes completed sweeps would establish how often the backlog recurs. Retain the failed cohorts separately. No push, PR, merge or deployment.
