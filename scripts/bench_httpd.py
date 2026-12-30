@@ -297,7 +297,7 @@ def cluster(args):
     out = (args.out or ROOT / ".tmp" / "bench-httpd" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     stage, work = out / "stage", f"{SHARED}/bench-httpd-{out.name}"
     ssh = ["ssh", "-o", "BatchMode=yes", HEAD]
-    for side, source in (("base", args.base), ("head", ROOT)):
+    for side, source in (("base", args.base), ("head", args.head)):
         if source:
             print(f"building {side} from {source}", flush=True)
             build(source, world, stage / "bin" / side)
@@ -358,6 +358,7 @@ def main():
     there.add_argument("--node", required=True)
     there.add_argument("--cpus", type=int, default=16)
     there.add_argument("--base", type=Path, help="another checkout to compare with")
+    there.add_argument("--head", type=Path, default=ROOT, help="the checkout to measure, this one by default")
     there.add_argument("--head-edits", type=Path, help="JSON list of [old, new] texts to replace in head's copy of the game")
     there.add_argument("--base-edits", type=Path, help="the same for base's copy")
     there.add_argument("--out", type=Path)
