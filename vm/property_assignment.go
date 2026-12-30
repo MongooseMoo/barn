@@ -18,6 +18,9 @@ type propertyAssignment struct {
 	ticks            int64
 	object           byte
 	name             string
+	dynamic          bool
+	nameSlot         byte
+	nameSource       slotop.Operand
 	builtin, discard bool
 	rhs              slotop.Operand
 	path             []propertyIndex
@@ -121,8 +124,19 @@ func (a *propertyAssignment) decode(f *StackFrame, pc int) {
 			}
 		}
 	}
-	if !operand(&a.rhs) || !take(bytecode.OP_DUP) {
+	if !operand(&a.rhs) {
 		return
+	}
+	if !take(bytecode.OP_DUP) {
+		// A dynamic target captures its name before evaluating the RHS.
+		if read >= 0 || !temp(&a.nameSlot) {
+			return
+		}
+		a.nameSource, a.rhs = a.rhs, slotop.Operand{}
+		if !operand(&a.rhs) || !take(bytecode.OP_DUP) {
+			return
+		}
+		a.dynamic = true
 	}
 	for i := len(a.path) - 1; i >= 0; i-- {
 		x := &a.path[i]
@@ -136,21 +150,27 @@ func (a *propertyAssignment) decode(f *StackFrame, pc int) {
 	if !local(bytecode.OP_GET_VAR, a.object) {
 		return
 	}
-	var name int
-	if keyed {
-		name = property(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_KEYED)
+	if a.dynamic {
+		if !local(bytecode.OP_GET_VAR, a.nameSlot) || !take(bytecode.OP_SET_PROP_DYNAMIC) {
+			return
+		}
 	} else {
-		name = property(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE)
+		var name int
+		if keyed {
+			name = property(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_KEYED)
+		} else {
+			name = property(bytecode.OP_SET_PROP, bytecode.OP_SET_PROP_WIDE)
+		}
+		if name < 0 || name >= len(p.Constants) || p.Constants[name].Type() != types.TYPE_STR || read >= 0 && name != read {
+			return
+		}
+		a.name = p.Constants[name].Str()
+		key, builtin := bytecode.BuiltinPropertyKey(a.name)
+		if builtin && (key != "name" || read >= 0) {
+			return
+		}
+		a.builtin = builtin
 	}
-	if name < 0 || name >= len(p.Constants) || p.Constants[name].Type() != types.TYPE_STR || read >= 0 && name != read {
-		return
-	}
-	a.name = p.Constants[name].Str()
-	key, builtin := bytecode.BuiltinPropertyKey(a.name)
-	if builtin && (key != "name" || read >= 0) {
-		return
-	}
-	a.builtin = builtin
 	a.discard = take(bytecode.OP_POP)
 	for at := pc; at < ip; at += bytecode.InstructionLength(c, at) {
 		a.ticks += bytecode.InstructionTicks(bytecode.OpCode(c[at]), c, at)
@@ -171,6 +191,21 @@ func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Va
 	tx := ctx.StoreTxn
 	if !tx.CanReusePropertyRead() {
 		return 0
+	}
+	name := a.name
+	var dynamic types.Value
+	if a.dynamic {
+		dynamic = a.nameSource.Value
+		if a.nameSource.Slot != 0 {
+			dynamic = f.Locals[a.nameSource.Slot-1]
+		}
+		if dynamic.Type() != types.TYPE_STR || f.Locals[a.nameSlot].CouldHoldFinalizable() {
+			return 0
+		}
+		name = dynamic.Str()
+		if bytecode.IsBuiltinPropertyName(name) {
+			return 0
+		}
 	}
 	rhs := a.rhs.Value
 	if a.rhs.Slot != 0 {
@@ -216,10 +251,13 @@ func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Va
 		if !tx.WriteCachedName(obj.ID(), ctx.Programmer, value) {
 			return 0
 		}
-	} else if !tx.WriteCachedProperty(obj.ID(), a.name, ctx.Programmer, value) {
+	} else if !tx.WriteCachedProperty(obj.ID(), name, ctx.Programmer, value) {
 		return 0
 	}
 	f.Locals[a.object] = obj
+	if a.dynamic {
+		f.Locals[a.nameSlot] = dynamic
+	}
 	for i := range a.path {
 		x := &a.path[i]
 		f.setLocal(int(x.base), x.list)

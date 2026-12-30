@@ -540,6 +540,8 @@ const (
 	fkCallVerb
 	fkReturn
 	fkGetProp
+	fkGetDynamic
+	fkIndexKeyed
 	fkKeyedConstant
 	fkDiv
 	fkLogical
@@ -604,6 +606,8 @@ var fastKinds = func() (t [256]uint8) {
 	t[bytecode.OP_RETURN], t[bytecode.OP_RETURN_NONE] = fkReturn, fkReturn
 	t[bytecode.OP_GET_PROP] = fkGetProp
 	t[bytecode.OP_GET_PROP_WIDE] = fkGetProp
+	t[bytecode.OP_GET_PROP_DYNAMIC] = fkGetDynamic
+	t[bytecode.OP_INDEX_KEYED] = fkIndexKeyed
 	t[bytecode.OP_GET_PROP_KEYED] = fkKeyedConstant
 	t[bytecode.OP_DIV] = fkDiv
 	t[bytecode.OP_AND_WIDE] = fkLogical
@@ -1292,10 +1296,18 @@ dispatch:
 				vm.syncContextTicks()
 				err = vm.executeCallBuiltin(int(vm.FetchByte()))
 				goto executed
-			case fkIndex:
+			case fkIndex, fkIndexKeyed:
+				if op == bytecode.OP_INDEX_KEYED && (vm.SP < 3 || vm.Peek(2).Type() != types.TYPE_OBJ) {
+					break
+				}
 				if vm.fastTick() {
 					if vm.fastListIndex() {
 						ip++
+						if op == bytecode.OP_INDEX_KEYED {
+							// The extra receiver is needed only for map dependencies.
+							vm.replaceTop2(vm.Peek(0))
+							ip += 2
+						}
 						continue
 					}
 					vm.Ticks--
@@ -1315,6 +1327,18 @@ dispatch:
 					ip += 6
 					continue
 				}
+			case fkGetDynamic:
+				if vm.SP >= 2 && vm.Peek(0).Type() == types.TYPE_STR && vm.Peek(1).Type() == types.TYPE_OBJ && cur.Program.PropertyUses[ip] == nil {
+					name := vm.Peek(0).Str()
+					if vm.Context != nil && !bytecode.IsBuiltinPropertyName(name) && vm.Context.StoreTxn.CanReusePropertyRead() && vm.Store != nil && vm.fastTick() {
+						if value, ok := vm.Context.StoreTxn.CachedProperty(vm.Peek(1).ID(), name, vm.Context.Programmer); ok {
+							vm.replaceTop2(value)
+							ip++
+							continue
+						}
+						vm.Ticks--
+					}
+				}
 			case fkGetProp:
 				slot := ip % len(properties)
 				if propertyMask&(1<<slot) != 0 && properties[slot].hit(vm, cur, ip) {
@@ -1322,6 +1346,10 @@ dispatch:
 					if op == bytecode.OP_GET_PROP_WIDE {
 						ip++
 					}
+					continue
+				}
+				if end := vm.stagedRead(cur, ip, op); end != 0 {
+					ip = end
 					continue
 				}
 			case fkLogical:
@@ -1453,6 +1481,10 @@ dispatch:
 					continue
 				}
 			case fkKeyedConstant:
+				if end := vm.stagedRead(cur, ip, op); end != 0 {
+					ip = end
+					continue
+				}
 				// A constant index has no effects between capture and use.
 				// Cache only a successful pair. At either tick boundary take
 				// the original instructions so saved stacks and PCs agree.
@@ -1529,8 +1561,10 @@ dispatch:
 						ip += 2
 						continue
 					}
-					// The receiver and property PC are already in place. Retrying
-					// the same site in fkGetProp cannot turn this miss into a hit.
+					if end := vm.stagedRead(cur, ip, op); end != 0 {
+						ip = end
+						continue
+					}
 					goto generic
 				}
 				if op != bytecode.OP_CALL_VERB {

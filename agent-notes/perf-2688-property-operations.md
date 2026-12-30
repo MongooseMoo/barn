@@ -4,7 +4,7 @@
 - [x] Improve ordinary operations with observable intermediate values and changing inputs | Evidence: TestDerivedMatchesCanonical checks readbacks, dynamic names, changing receivers, while-loop aliases, nested and deep edits. Focused VM and store runs passed.
 - [x] Verify access counts, fallback behavior, permissions and transaction semantics | Evidence: counts-2 Go instrumented eval, focused canonical VM, private slot, owner change, restoration conflict, retained versions and quota tests.
 - [x] Match or beat Toast for all eight issue rows, with matching values | Evidence: /tmp/barn2688/run-6/report.md, seven interleaved repeats, 56/56 matches, 0.61 to 0.84 times Toast medians.
-- [ ] Commit, push and open the corrective PR
+- [x] Commit, push and open the corrective PR | Evidence: GitHub PR #2692 OPEN, tracking origin/perf/2688-property-operations.
 - [ ] Green CI including isolation, merge and verify
 
 # Goal
@@ -24,9 +24,16 @@ Removed the property range plan. Reuse the private staged slot until a structura
 The first assignment implementation still missed six medians. Avoiding stack transfers and decoding the ordinary induction step once brought run-2 to four wins. All 40 returned values matched. Remaining ratios were 1.61 nested, 1.30 index, 1.28 saved_change and 1.03 added_write. The second CPU profile points to slot replacement, identity comparisons and the list edit itself. A draft single-slot optimization gave the wrong insertion position for larger keys. Restricted it to replacement before testing.
 
 # Next step
-Open the corrective PR and follow checks and merge queue through verified merge. Preserve the Elle evidence.
+Follow PR #2692 on the updated head and through the merge queue. Preserve the final Elle evidence.
 
-## Seven-repeat medians
+## Follow-up measurements
+The follow-up executes dynamic assignments and reads current staged values, including list indexes. The mix profile identified dynamic name checks and list index stack traffic. Removed an extra stack optimization after it failed to improve the mixed programs. Focused tests include dynamic built-ins, nontrivial expressions and bounds.
+
+All five seven-repeat runs of the same final binary (run-7, final, replicate-0 through replicate-2) matched 280/280. One run missed on index and nested (1.06 and 1.30). Pooled Barn / Toast medians in ms for 35 evaluations each were saved_read 9.64/15.64, saved_same 13.69/17.51, saved_change 15.32/17.64, name 11.59/15.58, added_write 12.38/16.14, added_read 9.73/14.74, index 16.82/22.04 and nested 28.37/30.18.
+
+Supplemental readback workloads matched 56/56 across observed-run-7 and observed-final. Baseline / final Barn / Toast ms were readback 57.50/14.39/17.12, aliases 97.57/28.07/25.66, while_nested 68.09/30.27/21.77, changing 36.71/17.03/10.39. The last three improved but still trail Toast. These include arithmetic, aliasing, varying subscripts, and dynamic name selection.
+
+## Initial PR seven-repeat medians
 The same scripts/bench_properties.txt corpus, private copies of Test.db, Debian release oracle and bench_differ.py. In-MOO eval, excluding scheduler and MVCC commit. The unbatched baseline is the original interpreter after removing the range shortcut.
 
 | Workload | Barn baseline ms | Barn ms | Toast ms |

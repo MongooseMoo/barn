@@ -53,6 +53,37 @@ func (vm *VM) executeGetPropWide() error {
 	return vm.readPropertySite(nil, true)
 }
 
+// stagedRead performs one whole-slot read after a write, when the ordinary
+// read site was invalidated. Only lists can skip the keyed map machinery.
+func (vm *VM) stagedRead(f *StackFrame, pc int, op bytecode.OpCode) int {
+	if vm.SP == 0 || vm.Peek(0).Type() != types.TYPE_OBJ || vm.Store == nil || vm.Context == nil ||
+		!vm.Context.StoreTxn.CanReusePropertyRead() {
+		return 0
+	}
+	p := f.Program
+	index, end := int(p.Code[pc+1]), pc+2
+	if op != bytecode.OP_GET_PROP {
+		index = index<<8 | int(p.Code[pc+2])
+		end++
+	} else if index == 255 {
+		return 0
+	}
+	if index >= len(p.Constants) || p.Constants[index].Type() != types.TYPE_STR || p.IsBuiltinPropertyConstant(index) || !vm.fastTick() {
+		return 0
+	}
+	v, ok := vm.Context.StoreTxn.CachedProperty(vm.Peek(0).ID(), p.Constants[index].Str(), vm.Context.Programmer)
+	if !ok || (op == bytecode.OP_GET_PROP_KEYED || p.PropertyUses[pc] != nil) && v.Type() != types.TYPE_LIST {
+		vm.Ticks--
+		return 0
+	}
+	if op == bytecode.OP_GET_PROP_KEYED {
+		vm.Push(v)
+	} else {
+		vm.Stack[vm.SP-1] = v
+	}
+	return end
+}
+
 func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 	frame := vm.CurrentFrame()
 	pc := frame.IP - 1
@@ -83,15 +114,6 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 		vm.Pop()
 		err = vm.readWaifField(frame.Program, index, object, propName)
 	} else {
-		if key == "" && object.Type() == types.TYPE_OBJ && vm.Store != nil && vm.Context != nil && vm.Context.StoreTxn.CanReusePropertyRead() {
-			if value, ok := vm.Context.StoreTxn.CachedProperty(object.ID(), propName, vm.Context.Programmer); ok {
-				vm.Stack[vm.SP-1] = value
-				if site != nil {
-					*site = propertyReadSite{frame.Program, vm.Context.StoreTxn, pc, object, value, key}
-				}
-				return nil
-			}
-		}
 		err = vm.executeGetPropAccessKey(propName, key, propWhole)
 	}
 	if err != nil {
