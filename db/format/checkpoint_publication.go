@@ -44,14 +44,17 @@ func sameCheckpointFile(current, hashed os.FileInfo) bool {
 	return os.SameFile(current, hashed) && current.Size() == hashed.Size() && current.ModTime().Equal(hashed.ModTime())
 }
 
+// renameFailure is Toast's log text for the same failure, which the conformance
+// suite checks.
+const renameFailure = "Renaming temporary dump file"
+
 // publishCheckpointFile replaces outPath with the synced file at tempPath. The
 // rename is atomic, so outPath is always one whole checkpoint or the other. An
 // error after the rename means that a power loss may still bring back the old
 // one.
 func publishCheckpointFile(outPath, tempPath string, fs checkpointIO) error {
 	if err := fs.rename(tempPath, outPath); err != nil {
-		//lint:ignore ST1005 Toast logs this text for the same failure, and the conformance suite checks it.
-		return fmt.Errorf("Renaming temporary dump file (%s): %w", tempPath, err)
+		return fmt.Errorf("%s (%s): %w", renameFailure, tempPath, err)
 	}
 	isolationprobe.Pause(isolationprobe.CheckpointDatabaseRenamed, outPath, tempPath)
 	if err := fs.syncDirectory(outPath); err != nil {
