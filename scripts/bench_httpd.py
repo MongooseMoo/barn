@@ -10,6 +10,7 @@ there as one Slurm job, brings the results back and prints them. With --base it
 also builds a second checkout and takes turns between the two, so both meet the
 same machine. --head-edits tries a change to the game: a JSON list of [old, new]
 texts, each found once in the verbs of the save, which head's copy gets.
+--base-edits does the same to base's copy.
 
     python3 scripts/bench_httpd.py build --world-name NAME --out DIR
     python3 scripts/bench_httpd.py run --bin DIR --db WORLD --sound-db SOUND --out NEW_DIR
@@ -233,8 +234,9 @@ def run(args):
     sides = [side for side in ("base", "head") if (args.bin / side).is_dir()]
     runs = {side: [] for side in sides}
     worlds = {side: args.db for side in sides}
-    if (args.bin / "head" / "edits.json").exists():
-        worlds["head"] = edited(args.db, args.bin / "head" / "edits.json", args.db.with_name("edited-" + args.db.name))
+    for side in sides:
+        if (args.bin / side / "edits.json").exists():
+            worlds[side] = edited(args.db, args.bin / side / "edits.json", args.db.with_name(f"edited-{side}-{args.db.name}"))
     for number in range(1, args.runs + 1):
         for side in sides if number % 2 else sides[::-1]:
             result = measure(args.bin / side, worlds[side], args.out / f"{side}-{number}", args)
@@ -280,6 +282,10 @@ def cluster(args):
             build(source, world, stage / "bin" / side)
     if args.head_edits:
         shutil.copyfile(args.head_edits, stage / "bin" / "head" / "edits.json")
+    if args.base_edits:
+        if not args.base:
+            raise SystemExit("--base-edits needs --base")
+        shutil.copyfile(args.base_edits, stage / "bin" / "base" / "edits.json")
     (stage / "scripts").mkdir()
     shutil.copyfile(__file__, stage / "scripts" / "bench_httpd.py")
     shutil.copytree(ROOT / "profiles" / "barn", stage / "profiles")
@@ -331,6 +337,7 @@ def main():
     there.add_argument("--cpus", type=int, default=16)
     there.add_argument("--base", type=Path, help="another checkout to compare with")
     there.add_argument("--head-edits", type=Path, help="JSON list of [old, new] texts to replace in head's copy of the game")
+    there.add_argument("--base-edits", type=Path, help="the same for base's copy")
     there.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.command == "build":
