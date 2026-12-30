@@ -248,7 +248,8 @@ exit $status
 
 def cluster(args):
     world, sound = pin("FIXTURE"), pin("SOUND_DB")
-    out = args.out or ROOT / ".tmp" / "bench-httpd" / time.strftime("%Y%m%dT%H%M%S")
+    # Absolute, because each side is built from its own checkout.
+    out = (args.out or ROOT / ".tmp" / "bench-httpd" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     stage, work = out / "stage", f"{SHARED}/bench-httpd-{out.name}"
     ssh = ["ssh", "-o", "BatchMode=yes", HEAD]
     for side, source in (("base", args.base), ("head", ROOT)):
