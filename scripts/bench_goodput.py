@@ -46,6 +46,8 @@ def build(args, stage):
     workflow = (ROOT / PIN_FILE).read_text(encoding="utf-8")
     pins = [parse_pin(workflow, key) for key in ("FIXTURE", "SOUND_DB")]
     settings = dict(re.findall(r"^  (BARN_MONGOOSE_\w+): '?([^'\s]+)'?$", workflow, re.M))
+    if args.diagnose:
+        settings.update(BARN_MONGOOSE_STALE_READS="1", BARN_MONGOOSE_TURNS="1")
     builds = {}
     for side, source in (("base", args.base), ("head", args.head)):
         if source is None:
@@ -105,7 +107,8 @@ def run(bin_dir, profiles, db, sound, out):
             row = medians[side][level]
             print(f"{side} {level} players median {row['goodput']:g}/s, p99 {row['p99_ms']:g} ms, "
                   f"p99.9 {row['p999_ms']:g} ms, overdue deliveries {row.get('overdue', 'unknown')}, "
-                  f"sweep service {row.get('sweep_ms', 'unknown')} ms")
+                  f"sweep service {row.get('sweep_ms', 'unknown')} ms, "
+                  f"stopped {row.get('sweep_stopped_ms', 'unknown')} ms")
         if "base" in medians and medians["base"][level]["goodput"]:
             ratio = medians["head"][level]["goodput"] / medians["base"][level]["goodput"]
             print(f"{level} players goodput change {ratio-1:+.1%}")
@@ -122,6 +125,7 @@ def main():
         sub.add_argument("--head", type=Path, default=ROOT)
         sub.add_argument("--runs", type=int, default=5)
         sub.add_argument("--levels", default="1,16")
+        sub.add_argument("--diagnose", action="store_true", help="record task timelines, stale reads and scheduler turns")
         sub.add_argument("--out", type=Path)
         if mode == "cluster":
             sub.add_argument("--node", required=True)

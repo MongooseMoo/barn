@@ -382,7 +382,7 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 		// Synchronous dispatch can return after the deadline, with both
 		// channels already closed. A late flush must never count as goodput.
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			return false, fmt.Sprintf("timeout:%s task=%d", context.DeadlineExceeded, c.task.ID)
+			return false, fmt.Sprintf("timeout:%s task=%d%s", context.DeadlineExceeded, c.task.ID, c.timeline())
 		}
 		return true, ""
 	default:
@@ -2008,6 +2008,7 @@ type waitCounters struct {
 	phases     [metrics.PhaseCount]metrics.PhaseStats
 	sharedGate SharedGateStats
 	admission  admission.Stats
+	sweeps     PauseTotals
 }
 
 func sampleWaitCounters(s *Runtime, store *dbstore.Store) waitCounters {
@@ -2017,6 +2018,11 @@ func sampleWaitCounters(s *Runtime, store *dbstore.Store) waitCounters {
 	}
 	w.sharedGate = s.SharedGate()
 	w.admission = s.AdmissionStats()
+	for _, sum := range s.PauseReport().Totals {
+		if sum.Kind == PauseSweep {
+			w.sweeps = sum
+		}
+	}
 	return w
 }
 
@@ -2057,6 +2063,12 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 		latStr(a1.Service-a0.Service), latStr(a1.GateWait-a0.GateWait), a1.Active, a1.Queued, a1.Preempted)
 	t.Logf("  admission turns: aged=%d max_intervening_grants_since_start=%d", a1.AgedGrants-a0.AgedGrants, a1.MaxBypass)
 	t.Logf("  deferred GC sweep service=%s", latStr(a1.Maintenance-a0.Maintenance))
+	// Service starts after collecting historical roots. Include that work in
+	// the time tasks were stopped, separate from reaching the barrier.
+	p0, p1 := before.sweeps, after.sweeps
+	reach := p1.ReachNS - p0.ReachNS
+	t.Logf("  sweep pauses count=%d stopped=%s reach=%s", p1.Count-p0.Count,
+		latStr(time.Duration(p1.TotalNS-p0.TotalNS-reach)), latStr(time.Duration(reach)))
 }
 
 func reportTurns(t *testing.T, rt *Runtime) {

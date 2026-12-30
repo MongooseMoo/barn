@@ -151,10 +151,15 @@ order each round. Omit `--base` to measure just this checkout. Use `--levels 16`
 to start directly at 16 players, or keep the series order of 1 then 16 in the
 same world. The default is five rounds. Use `--runs 1` for a single observation.
 These comparisons do not wait for the series runner's idle threshold.
+Use `--diagnose` for a separate run with task timelines, stale reads and
+scheduler turns in the private logs. Those probes change the cost of a run.
 
 The private output directory contains one log per sample and `results.json`
 with binary hashes, rates, latency through p99.9, event delivery counts and
 total deferred GC sweep service in milliseconds for each measured window.
+Newer harnesses also report the count and total time reaching each sweep
+barrier and stopped there, including retained history scans that precede
+the service timer. These totals count pauses filed during the window.
 Overdue counts delivery forks due but still waiting for their first turn when
 the window ended. A failed sample invalidates the comparison and the command
 returns nonzero after recording the remaining samples. Keep the logs private.

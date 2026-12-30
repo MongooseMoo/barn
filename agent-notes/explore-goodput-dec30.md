@@ -12,6 +12,10 @@ Explore the goodput drop, isolate and repair its causes, and simplify repeat mea
 
 ## State
 
+The first mixed pair on node2 measured base 336 and 529/s, head 360 and 560/s, p99.9 845.64 vs 517.27 ms and 2,009 vs 1,543 deliveries overdue at 16. The WSL pair in /tmp/gp1230/paired is invalid. The baseline had one late who at the 10-second deadline (task 2136496050) and the head passed at 442 and 640/s. A separate checker was active in WSL. No medians were printed and the runner exited 1. Both comparisons use the first two repairs. Keep the later service accounting measurement distinct.
+
+The late flush path in engine/mongoose_real_bench_test.go line 385 omitted the task timeline. The completion test reproduced the missing detail and passed after the change. Use --diagnose to enable the existing timeline and turn probes. The harness now reports total stopped time and time reaching the sweep barrier from PauseReport, in addition to the service timer which starts after the retained history scan in engine/waif_lifecycle.go. All 30 parser and 4 runner tests passed.
+
 At #2695, median 16-player goodput fell 18% from the preceding measured runtime and 26.3% from the median of the prior ten successful points (999.5/s). Median p99.9 grew 3.57 times from the preceding runtime and 5.14 times from those ten (205.865 ms). Across all 38 earlier matching points the highest median p99.9 was 700.64 ms. The one-player rate increased 5.66 times from #2693. This is the in-process Mongoose workload. It does not measure production traffic.
 
 The #2696 latency warning reproduced. The four points were #2691, #2692, #2693 and #2695. Their 16-player rates were 975, 997, 899 and 737/s. One player went from 76 to 430/s across the last pair. #2694 only changed a test. #2697 only changed scripts/bench_httpd.py.

@@ -37,6 +37,7 @@ from conformance_suite_alarm import api, investigate, last_closed, when  # noqa:
 RESULT = re.compile(r"players=(\d+) goodput=(\d+)/s failed=(\d+) uncaught=(\d+) .*? p50=(\S+) p99=(\S+) p999=(\S+)")
 DELIVERY = re.compile(r"fork service :_head first_dispatch=(\d+) .*? completed=(\d+) killed=(\d+) overdue=(\d+)")
 SWEEP = re.compile(r"deferred GC sweep service=([\d.]+(?:us|ms))")
+PAUSES = re.compile(r"sweep pauses count=(\d+) stopped=(\S+) reach=(\S+)")
 LOAD_AFTER = re.compile(r"^load_after=([0-9.]+)$", re.MULTILINE)  # appended by the workflow
 WORKFLOW = "goodput-series.yml"
 ARTIFACT = "goodput-point"
@@ -79,6 +80,10 @@ def run_results(output):
         sweep = SWEEP.search(output, match.end(), end)
         if sweep:
             row["sweep_ms"] = milliseconds(sweep[1])
+        pauses = PAUSES.search(output, match.end(), end)
+        if pauses:
+            row.update(sweep_count=int(pauses[1]), sweep_stopped_ms=milliseconds(pauses[2]),
+                       sweep_reach_ms=milliseconds(pauses[3]))
         results[players] = row
         start = match.end()
     return results

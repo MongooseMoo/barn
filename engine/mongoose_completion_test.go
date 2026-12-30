@@ -45,7 +45,7 @@ func TestRealCommandCompletionRejectsLateSynchronousFlush(t *testing.T) {
 		completion := realCommandCompletion{task: queued, result: make(chan types.Result, 1)}
 		completion.result <- types.Ok(types.NewInt(1))
 		queued.CloseDone()
-		if ok, failure := completion.wait(ctx); ok || !strings.HasPrefix(failure, "timeout:") {
+		if ok, failure := completion.wait(ctx); ok || !strings.HasPrefix(failure, "timeout:") || !strings.Contains(failure, "timeline:") {
 			t.Fatalf("late flush: ok=%v failure=%s", ok, failure)
 		}
 	}
