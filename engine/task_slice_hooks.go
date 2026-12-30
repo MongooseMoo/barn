@@ -29,6 +29,8 @@ func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
 		return true
 	}
 	// The running frame is the verb that called the irreversible builtin.
+	t.doing.Store(doingWaitGate)
+	defer t.doing.Store(doingRun)
 	gateWait, err := gate.acquire(slice.taskCtx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
 	metrics.ObserveRuntime(metrics.CommitGate, slice.id, gateWait, 0)
 	if err != nil {
@@ -42,6 +44,7 @@ func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
 	ctx.StoreTxn.NoteCommitGateWait(gateWait)
 	ctx.StoreTxn.NoteBoundary(builtin)
 	canRerun := slice.retryState.canRetry && !ctx.LiveStoreMutated && slice.attempt < maxConflictRetryAttempts
+	t.doing.Store(doingCommit)
 	publishedWrites, errCode := s.renewUnderGate(ctx, &t.State, gate)
 	slog.Debug("irreversible-effect boundary",
 		slog.Int64("task_id", t.ID), slog.String("verb", t.VerbName),
@@ -70,7 +73,10 @@ func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
 	t := slice.task
 	slice.runtime.parkForGC(t.ID, machine)
 	if slice.ownsScope {
-		if wait := slice.scope.Yield(t.PauseCPUExecution); wait > 0 {
+		t.doing.Store(doingWaitTurn)
+		wait := slice.scope.Yield(t.PauseCPUExecution)
+		t.doing.Store(doingRun)
+		if wait > 0 {
 			metrics.ObserveRuntime(metrics.Readmission, slice.id, wait, 0)
 			slice.timeline.noteReadmission(wait)
 		}

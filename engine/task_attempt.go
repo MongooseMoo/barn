@@ -133,7 +133,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	protect := !protectResume && !commandExhausted && (wastedWork || slice.commitControl.Foreground && attempt > 0)
 	if protect && retryState.canRetry && attempt < escalateAfterAttempts && s.scheduler.workers > 1 && !gate.held() {
 		if failed := t.ContextValue(); failed != nil {
+			t.doing.Store(doingWaitRetry)
 			guard, waitErr := failed.StoreTxn.ReserveConflicts(taskCtx, started.UnixNano(), t.ID)
+			t.doing.Store(doingRun)
 			if waitErr != nil {
 				t.SetState(task.TaskKilled)
 				return false, waitErr
@@ -155,7 +157,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		}
 		// Taken before the attempt runs: its ticks count from the attempt's
 		// start, which the launch records (sliceGate.attach).
+		t.doing.Store(doingWaitGate)
 		gateWait, err := gate.acquire(taskCtx, s.store, cause, "", gateTicksAtLaunch)
+		t.doing.Store(doingRun)
 		metrics.ObserveRuntime(metrics.CommitGate, id, gateWait, 0)
 		scope.Waited(gateWait)
 		if err != nil {
@@ -403,7 +407,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		if result.Flow == types.FlowSuspend {
 			ctx.StoreTxn.SetConflictCommitPoint(dbstore.CommitSuspend)
 		}
-		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
+		t.doing.Store(doingCommit)
+		errCode := ctx.StoreTxn.Commit()
+		t.doing.Store(doingRun)
+		if errCode != types.E_NONE {
 			if ctx.StoreTxn.ReadOnlyFallback() {
 				prediction.record(false)
 				s.discardCreatedForks(t)

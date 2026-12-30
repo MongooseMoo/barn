@@ -315,6 +315,7 @@ go tool pprof -top moo.pprof                                    # values: ticks,
 curl -X POST "http://$ADDR/debug/loglevel?level=debug"   # no restart needed
 curl -s "http://$ADDR/debug/conflict-census" | jq '.Keys[:5]'  # what lost commits were stale on
 curl -s "http://$ADDR/debug/commit-gate"        # exclusive gate holds, shared gate waits
+curl -s "http://$ADDR/debug/pauses" | jq '.Longest[0]'  # what stopped every task, and why
 curl -s "http://$ADDR/debug/task-timelines"     # running and slow tasks; needs CONFLICT_CENSUS = 1
 curl -s "http://$ADDR/debug/flightrecorder" > flight.trace   # needs serve --flight-recorder
 ```

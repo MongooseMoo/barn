@@ -111,11 +111,12 @@ listener protocols. The build series uses only executable version and revision.
 | `/debug/pprof/moo?seconds=N` | A pprof profile whose stacks are MOO verbs, sampled for `N` seconds (default 30). Answers 409 while another MOO profile is running |
 | `/debug/conflict-census` | The MVCC conflict census and process work counters, as JSON |
 | `/debug/commit-gate` | Exclusive commit gate holds per holder and shared gate waits, as JSON |
+| `/debug/pauses` | What stopped every task, for how long and where the time went, and which tasks kept a sweep from running, as JSON. [How to read it](workload-diagnostics.md#why-every-task-stopped) |
 | `/debug/task-timelines` | Slice timelines of running tasks and recent slow ones, as JSON |
 | `/debug/flightrecorder` | The retained Go execution trace. 404 unless the server runs with `--flight-recorder` |
 | `/debug/loglevel` | The current log level; `POST` with `?level=debug` (or `info`, `warn`, `error`) changes it without a restart |
 
-The census, gate and timeline routes are read-only and answer 503 until the
+The census, gate, pause and timeline routes are read-only and answer 503 until the
 database is loaded. `CONFLICT_CENSUS = 1` in the `--config` file turns on
 tracking: without it the timelines are empty, and the census and gate reports
 leave out their detail (writers, read sites, loss paths, wasted ticks, queue

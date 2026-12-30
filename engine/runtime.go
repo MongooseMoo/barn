@@ -42,6 +42,7 @@ type Runtime struct {
 	gcRelease               chan struct{}    // closed when that sweep releases them; under mu
 	gcParkChanged           chan struct{}    // coalesced parked-set and lease progress; under mu
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
+	pauses                  pauseLog
 	nextTaskID              int64
 	registry                *builtins.Registry
 	metrics                 Recorder
@@ -170,9 +171,13 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		if !s.lifecycle.SweepMu.TryLock() {
 			return nil
 		}
+		pause := s.beginPause(PauseRunGC, time.Now())
+		defer pause.finish()
 		defer s.lifecycle.SweepMu.Unlock()
 		s.lifecycle.VMStartMu.Lock()
 		defer s.lifecycle.VMStartMu.Unlock()
+		defer pause.release()
+		pause.reached()
 
 		current := execution.Task
 		if ownerID, claimed, attributable := s.executionContextClaim(ctx); claimed && !attributable {

@@ -16,6 +16,7 @@ import (
 //
 //	curl localhost:PORT/debug/commit-gate      exclusive gate holds, shared gate waits
 //	curl localhost:PORT/debug/task-timelines   slice timelines of running and slow tasks
+//	curl localhost:PORT/debug/pauses           what stopped every task, and for how long
 //
 // Gate holds and shared waits are always counted. Their detail (ticks, waits,
 // queue ahead, shared commits behind an exclusive) and timelines, like the
@@ -27,6 +28,7 @@ func registerRuntimeDiagnostics(mux *http.ServeMux, rt func() *engine.Runtime) {
 	mux.HandleFunc("/debug/commit-gate", runtimeJSON(rt, func(r *engine.Runtime) any {
 		return r.CommitGateReport()
 	}))
+	mux.HandleFunc("/debug/pauses", runtimeJSON(rt, func(r *engine.Runtime) any { return r.PauseReport() }))
 	mux.HandleFunc("/debug/task-timelines", runtimeJSON(rt, func(r *engine.Runtime) any {
 		live, slow := r.TaskTimelines()
 		return taskTimelinesView{Tracking: r.DiagnosticsTracking(), Live: live, Slow: slow}

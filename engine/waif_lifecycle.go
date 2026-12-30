@@ -400,14 +400,26 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	if !s.lifecycle.SweepMu.TryLockFor(patience) {
 		return
 	}
+	// A sweep that asks tasks to park is a pause from here on. An opportunistic
+	// one is recorded only once nothing runs, and most never get there.
+	start := time.Now()
+	var pause *activePause
+	defer func() {
+		if pause != nil {
+			pause.finish()
+		}
+	}()
 	defer s.lifecycle.SweepMu.Unlock()
 	if handshake {
+		pause = s.beginPause(PauseSweep, start)
 		// Park first, then hold VM starts only for the walk and sweep. A lease
 		// that does not park in time (one holding the commit gate, or inside a
 		// builtin) fails the round closed, exactly as an unparked one below.
 		release := s.requestGCHandshake()
 		defer release()
+		defer pause.release()
 		if !s.awaitGCParked(patience) {
+			pause.giveUp()
 			return
 		}
 	}
@@ -418,6 +430,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	// A VM that started between the wait above and VMStartMu gets the same
 	// patience to park; no further VM can start now.
 	if handshake && !s.awaitGCParked(patience) {
+		pause.giveUp()
 		return
 	}
 
@@ -439,9 +452,20 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	// maintenance worker will retry the flush.
 	siblingAnon, siblingWaifs, quiescent := s.collectAllGCRefs()
 	if !quiescent {
+		if pause != nil {
+			pause.giveUp()
+		} else {
+			s.pauses.skipped.Add(1)
+		}
 		return
 	}
+	if pause == nil {
+		pause = s.beginPause(PauseSweep, start)
+		defer pause.release()
+	}
+	pause.reached()
 	siblingWaifs = s.addParkedHistoryRoots(siblingAnon, siblingWaifs)
+	pause.part("retained history")
 
 	s.lifecycle.Mu.Lock()
 	if s.ShutdownRequested() {
@@ -455,6 +479,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	batch := s.lifecycle.Batch
 	s.lifecycle.Batch++
 	s.lifecycle.DeferredGCPending.Store(false)
+	pause.took(waifBatch, len(anonBatch), s.lifecycle.PendingSince)
 	s.lifecycle.PendingSince = time.Time{}
 	s.lifecycle.RetryAfter = time.Time{}
 	s.lifecycle.LastGCSweep = time.Now()
@@ -495,8 +520,11 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		for _, entry := range waifBatch {
 			roots = append(roots, entry.OwnRefs...)
 		}
+		pause.part("collect roots")
 		live := s.liveWaifs(roots, pendingWaifAnonRoots(siblingAnon, waifBatch))
+		pause.part("find live WAIFs")
 		held := waifsHeldByDead(waifBatch, live)
+		pause.part("order dead WAIFs")
 		for index, entry := range waifBatch {
 			// A preceding hook may have published a reference to this WAIF.
 			if live.Has(entry.Waif) || held.Has(entry.Waif) || (waifHookRan && s.store.PersistentWaifRootSet().Has(entry.Waif)) {
@@ -513,6 +541,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 				continue
 			}
 			_ = s.recycleWaif(entry.Ctx, entry.Waif)
+			pause.recycled++
 			waifHookRan = true
 			s.lifecycle.Mu.Lock()
 			shutdown := s.ShutdownRequested()
@@ -543,6 +572,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		}
 	}
 
+	pause.part("recycle WAIFs")
 	if !s.ShutdownRequested() {
 		if waifHookRan && len(anonBatch) != 0 {
 			// Recycle hooks can suspend or publish other tasks, which may hold
@@ -581,6 +611,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		}()
 		vm.RecycleOrphanAnonymousBatch(s.store, s.session, anonBatch, siblingAnon,
 			func(ctx *task.Context, held types.Value) { s.releaseValues(ctx, held) })
+		pause.part("recycle anonymous objects")
 		completed = true
 	} else {
 		roots := s.deferredFinalizationRoots(nil, anonBatch)
