@@ -428,12 +428,19 @@ func TestWeightedClassesWithCompetingPlayers(t *testing.T) {
 	for id := range int64(players) {
 		keys = append(keys, Key{Principal: id, Class: Input}, Key{Principal: id, Class: Background})
 	}
-	turns := countTurns(players, players*400, keys, func(Key) time.Duration { return time.Millisecond })
-	t.Logf("turns per player (input, background): %v", turns)
-	for i := range players {
-		input, background := turns[2*i], turns[2*i+1]
-		if input < 3*background-12 || input > 3*background+12 {
-			t.Fatalf("player %d input %d, background %d, want 3:1. All turns %v", i, input, background, turns)
+	for _, varied := range []bool{false, true} {
+		turns := countTurns(players, players*400, keys, func(key Key) time.Duration {
+			if varied && key.Principal%2 == 0 {
+				return 2 * time.Millisecond
+			}
+			return time.Millisecond
+		})
+		t.Logf("turns per player (input, background): %v", turns)
+		for i := range players {
+			input, background := turns[2*i], turns[2*i+1]
+			if input < 3*background-12 || input > 3*background+12 {
+				t.Fatalf("player %d input %d, background %d, want 3:1. All turns %v", i, input, background, turns)
+			}
 		}
 	}
 }

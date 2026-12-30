@@ -555,8 +555,9 @@ func less(a, b ledger) bool {
 }
 
 // shareWithBackgroundLocked gives a principal's Background its weighted part
-// of the principal's turns. Input won on its separate ledger. To spend that
-// turn on background work, the player must also be due on total service.
+// of the principal's turns. Once the principal has won a turn, only its
+// own class ledgers decide how to spend it. Comparing principals again here
+// starves deliveries as other players' commands accumulate service.
 func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 	input := c.queue[chosen]
 	p := c.principals[input.key.identity()]
@@ -565,15 +566,10 @@ func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 	}
 	best := -1
 	for i, q := range c.queue {
-		qp := c.principals[q.key.identity()]
-		if c.heldLocked(q.key, q.resume) || qp.active >= c.options.PrincipalLimit {
+		if q.key.Class != Background || q.key.identity() != p.id || c.heldLocked(q.key, q.resume) {
 			continue
 		}
-		if qp != p {
-			if less(qp.ledger, p.ledger) {
-				return chosen
-			}
-		} else if q.key.Class == Background && (best < 0 || p.before(q, c.queue[best])) {
+		if best < 0 || p.before(q, c.queue[best]) {
 			best = i
 		}
 	}

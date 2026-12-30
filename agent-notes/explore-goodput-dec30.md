@@ -67,7 +67,9 @@ The three Dec 28 failed 16-player samples and the Dec 30 failure give some conte
 
 First node2 observation with all runtime changes was 437/s and 684/s with 16-player p99.9 472.14 ms, 4,555 completed deliveries, 2,037 overdue and no failed commands. Preserve both samples before comparing medians.
 
-At internal/admission/controller.go line 572, shareWithBackgroundLocked compared the chosen player's total service with another player's input-only or awaited service. In TestWeightedClassesWithCompetingPlayers, 16 players always have both commands and deliveries pending at equal costs. Player 0 saw 376 input turns to 26 background instead of the configured 3 to 1 (README and plans/barn-transaction-scheduling-design.md lines 220–223). Compare total service to total service only when deciding whether to spend an input turn on background work. Keep the separate command rankings intact. Across all 16 players grants are now 300–301 to 100–101. The busy-player command test still got 374–375 commands per player. The bypass and idle tests passed 25 repetitions.
+Both node2 runs passed with a 16-player median of 709.5/s and p99.9 478.475 ms. A WSL run in /tmp/gp1230/weighted on the same runtime failed 4,024 commands, all quota, with 4,987 deliveries overdue and only 726 dispatched. All 15 sweep attempts gave up. Background admission totaled 19m12.867279s for 2,989 entries. The admission counter for intervening grants reached 76,756. #249 had 616 waiting :_head deliveries with zero slices. The synthetic test with equally busy players does not cover this combination.
+
+At internal/admission/controller.go line 572, shareWithBackgroundLocked compared the chosen player's total service with another player's input-only or awaited service. In TestWeightedClassesWithCompetingPlayers, 16 players always have both commands and deliveries pending at equal costs. Player 0 saw 376 input turns to 26 background instead of the configured 3 to 1 (README and plans/barn-transaction-scheduling-design.md lines 220–223). Comparing total service on both sides fixed the equal-cost case but failed with mixed costs. With tasks twice as costly for half the players, one got 230 input and 51 background turns. The corrected implementation applies the class weights after principal selection, without comparing principals a second time. That player now gets 210 input and 71 background turns. The busy-player command test still got 374–375 commands per player. The bypass and idle tests passed 25 repetitions.
 
 The WSL command uses Windows Git for drive-letter worktrees because Linux Git reported a nonexistent path containing /C:/ for both Windows checkouts. The runner reads both default levels and rounds from the same Goodput workflow as the pinned files and timing settings.
 
@@ -87,4 +89,4 @@ The WSL comparison uses /tmp/gp1230, matched fixture hashes, 16 workers, 5s warm
 
 ## Next step
 
-Compare both node2 observations in .tmp/gp-final and both WSL observations in /tmp/gp1230/weighted, keeping failures separate.
+Compare the correction for mixed service costs on node2 and WSL against the recorded failures.
