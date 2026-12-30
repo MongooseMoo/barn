@@ -46,6 +46,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -154,6 +155,7 @@ def measure(binaries, world, out, args):
     split = max(1, len(cpus) * 3 // 4)
     server, clients = cpus[:split], cpus[split:] or cpus
     results = {}
+    stop = threading.Event()
     with (out / "server.log").open("wb") as log:
         process = subprocess.Popen(command, cwd=out, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
                                    preexec_fn=on(server))
@@ -161,6 +163,8 @@ def measure(binaries, world, out, args):
             wait_port(HTTP, process, 90)
             time.sleep(args.settle)
             debug = "http://" + (out / "logs" / "debug.addr").read_text().strip()
+            if args.stacks:
+                threading.Thread(target=record_stacks, args=(debug, out / "stacks", stop), daemon=True).start()
             for level in args.clients:
                 diagnose = args.diagnose and level == max(args.clients)
                 if diagnose:
@@ -189,6 +193,7 @@ def measure(binaries, world, out, args):
                     (out / "vars.json").write_bytes(get(debug + "/debug/vars"))
                     (out / "timelines.json").write_bytes(get(debug + "/debug/task-timelines"))
         finally:
+            stop.set()
             process.kill()  # the world it wrote is thrown away, so there is nothing to save
             process.wait()
             (out / "world.db").unlink()
@@ -196,6 +201,17 @@ def measure(binaries, world, out, args):
     results["uncaught"] = uncaught(out / "logs" / "latest.jsonl")
     (out / "result.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     return results
+
+
+def record_stacks(url, folder, stop):
+    """Save what every goroutine does, every two seconds: a server that freezes logs nothing."""
+    folder.mkdir()
+    while not stop.wait(2):
+        name = time.strftime("%H%M%S")
+        try:
+            (folder / f"{name}.txt").write_bytes(get(url + "/debug/pprof/goroutine?debug=2", 60))
+        except OSError as error:
+            (folder / f"{name}.error").write_text(str(error), encoding="utf-8")
 
 
 def point(runs, levels):
@@ -290,7 +306,7 @@ def cluster(args):
     shutil.copyfile(__file__, stage / "scripts" / "bench_httpd.py")
     shutil.copytree(ROOT / "profiles" / "barn", stage / "profiles")
     options = shlex.join(["--runs", str(args.runs), "--clients", ",".join(map(str, args.clients)), "--settle", str(args.settle),
-                          "--warmup", str(args.warmup), "--measure", str(args.measure)] + ["--diagnose"] * args.diagnose)
+                          "--warmup", str(args.warmup), "--measure", str(args.measure)] + ["--diagnose"] * args.diagnose + ["--stacks"] * args.stacks)
     (stage / "job.sh").write_bytes(JOB.format(work=work, world=world, sound=sound, shared=SHARED, options=options).encode())
     print(f"running on {args.node}", flush=True)
     subprocess.run([*ssh, f"install -d -o barnrunner -g barnrunner -m 0700 {work}"], check=True)
@@ -323,6 +339,7 @@ def main():
     settings.add_argument("--warmup", type=int, default=2, help="seconds of requests not counted, per client count")
     settings.add_argument("--measure", type=int, default=10, help="seconds counted, per client count")
     settings.add_argument("--diagnose", action="store_true", help="also record the conflict census and CPU profiles")
+    settings.add_argument("--stacks", action="store_true", help="also save every goroutine's stack every two seconds")
     made = commands.add_parser("build", help="build this checkout for `run`")
     made.add_argument("--world-name", required=True, help="file name of the world, which ends in its time")
     made.add_argument("--out", type=Path, required=True)
