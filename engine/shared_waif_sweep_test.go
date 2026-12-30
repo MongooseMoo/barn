@@ -27,6 +27,9 @@ func TestReleasedWaifIsQueuedOnce(t *testing.T) {
 	for range 3 {
 		rt.releaseValues(ctx, types.NewList([]types.Value{shared, shared}))
 	}
+	for range 3 {
+		rt.deferPendingWaifs(ctx, []types.Value{shared}, nil) // as a suspending slice does
+	}
 	rt.lifecycle.Mu.Lock()
 	defer rt.lifecycle.Mu.Unlock()
 	if got := len(rt.lifecycle.PendingWaifs) - before; got != 1 {
