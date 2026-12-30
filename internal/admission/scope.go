@@ -119,6 +119,26 @@ func (s *Scope) Yield(pause func() func()) time.Duration {
 	return s.started.Sub(start)
 }
 
+// Idle marks the segment as waiting for another task, until the returned function
+// is called. Awaited work may use its permit meanwhile. The owner never asks for
+// the permit back, so it may hold locks and reservations through the wait; until
+// the work it let in ends, one segment more than the limit runs.
+func (s *Scope) Idle() (busy func()) {
+	if s == nil || s.reservation == nil {
+		return func() {}
+	}
+	c := s.controller
+	c.mu.Lock()
+	c.standing++
+	c.dispatchLocked()
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.standing--
+		c.mu.Unlock()
+	}
+}
+
 // AllowCarry lets the next slice end in Carry. The caller must then settle the
 // scope with TakeCarried.
 func (s *Scope) AllowCarry() { s.mayCarry = true }

@@ -98,7 +98,7 @@ func (tx *StoreTxn) ReserveConflicts(ctx context.Context, start, id int64) (*Ret
 	if !eligible {
 		return nil, nil
 	}
-	return tx.store.retryKeys.reserve(ctx, slices.Clone(control.predicted), start, id, control.Foreground)
+	return tx.store.retryKeys.reserveIdle(ctx, slices.Clone(control.predicted), start, id, control.Foreground, control.Idle)
 }
 
 func (k retryKey) conflictsWith(g *RetryGuard) bool {
@@ -115,6 +115,11 @@ func (q *retryKeyTable) busy(keys []retryKey, earlier []*RetryGuard) bool {
 }
 
 func (q *retryKeyTable) reserve(ctx context.Context, keys []retryKey, start, id int64, try bool) (*RetryGuard, error) {
+	return q.reserveIdle(ctx, keys, start, id, try, nil)
+}
+
+// reserveIdle is reserve that reports its wait, if it has to wait, to idle.
+func (q *retryKeyTable) reserveIdle(ctx context.Context, keys []retryKey, start, id int64, try bool, idle func() func()) (*RetryGuard, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -142,6 +147,13 @@ func (q *retryKeyTable) reserve(ctx context.Context, keys []retryKey, start, id 
 	q.waiting[i] = g
 	q.grantLocked()
 	q.mu.Unlock()
+	if idle != nil {
+		select {
+		case <-g.ready:
+		default:
+			defer idle()()
+		}
+	}
 	select {
 	case <-g.ready:
 		isolationprobe.Note("reserved-retry")
@@ -270,6 +282,9 @@ func (tx *StoreTxn) waitForRetryKeys() error {
 	// arrivals cannot extend the wait.
 	own.Release()
 	ctx := tx.commitContextOrBackground()
+	if idle := tx.commitControl.Idle; idle != nil {
+		defer idle()()
+	}
 	for _, blocked := range owners {
 		select {
 		case <-blocked.done:
