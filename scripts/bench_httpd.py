@@ -172,7 +172,9 @@ def measure(binaries, world, out, args):
                     time.sleep(args.warmup)
                     half = max(1, args.measure // 2)
                     for number in range(8):
+                        (out / f"vars-{number}.json").write_bytes(get(debug + "/debug/vars"))
                         (out / f"goroutines-{number}.txt").write_bytes(get(debug + "/debug/pprof/goroutine?debug=2"))
+                        time.sleep(0.25)
                     (out / "cpu.pprof").write_bytes(get(f"{debug}/debug/pprof/profile?seconds={half}", half + 60))
                     (out / "moo.pprof").write_bytes(get(f"{debug}/debug/pprof/moo?seconds={half}", half + 60))
                 text, _ = load.communicate(timeout=args.warmup + args.measure + 90)
