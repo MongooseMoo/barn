@@ -21,6 +21,7 @@ type registerLoop struct {
 	pc                 int
 	ticks              int64
 	next, end, visible byte
+	header             bool // a verified range prelude, even for bodies that cannot be batched
 	typeFailed         bool
 	branches           bool
 	inputs             []registerInput
@@ -86,6 +87,7 @@ func (l *registerLoop) derive(vm *VM, frame *StackFrame, pc int) bool {
 		return false
 	}
 
+	l.header = true
 	var bindings, current [256]byte
 	var stack [registerCount]byte
 	sp, next := 0, byte(1)

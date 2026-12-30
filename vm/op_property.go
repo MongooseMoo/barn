@@ -83,6 +83,15 @@ func (vm *VM) readPropertySite(site *propertyReadSite, wide bool) error {
 		vm.Pop()
 		err = vm.readWaifField(frame.Program, index, object, propName)
 	} else {
+		if key == "" && object.Type() == types.TYPE_OBJ && vm.Store != nil && vm.Context != nil && vm.Context.StoreTxn.CanReusePropertyRead() {
+			if value, ok := vm.Context.StoreTxn.CachedProperty(object.ID(), propName, vm.Context.Programmer); ok {
+				vm.Stack[vm.SP-1] = value
+				if site != nil {
+					*site = propertyReadSite{frame.Program, vm.Context.StoreTxn, pc, object, value, key}
+				}
+				return nil
+			}
+		}
 		err = vm.executeGetPropAccessKey(propName, key, propWhole)
 	}
 	if err != nil {
@@ -630,6 +639,9 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 				return err
 			}
 		}
+		if objVal.Type() == types.TYPE_OBJ && txn.CanReusePropertyRead() && txn.WriteCachedProperty(objID, propName, vm.Context.Programmer, value) {
+			return nil
+		}
 	}
 	previous, outcome, errCode, err := txn.WriteLocalProperty(objID, propName, value, vm.checkPropertyWritePerm)
 	switch outcome {
@@ -719,7 +731,7 @@ func (vm *VM) writeWaifProp(waif types.Value, propName string, value, index type
 // Wizards and property owners always have access. The wizard flag is read
 // last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyReadPerm(prop dbstore.PropertyView) error {
-	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropRead != 0 {
+	if dbstore.PropertyAllows(prop.Owner, prop.Perms, vm.Context.Programmer, dbstore.PropRead) {
 		return nil
 	}
 	return vm.propertyReadWizard()
@@ -749,7 +761,7 @@ func (vm *VM) propertyWriteWizard() error {
 // Wizards and property owners always have access. The wizard flag is read
 // last, only when ownership and the property's bits do not already decide.
 func (vm *VM) checkPropertyWritePerm(prop dbstore.PropertyView) error {
-	if vm.Context.Programmer == prop.Owner || prop.Perms&dbstore.PropWrite != 0 {
+	if dbstore.PropertyAllows(prop.Owner, prop.Perms, vm.Context.Programmer, dbstore.PropWrite) {
 		return nil
 	}
 	return vm.propertyWriteWizard()

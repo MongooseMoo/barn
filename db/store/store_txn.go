@@ -64,7 +64,7 @@ type txnWalkScratch struct {
 type txnStagedWrites struct {
 	scalarWrites              map[types.ObjID]objectScalarWrite
 	relationshipWrites        map[types.ObjID]objectRelationshipWrite
-	propertyDefines           map[propertyWriteKey]propertyDefine
+	propertyDefines           map[propertyWriteKey]*propertyDefine
 	propertyDefinitionDeletes map[propertyWriteKey]string
 	propertyRenames           map[propertyWriteKey]propertyRename
 	propertyDeletes           map[propertyWriteKey]string
@@ -181,6 +181,7 @@ type txnMeta struct {
 type lastPropWriteCache struct {
 	slots [2]localPropWrite
 	next  int
+	named *Object // private object with a staged name and scalar read
 }
 
 type localPropWrite struct {
@@ -189,6 +190,9 @@ type localPropWrite struct {
 	key       string
 	obj       *Object
 	pw        *propertyWrite
+	prop      *Property // staged write, staged definition or unchanged snapshot slot
+	unchanged bool
+	slot      privateSlot
 }
 
 type StoreTxn struct {

@@ -10,7 +10,10 @@ import (
 // Each edit owns the nodes it allocated. A clone can freeze the edit from
 // any reader of the table, and then both tables can reuse its immutable
 // nodes. Writers are still serialized by the table's caller.
-type propEdit struct{ frozen atomic.Bool }
+type propEdit struct {
+	frozen   atomic.Bool
+	revision uint64 // writer only, changes before slots may move
+}
 
 type propChunkKey interface{ int32 | string }
 
@@ -102,7 +105,7 @@ func propSlotPosition[K propChunkKey](slots []propSlot[K], key K) (int, bool) {
 	return lo, lo < len(slots) && slots[lo].idx == key
 }
 
-func (c *propChunk[K]) lookup(key K) (propSlot[K], bool) {
+func (c *propChunk[K]) leaf(key K) *propChunk[K] {
 	for c != nil && c.left != nil {
 		if key < c.pivot {
 			c = c.left
@@ -110,12 +113,29 @@ func (c *propChunk[K]) lookup(key K) (propSlot[K], bool) {
 			c = c.right
 		}
 	}
+	return c
+}
+
+func (c *propChunk[K]) lookup(key K) (propSlot[K], bool) {
+	c = c.leaf(key)
 	if c != nil {
 		if i, found := propSlotPosition(c.slots, key); found {
 			return c.slots[i], true
 		}
 	}
 	return propSlot[K]{}, false
+}
+
+func (c *propChunk[K]) privateSlot(edit *propEdit, key K) *Property {
+	c = c.leaf(key)
+	if c == nil || c.edit != edit {
+		return nil
+	}
+	i, found := propSlotPosition(c.slots, key)
+	if !found || c.slots[i].removed {
+		return nil
+	}
+	return &c.slots[i].prop
 }
 
 func (c *propChunk[K]) put(edit *propEdit, slot propSlot[K]) (*propChunk[K], bool, bool) {

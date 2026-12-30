@@ -144,6 +144,11 @@ type PropertyView struct {
 	Defined bool
 }
 
+// PropertyAllows checks owner and permission bits before consulting wizard status.
+func PropertyAllows(owner types.ObjID, perms PropertyPerms, programmer types.ObjID, required PropertyPerms) bool {
+	return programmer == owner || perms&required != 0
+}
+
 // NewProperty builds a Property value from its fields. It is the only way for
 // external packages (the loader in db/format, the conformance fixture, and
 // tests) to construct a Property without touching unexported fields.

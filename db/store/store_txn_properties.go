@@ -78,7 +78,7 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 					continue
 				}
 				if def, ok := defines[propertyWriteKey{objID: key.objID, name: lower}]; ok {
-					grouped[key.objID] = append(grouped[key.objID], def)
+					grouped[key.objID] = append(grouped[key.objID], *def)
 					ordered++
 				}
 			}
@@ -87,7 +87,7 @@ func (tx *StoreTxn) propertyDefinesByObject() map[types.ObjID][]propertyDefine {
 	if ordered < len(defines) {
 		for key, def := range defines {
 			if !slices.ContainsFunc(grouped[key.objID], func(d propertyDefine) bool { return propertyNameKey(d.name) == key.name }) {
-				grouped[key.objID] = append(grouped[key.objID], def)
+				grouped[key.objID] = append(grouped[key.objID], *def)
 			}
 		}
 	}
@@ -106,15 +106,25 @@ func (tx *StoreTxn) stagePropertyValueKey(objID types.ObjID, name, canonicalKey 
 }
 
 func samePropertySlot(a, b Property) bool {
+	return equalSlot(&a, &b)
+}
+
+func equalSlot(a, b *Property) bool {
 	return a.owner == b.owner && a.perms == b.perms && a.defined == b.defined &&
-		a.clear == b.clear && a.value.Identical(b.value)
+		a.clear == b.clear && sameValue(a.value, b.value)
+}
+
+func sameValue(a, b types.Value) bool {
+	if b.IsInt() {
+		return a.IsInt() && a.Int() == b.Int()
+	}
+	return a.Identical(b)
 }
 
 func (tx *StoreTxn) stagePropertySlot(key propertyWriteKey, name string, prop, before Property, hasBefore bool) *propertyWrite {
 	if st := tx.staged; st != nil {
 		if def, stagedDefine := st.propertyDefines[key]; stagedDefine {
 			def.prop = prop
-			st.propertyDefines[key] = def
 			return nil
 		}
 	}
@@ -168,10 +178,10 @@ func (tx *StoreTxn) FindProperty(objID types.ObjID, name string) (PropertyView, 
 
 // CanReusePropertyRead permits a VM to reuse a successful whole-property
 // read until its next potentially mutating instruction. The first lookup
-// recorded the dependency. Replays, diagnostics, private objects and live
-// views keep going through the ordinary resolver.
+// recorded the dependency. The VM ends the interval before any setter
+// or callback, including for a property created by this transaction.
 func (tx *StoreTxn) CanReusePropertyRead() bool {
-	return tx != nil && !tx.live() && len(tx.owned) == 0 && tx.diag == nil &&
+	return tx != nil && !tx.live() && tx.diag == nil &&
 		(tx.meta == nil || tx.meta.replayReads == nil)
 }
 
@@ -708,7 +718,7 @@ func (tx *StoreTxn) markRestored(key propertyWriteKey, orig Property) {
 	}
 }
 
-func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite) {
+func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalKey string, obj *Object, pw *propertyWrite, previous Property) {
 	if tx.live() || tx.diag != nil || tx.trackNewReads {
 		return
 	}
@@ -718,25 +728,32 @@ func (tx *StoreTxn) recordLastPropWrite(objID types.ObjID, queryName, canonicalK
 	if tx.staged != nil && len(tx.staged.propertyRenames) > 0 {
 		return
 	}
-	if pw == nil {
-		if tx.staged == nil {
-			return
+	lp := localPropWrite{objID: objID, queryName: queryName, key: canonicalKey, obj: obj, pw: pw}
+	if pw != nil {
+		lp.prop = &pw.prop
+	} else {
+		if tx.staged != nil {
+			if def := tx.staged.propertyDefines[propertyWriteKey{objID: objID, name: canonicalKey}]; def != nil {
+				lp.prop = &def.prop
+			}
 		}
-		if _, defined := tx.staged.propertyDefines[propertyWriteKey{objID: objID, name: canonicalKey}]; !defined {
-			return
+		if lp.prop == nil {
+			// Only immutable slots can reuse a same-value decision. Taking
+			// ownership of the object clears the cache before any mutation.
+			if tx.owned[objID] != 0 || obj.anonymous || tx.readOnlyMode || previous.clear {
+				return
+			}
+			lp.prop, lp.unchanged = new(previous), true
 		}
+	}
+	if !lp.unchanged {
+		lp.slot = obj.properties.privateSlot(canonicalKey)
 	}
 	if tx.lastPropWrite == nil {
 		tx.lastPropWrite = &lastPropWriteCache{}
 	}
 	cache := tx.lastPropWrite
-	cache.slots[cache.next] = localPropWrite{
-		objID:     objID,
-		queryName: queryName,
-		key:       canonicalKey,
-		obj:       obj,
-		pw:        pw,
-	}
+	cache.slots[cache.next] = lp
 	cache.next = 1 - cache.next
 }
 
@@ -753,14 +770,40 @@ func (tx *StoreTxn) cachedLocalProperty(objID types.ObjID, name string) *localPr
 	return nil
 }
 
-func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, def *propertyDefine, value types.Value) types.Value {
+// CachedProperty reads the current staged value, not a copy from an
+// earlier instruction. The local write already established existence and
+// marked the slot. A staged whole write cannot be a keyed projection.
+func (tx *StoreTxn) CachedProperty(id types.ObjID, name string, programmer types.ObjID) (types.Value, bool) {
+	lp := tx.cachedLocalProperty(id, name)
+	if lp == nil || lp.obj.anonymous || lp.prop.clear ||
+		!PropertyAllows(lp.prop.owner, lp.prop.perms, programmer, PropRead) && !tx.IsWizard(programmer) {
+		return types.None, false
+	}
+	return lp.prop.value, true
+}
+
+// WriteCachedProperty performs one assignment to a previously resolved
+// slot. A miss or a value requiring finalization stays with WriteLocalProperty.
+func (tx *StoreTxn) WriteCachedProperty(id types.ObjID, name string, programmer types.ObjID, value types.Value) bool {
+	lp := tx.cachedLocalProperty(id, name)
+	if lp == nil || lp.obj.anonymous || lp.unchanged && lp.prop.value != value ||
+		lp.prop.value.MayHoldFinalizable() || value.MayHoldFinalizable() ||
+		!PropertyAllows(lp.prop.owner, lp.prop.perms, programmer, PropWrite) && !tx.IsWizard(programmer) {
+		return false
+	}
+	tx.writeLocalPropertyFast(lp, value)
+	return true
+}
+
+func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, value types.Value) types.Value {
+	prop := lp.prop
 	pw := lp.pw
 	prev := prop.value
 	if lp.obj.anonymous {
 		// As SetPropertyValue: a value written into an anonymous object escapes.
 		tx.store.MarkFinalizersEscaped(value)
 	}
-	if !prop.clear && prev.Identical(value) {
+	if !prop.clear && (prev == value || !value.IsInt() && prev.Identical(value)) {
 		if tx.store != nil {
 			tx.store.propertyWriteElisions.Add(1)
 		}
@@ -772,10 +815,18 @@ func (tx *StoreTxn) writeLocalPropertyFast(lp *localPropWrite, prop *Property, d
 	tx.invalidateObjectBytes()
 	prop.clear = false
 	prop.value = value
-	lp.obj.properties.put(lp.key, *prop)
-	if def != nil {
-		tx.staged.propertyDefines[propertyWriteKey{objID: lp.objID, name: lp.key}] = *def
-	} else if pw.hasOrig && samePropertySlot(pw.orig, *prop) {
+	table := lp.obj.properties
+	if s := lp.slot; s.prop != nil && s.edit == table.s.edit && !s.edit.frozen.Load() && s.revision == s.edit.revision {
+		s.prop.value = value
+		s.prop.clear = false
+	} else {
+		table.put(lp.key, *prop)
+		lp.slot = table.privateSlot(lp.key)
+	}
+	if pw == nil {
+		return prev
+	}
+	if pw.hasOrig && pw.orig.value.Type() == value.Type() && equalSlot(&pw.orig, prop) {
 		key := propertyWriteKey{objID: lp.objID, name: lp.key}
 		tx.markRestored(key, pw.orig)
 		delete(tx.propertyWrites, key)
@@ -838,22 +889,11 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		}
 		return view.Value, LocalWriteDone, types.E_NONE, nil
 	}
-	if lp := tx.cachedLocalProperty(objID, name); lp != nil {
-		if pw := lp.pw; pw != nil {
-			if err := check(pw.prop.View(lp.key)); err != nil {
-				return types.None, LocalWriteRefused, types.E_NONE, err
-			}
-			return tx.writeLocalPropertyFast(lp, &pw.prop, nil, value), LocalWriteDone, types.E_NONE, nil
+	if lp := tx.cachedLocalProperty(objID, name); lp != nil && (!lp.unchanged || lp.prop.value == value) {
+		if err := check(lp.prop.View(lp.key)); err != nil {
+			return types.None, LocalWriteRefused, types.E_NONE, err
 		}
-		// Definitions keep their spelling and value in the staged map.
-		if st := tx.staged; st != nil {
-			if def, ok := st.propertyDefines[propertyWriteKey{objID: objID, name: lp.key}]; ok {
-				if err := check(def.prop.View(lp.key)); err != nil {
-					return types.None, LocalWriteRefused, types.E_NONE, err
-				}
-				return tx.writeLocalPropertyFast(lp, &def.prop, &def, value), LocalWriteDone, types.E_NONE, nil
-			}
-		}
+		return tx.writeLocalPropertyFast(lp, value), LocalWriteDone, types.E_NONE, nil
 	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
@@ -875,7 +915,7 @@ func (tx *StoreTxn) WriteLocalProperty(objID types.ObjID, name string, value typ
 		tx.store.MarkFinalizersEscaped(value)
 	}
 	obj, pw := tx.writeLocalSlot(objID, obj, actualName, prop, value)
-	tx.recordLastPropWrite(objID, name, actualName, obj, pw)
+	tx.recordLastPropWrite(objID, name, actualName, obj, pw, prop)
 	return prop.value, LocalWriteDone, types.E_NONE, nil
 }
 
@@ -958,7 +998,7 @@ func (tx *StoreTxn) DefineProperty(objID types.ObjID, name string, prop Property
 	canonical := propertyNameKey(name)
 	key := propertyWriteKey{objID: objID, name: canonical}
 	st := tx.ensureStage()
-	lazySet(&st.propertyDefines, key, propertyDefine{name: name, prop: prop})
+	lazySet(&st.propertyDefines, key, &propertyDefine{name: name, prop: prop})
 	obj.properties.put(canonical, prop)
 
 	pos := obj.propDefsCount
@@ -1150,7 +1190,7 @@ func releaseSlot(release func(types.Value), slot Property) {
 // AllowsProperty checks live wizard authority only when the slot's owner or
 // permission bits do not already authorize the programmer.
 func (tx *StoreTxn) AllowsProperty(programmer types.ObjID, prop PropertyView, permission PropertyPerms) bool {
-	if programmer == prop.Owner || prop.Perms.Has(permission) {
+	if PropertyAllows(prop.Owner, prop.Perms, programmer, permission) {
 		return true
 	}
 	return tx.IsWizard(programmer)

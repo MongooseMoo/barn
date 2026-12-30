@@ -314,7 +314,6 @@ func (tx *StoreTxn) MoveStagedObjectWrites(oldID, newID types.ObjID) {
 		for key, prop := range st.propertyDefines {
 			if owner := renumberOwner(prop.prop.owner, oldID, newID); owner != prop.prop.owner {
 				prop.prop.owner = owner
-				st.propertyDefines[key] = prop
 				tx.rewriteStagedPropertyOwner(key, owner)
 			}
 		}
