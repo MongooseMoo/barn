@@ -74,7 +74,14 @@ func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
 	slice.runtime.parkForGC(t.ID, machine)
 	if slice.ownsScope {
 		t.doing.Store(doingWaitTurn)
-		wait := slice.scope.Yield(t.PauseCPUExecution)
+		wait := slice.scope.Yield(func() func() {
+			resumeClock := t.PauseCPUExecution()
+			resumeGC := slice.runtime.yieldForGC(t.ID, machine)
+			return func() {
+				resumeGC()
+				resumeClock()
+			}
+		})
 		t.doing.Store(doingRun)
 		if wait > 0 {
 			metrics.ObserveRuntime(metrics.Readmission, slice.id, wait, 0)

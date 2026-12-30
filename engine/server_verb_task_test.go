@@ -6,6 +6,7 @@ import (
 
 	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -174,6 +175,63 @@ func TestCreateLoginHookTaskUsesServerOriginCaller(t *testing.T) {
 	})
 	if !got.Equal(want) {
 		t.Fatalf("login frame = %s, want %s", got.String(), want.String())
+	}
+}
+
+// A visitor waits for the rest of a login hook that suspended, as Mongoose's web
+// server does for every page. Charged to the hook's programmer, a page waited
+// behind the world's own tasks of that programmer.
+func TestSuspendedLoginHookTakesTurnsAsItsConnection(t *testing.T) {
+	store := dbstore.NewStore()
+	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
+	store.AddVerb(0, dbstore.NewVerb([]string{"do_login_command"}, 0,
+		dbstore.VerbRead|dbstore.VerbExecute,
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
+		[]string{"fork (1000) return 1; endfork suspend(1000);"}))
+	rt := NewRuntime(store)
+	t.Cleanup(rt.Stop)
+	const connection = types.ObjID(-7)
+	id, err := rt.CreateLoginHookTask(0, "do_login_command", nil, connection, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := inputAdmissionKey(connection)
+	want.Class, want.Command = admission.Background, true
+	forks := 0
+	for _, job := range rt.taskManager.Snapshot() {
+		key := backgroundAdmissionKey(job)
+		if job.ID == id && key != want {
+			t.Errorf("suspended login hook goes on as %+v, want %+v", key, want)
+		}
+		if job.IsForked {
+			forks++
+			// The hook goes on only after its fork's first slice, as a command does.
+			if want := (admission.Key{Class: admission.Background, Command: true}); key != want {
+				t.Errorf("fork of a waiting login hook takes turns as %+v, want %+v", key, want)
+			}
+		}
+	}
+	if forks != 1 || rt.GetTask(id).GetState() != task.TaskSuspended {
+		t.Fatalf("%d forks, hook %v", forks, rt.GetTask(id).GetState())
+	}
+}
+
+// All visitors share one key. When only one of them could ask for a permit at a
+// time, as one player's commands do, every page waited for each page before it.
+func TestLoginHooksAskForPermitsTogether(t *testing.T) {
+	s := &scheduler{parked: map[admission.Key]int{}}
+	visitors := backgroundAdmissionKey(&Task{State: task.State{LoginHook: true, Owner: -7}})
+	player := backgroundAdmissionKey(&Task{State: task.State{FromCommand: true, Owner: 5}})
+	s.parked[visitors], s.parked[player] = 1, 1
+	if s.enoughWaitingLocked(visitors) {
+		t.Error("a second visitor may not ask while one waits")
+	}
+	if !s.enoughWaitingLocked(player) {
+		t.Error("a second command of one player may ask while one waits")
+	}
+	s.parked[visitors] = backgroundWaiters
+	if !s.enoughWaitingLocked(visitors) {
+		t.Error("visitors may ask without limit")
 	}
 }
 

@@ -263,3 +263,39 @@ func TestDeferredGCSweepFinalizesWaifRetainedOnlyForIdleSnapshot(t *testing.T) {
 	}
 	f.finish()
 }
+
+// A slice that has lent its turn waits for one that a parked slice holds, so it
+// reaches no further checkpoint; the sweep must not wait for it to.
+func TestDeferredGCSweepsBesideSlicesWaitingForATurn(t *testing.T) {
+	f := newBesideFixture(t)
+	const spinners = 6 // more than the turns of four workers, and all one player may start
+	src := `spin_started(1); while (spin_go()) for i in [1..200] endfor endwhile return 0;`
+	done := make(chan error, spinners)
+	for range spinners {
+		spinner := NewTaskFull(7000+besideTaskID.Add(1), 0, compileTestProgram(t, f.rt.registry, src), 1<<40, 60)
+		makeTestWizard(spinner.Context, f.rt.store)
+		go func() { done <- f.rt.runTask(spinner) }()
+	}
+	t.Cleanup(func() {
+		f.stop.Store(true)
+		for range spinners {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("a spinning task did not stop")
+			}
+		}
+	})
+	for range spinners {
+		select {
+		case <-f.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a spinning task did not start")
+		}
+	}
+	release := f.rt.requestGCHandshake()
+	defer release()
+	if !f.rt.awaitGCParked(time.Second) {
+		t.Fatal("the running slices did not all park")
+	}
+}

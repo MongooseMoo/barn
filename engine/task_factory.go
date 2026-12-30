@@ -260,6 +260,7 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.Programmer = verb.Owner
 	t.Context.Programmer = verb.Owner
 	t.Context.ServerInitiated = true
+	t.LoginHook = options.login
 	t.VerbName = verbName
 	t.launchVerb = launchMetadataFor(verb)
 	t.VerbLoc = defObjID

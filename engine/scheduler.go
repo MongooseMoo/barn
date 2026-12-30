@@ -538,12 +538,13 @@ func (s *scheduler) waitingAdmissionLocked(t *Task) bool {
 
 // backgroundWaiters keeps a principal's next short tasks at hand, so that one
 // can follow another without a pass of the dispatcher between them. Command
-// continuations ask one at a time; each grant lets the next one ask.
+// continuations ask one at a time; each grant lets the next one ask. Visitors
+// who have not logged in share one key, so theirs ask together as others do.
 const backgroundWaiters = 4
 
 func (s *scheduler) enoughWaitingLocked(key admission.Key) bool {
 	n := s.parked[key]
-	return n >= backgroundWaiters || key.Command && n > 0
+	return n >= backgroundWaiters || key.Command && key.Group != admission.Anonymous && n > 0
 }
 
 func (s *scheduler) hasParkedLocked(key admission.Key) bool {

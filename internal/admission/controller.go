@@ -209,6 +209,7 @@ type Controller struct {
 	recentPrincipal                *principal // single covered ledger retained for reuse
 	queue                          []*Request
 	active                         int
+	standing                       int // active segments that wait for another task
 	preempted                      int // yielded segments awaiting readmission
 	background                     int // active and preempted segments that drain first
 	paused                         int
@@ -515,7 +516,7 @@ func (c *Controller) acquireOrEnqueue(key Key, since uint64) (*Reservation, *Req
 // An existing queue cannot contain an eligible request while capacity
 // remains: every release and pause transition dispatches under this mutex.
 func (c *Controller) tryGrantLocked(key Key) *Reservation {
-	if c.active < c.options.Limit && !c.pauseHoldsLocked(key, false) {
+	if !c.heldLocked(key, false) {
 		p := c.principals[key.identity()]
 		if p == nil || p.active < c.options.PrincipalLimit {
 			p = c.activatePrincipalLocked(key, p)
@@ -530,6 +531,15 @@ func (c *Controller) pauseHoldsLocked(key Key, resume bool) bool {
 	// after the Background drain (see Pause).
 	return c.paused != 0 && !resume && (key.drainsFirst() || c.inputHeld != 0)
 }
+
+// heldLocked reports whether a request may not have a permit now, whatever its
+// principal. A permit whose owner waits for another task serves awaited work.
+// Other work would only become one more open transaction.
+func (c *Controller) heldLocked(key Key, resume bool) bool {
+	room := c.active < c.options.Limit || key.awaited() && c.active-c.standing < c.options.Limit
+	return !room || c.pauseHoldsLocked(key, resume)
+}
+
 func less(a, b ledger) bool {
 	av, bv := a.settled+a.reserved, b.settled+b.reserved
 	return av < bv || av == bv && a.last < b.last
@@ -547,7 +557,7 @@ func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 	best := -1
 	for i, q := range c.queue {
 		qp := c.principals[q.key.identity()]
-		if c.pauseHoldsLocked(q.key, q.resume) || qp.active >= c.options.PrincipalLimit {
+		if c.heldLocked(q.key, q.resume) || qp.active >= c.options.PrincipalLimit {
 			continue
 		}
 		if qp != p {
@@ -576,7 +586,7 @@ func (c *Controller) overdueLocked(q *Request, p *principal) bool {
 	return c.sequence >= q.since && c.sequence-q.since >= width && c.sequence >= last && c.sequence-last >= width
 }
 func (c *Controller) dispatchLocked() {
-	for c.active < c.options.Limit {
+	for c.active-c.standing < c.options.Limit {
 		best := -1
 		// A VM can keep a pool worker while lending its permit. Service
 		// debt from one long slice can otherwise strand it behind thousands
@@ -593,7 +603,7 @@ func (c *Controller) dispatchLocked() {
 		if c.sequence-c.lastAged >= width {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
-				if c.overdueLocked(q, p) && p.active < c.options.PrincipalLimit && !c.pauseHoldsLocked(q.key, q.resume) {
+				if c.overdueLocked(q, p) && p.active < c.options.PrincipalLimit && !c.heldLocked(q.key, q.resume) {
 					if aged == nil || q.since < oldest || (q.since == oldest && p.last < agedLast) {
 						aged, oldest, agedLast = p, q.since, p.last
 					}
@@ -601,7 +611,7 @@ func (c *Controller) dispatchLocked() {
 			}
 		}
 		for i, q := range c.queue {
-			if c.pauseHoldsLocked(q.key, q.resume) {
+			if c.heldLocked(q.key, q.resume) {
 				continue
 			}
 			p := c.principals[q.key.identity()]

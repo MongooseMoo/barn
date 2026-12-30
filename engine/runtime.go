@@ -42,6 +42,7 @@ type Runtime struct {
 	gcRelease               chan struct{}    // closed when that sweep releases them; under mu
 	gcParkChanged           chan struct{}    // coalesced parked-set and lease progress; under mu
 	gcParked                map[int64]*vm.VM // task id -> VM parked at its tick checkpoint; under mu
+	gcYielding              map[int64]*vm.VM // task id -> VM at its tick checkpoint waiting for a turn; under mu
 	pauses                  pauseLog
 	nextTaskID              int64
 	registry                *builtins.Registry
@@ -617,6 +618,7 @@ func (s *Runtime) publishShutdown() {
 		settled := s.lifecycle.Batch
 		s.lifecycle.Batch++
 		s.lifecycle.PendingWaifs = nil
+		s.lifecycle.ReleasedWaifs = nil
 		s.lifecycle.PendingAnonGC = nil
 		s.lifecycle.DeferredGCPending.Store(false)
 		pending := s.lifecycle.PendingShutdownRoots

@@ -104,6 +104,7 @@ type Coordinator struct {
 	FinalizationHeld            bool
 	PendingShutdownRoots        []types.Value
 	PendingWaifs                []PendingWaif
+	ReleasedWaifs               map[types.WaifIdentity]struct{} // those in PendingWaifs without a task; cleared with it
 	PendingAnonGC               []vm.AnonGCRequest
 	Batch                       uint64 // numbers the two queues' current contents (store.FinalizationChange)
 	LastGCSweep                 time.Time

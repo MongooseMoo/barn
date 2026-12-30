@@ -121,7 +121,7 @@ func (tx *StoreTxn) WriteProjectedWaif(w types.Value, name string, p *slotop.Pla
 	} else if st.pending == nil || st.pending.plan != p {
 		return types.None, false
 	}
-	if !st.acceptProjection(before, next, limit) {
+	if !st.acceptProjection(before, next, limit, nil) {
 		return types.None, false
 	}
 	image.stage()
@@ -149,7 +149,7 @@ func (image *waifTxnImage) projectedValue(live *types.WaifImage, st *mapKeyState
 	if !isolationprobe.Fault("waif-map-key-reads") && !mapEntriesUnchanged(value, st.reads) {
 		return types.None, false
 	}
-	return st.replay(value)
+	return st.replay(value, nil)
 }
 
 func (tx *StoreTxn) rebaseWaifProjectionsLocked() bool {

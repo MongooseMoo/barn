@@ -54,8 +54,8 @@ func TestFoldedReplayMatchesTheFullOne(t *testing.T) {
 					t.Fatalf("keep %d start %d lines %d: %d steps", keep, start, lines, len(folded.ops))
 				}
 				for live := range 12 {
-					want, ok := full.replay(ints(live))
-					got, gotOK := folded.replay(ints(live))
+					want, ok := full.replay(ints(live), nil)
+					got, gotOK := folded.replay(ints(live), nil)
 					if ok != gotOK || ok && !want.Identical(got) {
 						t.Fatalf("keep %d start %d lines %d live %d: full %v %v, folded %v %v", keep, start, lines, live, want, ok, got, gotOK)
 					}
@@ -74,8 +74,8 @@ func TestFoldedReplayKeepsTheSizeLimit(t *testing.T) {
 				queueLines(&full, ints(start), lines, 5, limit, false)
 				queueLines(&folded, ints(start), lines, 5, limit, true)
 				for live := range 12 {
-					want, ok := full.replay(ints(live))
-					if got, gotOK := folded.replay(ints(live)); gotOK && (!ok || !want.Identical(got)) {
+					want, ok := full.replay(ints(live), nil)
+					if got, gotOK := folded.replay(ints(live), nil); gotOK && (!ok || !want.Identical(got)) {
 						t.Fatalf("limit %d start %d lines %d live %d: folded replay accepted what the full one refuses", limit, start, lines, live)
 					}
 				}
@@ -100,7 +100,7 @@ func BenchmarkReplayLines(b *testing.B) {
 			queueLines(&st, live, 21, 500, 1<<26, c.fold)
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, ok := st.replay(live); !ok {
+				if _, ok := st.replay(live, nil); !ok {
 					b.Fatal("replay refused")
 				}
 			}

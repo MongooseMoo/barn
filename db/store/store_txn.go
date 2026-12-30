@@ -682,7 +682,10 @@ type CommitControl struct {
 	predicted  []retryKey
 	Foreground bool
 	Waited     func(wait time.Duration, blocked bool)
-	Label      ConflictLabel
+	// Idle, when set, is told that the slice waits for another task's retry.
+	// The function it returns ends the wait.
+	Idle  func() func()
+	Label ConflictLabel
 }
 
 // BindCommitControl supplies the reusable execution slice state without

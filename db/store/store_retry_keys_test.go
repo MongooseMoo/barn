@@ -276,3 +276,56 @@ func TestRetryKeysCarryWaifAndSlot(t *testing.T) {
 		t.Fatal("lost the earlier WAIF dependency")
 	}
 }
+
+// Both waits for another task's retry report that the slice stands still, for as
+// long as they last.
+func TestRetryKeyWaitsReportAnIdlePermit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(Store)
+		key := propertyWriteKey{1, "a"}
+		idle, waits := 0, 0
+		control := &CommitControl{Context: t.Context(), Idle: func() func() {
+			idle++
+			waits++
+			return func() { idle-- }
+		}}
+		tx := &StoreTxn{store: s, commitControl: control, propertyWrites: map[propertyWriteKey]*propertyWrite{key: {}}}
+		reserve := func() (*RetryGuard, error) {
+			return s.retryKeys.reserveIdle(t.Context(), []retryKey{retryProperty(key)}, 2, 2, false, control.Idle)
+		}
+		for name, wait := range map[string]func(){
+			"publish": func() {
+				if err := tx.waitForRetryKeys(); err != nil {
+					t.Error(err)
+				}
+			},
+			"reserve": func() {
+				g, err := reserve()
+				if err != nil {
+					t.Error(err)
+				}
+				g.Release()
+			},
+		} {
+			waits = 0
+			first, _ := s.retryKeys.reserve(t.Context(), []retryKey{retryProperty(key)}, 1, 1, false)
+			done := make(chan struct{})
+			go func() { wait(); close(done) }()
+			synctest.Wait()
+			if idle != 1 {
+				t.Fatalf("%s: idle=%d while it waits", name, idle)
+			}
+			first.Release()
+			<-done
+			if idle != 0 || waits != 1 {
+				t.Fatalf("%s: idle=%d waits=%d after it", name, idle, waits)
+			}
+		}
+		waits = 0
+		g, _ := reserve()
+		g.Release()
+		if waits != 0 {
+			t.Fatal("a free key counted as a wait")
+		}
+	})
+}

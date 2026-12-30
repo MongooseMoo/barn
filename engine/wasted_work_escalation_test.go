@@ -243,12 +243,23 @@ func TestCommandExpensiveLossFollowedByImmediateYield(t *testing.T) {
 func TestCommandSustainedRetryWorkEscalates(t *testing.T) {
 	for _, workers := range []int{1, 4} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
-			checkCommandRetryBudget(t, workers)
+			checkCommandRetryBudget(t, workers, func(queued *Task) { queued.FromCommand = true })
 		})
 	}
 }
 
-func checkCommandRetryBudget(t *testing.T, workers int) {
+// The rest of a login hook that suspended has a command's budget: a visitor waits
+// for it. As background work it stood in line behind each retry it met, holding a
+// permit, and Mongoose's web server left most of its permits idle that way.
+func TestLoginHookSustainedRetryWorkEscalates(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			checkCommandRetryBudget(t, workers, func(queued *Task) { queued.LoginHook = true })
+		})
+	}
+}
+
+func checkCommandRetryBudget(t *testing.T, workers int, mark func(*Task)) {
 	t.Helper()
 	var f *wastedWorkFixture
 	var previousTicks int64
@@ -260,7 +271,7 @@ func checkCommandRetryBudget(t *testing.T, workers int) {
 		return true
 	})
 	queued := NewTaskFull(8121, 0, compileTestProgram(t, f.s.registry, wastedWorkBody(500_000)+"return before;\n"), wastedWorkTicksLimit, 120)
-	queued.FromCommand = true
+	mark(queued)
 	makeTestWizard(queued.Context, f.store)
 	runSQLiteTaskToCompletion(t, f.s, queued)
 	if f.store.CommitRetries() < 2 || f.store.CommitEscalations() != 1 || queued.Result.Flow != types.FlowReturn {

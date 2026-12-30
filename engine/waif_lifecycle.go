@@ -99,18 +99,43 @@ func (s *Runtime) deferPendingWaifs(ctx *task.Context, pending []types.Value, ow
 		}
 		return
 	}
-	s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, Waifs: pending, AnonymousFrom: types.ObjNothing})
-	for _, waif := range pending {
-		var owner *task.State
-		if ownVM != nil {
-			owner = ownVM.Task
+	if ownVM == nil {
+		pending = s.queueReleasedWaifsLocked(ctx, pending)
+	} else {
+		for _, waif := range pending {
+			s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{
+				Waif: waif, Ctx: ctx, Task: ownVM.Task, OwnRefs: ownRefs, DirectRoots: direct,
+			})
 		}
-		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{
-			Waif: waif, Ctx: ctx, Task: owner, OwnRefs: ownRefs, DirectRoots: direct,
-		})
+	}
+	if len(pending) != 0 {
+		s.store.RecordFinalization(dbstore.FinalizationChange{Batch: s.lifecycle.Batch, Waifs: pending, AnonymousFrom: types.ObjNothing})
 	}
 	s.noteDeferredGCQueuedLocked()
 	s.lifecycle.Mu.Unlock()
+}
+
+// queueReleasedWaifsLocked queues WAIFs released without a VM whose references
+// are roots, and returns those it added. One already queued this way is not
+// queued again: such an entry says nothing but which WAIF to check, and tasks
+// that each touch a list of the same WAIFs otherwise queue millions of copies
+// between two sweeps, all of which a sweep walks while no task can start.
+// Caller holds lifecycle.Mu.
+func (s *Runtime) queueReleasedWaifsLocked(ctx *task.Context, waifs []types.Value) []types.Value {
+	if s.lifecycle.ReleasedWaifs == nil {
+		s.lifecycle.ReleasedWaifs = make(map[types.WaifIdentity]struct{}, len(waifs))
+	}
+	added := make([]types.Value, 0, len(waifs))
+	for _, waif := range waifs {
+		id := waif.WaifIdentity()
+		if _, queued := s.lifecycle.ReleasedWaifs[id]; queued {
+			continue
+		}
+		s.lifecycle.ReleasedWaifs[id] = struct{}{}
+		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
+		added = append(added, waif)
+	}
+	return added
 }
 
 // deferAnonGC queues an orphan-anonymous collection request for the next
@@ -179,8 +204,7 @@ func (s *Runtime) releaseValues(ctx *task.Context, values ...types.Value) {
 		return
 	}
 	change := dbstore.FinalizationChange{Batch: s.lifecycle.Batch, AnonymousFrom: types.ObjNothing}
-	for _, waif := range waifs.Values {
-		s.lifecycle.PendingWaifs = append(s.lifecycle.PendingWaifs, finalization.PendingWaif{Waif: waif, Ctx: ctx})
+	for _, waif := range s.queueReleasedWaifsLocked(ctx, waifs.Values) {
 		// One whose verb has begun waits only to be freed, which no save keeps.
 		if !waif.WaifRecycleBegun() {
 			change.Waifs = append(change.Waifs, waif)
@@ -475,6 +499,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	waifBatch := s.lifecycle.PendingWaifs
 	anonBatch := s.lifecycle.PendingAnonGC
 	s.lifecycle.PendingWaifs = nil
+	s.lifecycle.ReleasedWaifs = nil
 	s.lifecycle.PendingAnonGC = nil
 	batch := s.lifecycle.Batch
 	s.lifecycle.Batch++
