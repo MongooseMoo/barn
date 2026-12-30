@@ -292,7 +292,7 @@ exit $status
 
 
 def cluster(args):
-    world, sound = pin("FIXTURE"), pin("SOUND_DB")
+    world, sound = args.world or pin("FIXTURE"), pin("SOUND_DB")
     # Absolute, because each side is built from its own checkout.
     out = (args.out or ROOT / ".tmp" / "bench-httpd" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     stage, work = out / "stage", f"{SHARED}/bench-httpd-{out.name}"
@@ -340,7 +340,7 @@ def main():
     settings = argparse.ArgumentParser(add_help=False)
     settings.add_argument("--runs", type=int, default=3)
     settings.add_argument("--clients", type=lambda text: tuple(map(int, text.split(","))), default=(1, 16, 64))
-    settings.add_argument("--settle", type=int, default=20, help="seconds the world runs before the first request")
+    settings.add_argument("--settle", type=int, default=240, help="seconds the world runs before the first request; its start-up work slows every page")
     settings.add_argument("--warmup", type=int, default=2, help="seconds of requests not counted, per client count")
     settings.add_argument("--measure", type=int, default=10, help="seconds counted, per client count")
     settings.add_argument("--diagnose", action="store_true", help="also record the conflict census and CPU profiles")
@@ -357,6 +357,7 @@ def main():
     there = commands.add_parser("cluster", parents=[settings], help="build here, measure on the server cluster")
     there.add_argument("--node", required=True)
     there.add_argument("--cpus", type=int, default=16)
+    there.add_argument("--world", help="name of a save among the cluster's fixtures, instead of the pinned one")
     there.add_argument("--base", type=Path, help="another checkout to compare with")
     there.add_argument("--head", type=Path, default=ROOT, help="the checkout to measure, this one by default")
     there.add_argument("--head-edits", type=Path, help="JSON list of [old, new] texts to replace in head's copy of the game")
