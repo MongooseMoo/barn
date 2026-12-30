@@ -22,7 +22,7 @@ import (
 func TestRuntimeDiagnosticsRoutesBeforeRuntime(t *testing.T) {
 	mux := debugMux(nil, nil)
 	registerRuntimeDiagnostics(mux, func() *engine.Runtime { return nil })
-	for _, path := range []string{"/debug/commit-gate", "/debug/task-timelines"} {
+	for _, path := range []string{"/debug/commit-gate", "/debug/pauses", "/debug/task-timelines"} {
 		res := httptest.NewRecorder()
 		mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
 		if res.Code != http.StatusServiceUnavailable {
@@ -66,7 +66,7 @@ func TestRuntimeDiagnosticsRoutesDuringLoad(t *testing.T) {
 	}
 	mux := debugMux(srv.Store, srv.DiagnosticGauges)
 	registerRuntimeDiagnostics(mux, srv.Runtime)
-	paths := []string{"/debug/commit-gate", "/debug/task-timelines", "/debug/conflict-census", "/debug/vars"}
+	paths := []string{"/debug/commit-gate", "/debug/pauses", "/debug/task-timelines", "/debug/conflict-census", "/debug/vars"}
 
 	var stop atomic.Bool
 	var wg sync.WaitGroup

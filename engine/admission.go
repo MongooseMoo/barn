@@ -82,14 +82,14 @@ func observeSharedCommitWait(scope *admission.Scope, id metrics.Identity, waits 
 // objects and register the checkpoint's historical view before releasing the
 // barrier.
 func (s *Runtime) WithCheckpointBarrier(write func() error) error {
-	return s.withPausedWorld(s.ctx, write, func(resume func(), _ error) { resume() })
+	return s.withPausedWorld(s.ctx, PauseCheckpoint, write, func(resume func(), _ error) { resume() })
 }
 
 // HandOver runs give while no task runs, as WithCheckpointBarrier does. If give
 // succeeds, another process has the world: no task runs here again, and the
 // caller must stop the runtime. If it fails, tasks carry on.
 func (s *Runtime) HandOver(ctx context.Context, give func() error) error {
-	return s.withPausedWorld(ctx, give, func(resume func(), err error) {
+	return s.withPausedWorld(ctx, PauseHandOver, give, func(resume func(), err error) {
 		if err != nil {
 			resume()
 			return
@@ -98,9 +98,12 @@ func (s *Runtime) HandOver(ctx context.Context, give func() error) error {
 	})
 }
 
-func (s *Runtime) withPausedWorld(ctx context.Context, write func() error, done func(resume func(), err error)) (err error) {
+func (s *Runtime) withPausedWorld(ctx context.Context, kind PauseKind, write func() error, done func(resume func(), err error)) (err error) {
+	pause := s.pauses.begin(kind, time.Now())
+	defer pause.finish()
 	resume, err := s.admission.Pause(ctx)
 	if err != nil {
+		pause.giveUp(s.runningTasks())
 		return err
 	}
 	defer func() { done(resume, err) }()
@@ -108,6 +111,7 @@ func (s *Runtime) withPausedWorld(ctx context.Context, write func() error, done 
 	defer s.lifecycle.SweepMu.Unlock()
 	s.lifecycle.VMStartMu.Lock()
 	defer s.lifecycle.VMStartMu.Unlock()
+	pause.reached()
 	return write()
 }
 

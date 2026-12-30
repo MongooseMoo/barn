@@ -616,6 +616,33 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
   edge tables each retain 65536 groups and count dropped contributions.
   IDs identify examples only. Join them to runtime logs and task timelines.
 
+### Why every task stopped
+
+A sweep of deferred finalizations, `run_gc()`, a checkpoint's capture and a
+hand-over each keep every task from running. `GET /debug/pauses` reports them,
+at all times and without tracking (`engine/pause_report.go`). A pause of a
+second or more also logs one WARN `tasks paused` record with the same fields.
+
+- `Recent` holds the last 32 pauses and `Longest` the 16 longest. `Totals` sums
+  them by kind. `Current` is one under way, `CurrentNS` old.
+- `ReachNS` is the time from asking the tasks to stop until they all had, and
+  `StoppedNS` the time no task could run after that. A long `ReachNS` is the
+  fault of a task that did not stop, a long `StoppedNS` of the work in `Parts`.
+- `GaveUp` marks a sweep that did not happen because the tasks in `Running` did
+  not stop in time. `Doing` says what each did instead: `running`, `waiting for
+  a turn`, `waiting for the exclusive commit gate`, `committing` or `waiting for
+  another task's retry`.
+- `Sweep` is what a sweep took from the queue. Many more `Waifs` entries than
+  `Distinct` WAIFs means the same ones were queued again and again.
+- `Queue` is what waits for the next sweep and how long the oldest entry has
+  waited. A queue that grows while `GaveUp` and `SkippedSweeps` do (a sweep a
+  finishing task skipped because others ran) becomes one long pause later.
+
+```bash
+curl -s "http://$ADDR/debug/pauses" | jq '.Longest[0], .Queue, .Totals'
+curl -s "http://$ADDR/debug/pauses" | jq '[.Recent[] | select(.GaveUp) | .Running[].Doing] | group_by(.) | map({(.[0]): length})'
+```
+
 ### Existing store and gate diagnostics
 
 The running server and the in-process harness report the same contention

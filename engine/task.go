@@ -54,6 +54,7 @@ type Task struct {
 	replayStart *replayStart
 	replayNote  string
 	playback    *replayPlayback
+	doing       atomic.Int32 // doingRun and so on (pause_report.go)
 }
 
 // verbLaunchMetadata describes the verb whose code was compiled for the task.
