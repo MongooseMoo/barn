@@ -25,8 +25,8 @@ task that came due since would run at once and the load would depend on the day 
 the run (rank_workload_time.clock_build). On the cluster the job has no network,
 so the copy cannot reach anyone.
 
---diagnose counts conflicts and records Go and MOO CPU profiles at the highest
-client count. That costs speed: do not compare its numbers with ordinary runs.
+--diagnose counts conflicts, logs why tasks waited for a turn, and records Go and MOO
+CPU profiles at the highest client count. That costs speed: do not compare its numbers with ordinary runs.
 
 The world holds real players' data. report.json holds numbers only, but a run's
 logs and profiles can name players: keep them private.
@@ -135,13 +135,15 @@ def measure(binaries, world, out, args):
     config = (args.profiles / "mongoose-outbound-off.conf").read_text(encoding="utf-8")
     (out / "barn.conf").write_text(config + ("CONFLICT_CENSUS = 1\n" if args.diagnose else ""), encoding="utf-8")
     command = [str(binaries / "barn"), "serve", "--db", "world.db", "--config", "barn.conf", "--port", str(MAIN),
-               "--no-outbound", "--loopback-moo-listeners", "--checkpoint-interval", "0", "--operator-addr", "off"]
+               "--no-outbound", "--loopback-moo-listeners", "--checkpoint-interval", "0", "--operator-addr", "off"] + ["--log-level", "debug"] * args.diagnose
+    env = os.environ | ({"BARN_RUNTIME_DIAGNOSTICS": "1"} if args.diagnose else {})
     cpus = sorted(os.sched_getaffinity(0))
     split = max(1, len(cpus) * 3 // 4)
     server, clients = cpus[:split], cpus[split:] or cpus
     results = {}
     with (out / "server.log").open("wb") as log:
-        process = subprocess.Popen(command, cwd=out, stdin=subprocess.DEVNULL, stdout=log, stderr=log, preexec_fn=on(server))
+        process = subprocess.Popen(command, cwd=out, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                                   preexec_fn=on(server))
         try:
             wait_port(HTTP, process, 90)
             time.sleep(args.settle)
