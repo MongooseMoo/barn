@@ -31,6 +31,15 @@ def digest(path):
     return sha.hexdigest()
 
 
+def revision(source):
+    # Linux Git treats a Windows worktree's drive letter as a relative path.
+    link = source / ".git"
+    git = "git"
+    if sys.platform == "linux" and link.is_file() and re.match(rb"gitdir: [A-Za-z]:[/\\]", link.read_bytes()):
+        git = "git.exe"
+    return subprocess.check_output([git, "rev-parse", "HEAD"], cwd=source, text=True).strip()
+
+
 def build(args, stage):
     from distribute_fixture import PIN_FILE, parse_pin
 
@@ -46,8 +55,7 @@ def build(args, stage):
         binary.parent.mkdir(parents=True)
         env = dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
         subprocess.run(["go", "test", "-c", "-o", str(binary), "./engine"], cwd=source, env=env, check=True)
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
-        builds[side] = dict(revision=revision, sha256=digest(binary))
+        builds[side] = dict(revision=revision(source), sha256=digest(binary))
     config = dict(builds=builds, settings=settings, levels=args.levels.split(","), runs=args.runs,
                   hashes=[sha for _, sha in pins])
     (stage / "bin" / "config.json").write_text(json.dumps(config, indent=2))

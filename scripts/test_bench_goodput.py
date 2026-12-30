@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import bench_goodput as bench
-from test_goodput_series import output
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_goodput as bench  # noqa: E402
+from test_goodput_series import output  # noqa: E402
 
 
 class ComparisonTests(unittest.TestCase):
@@ -19,6 +21,14 @@ class ComparisonTests(unittest.TestCase):
         config = dict(levels=["1", "16"], runs=2, builds={"base": {}, "head": {}},
                       hashes=[bench.digest(self.db)] * 2, settings={})
         (self.root / "config.json").write_text(json.dumps(config))
+
+    @patch("bench_goodput.sys.platform", "linux")
+    @patch("bench_goodput.subprocess.check_output", return_value="revision\n")
+    def test_wsl_reads_windows_and_linux_worktrees(self, read):
+        for location, git in (("C:/barn/.git/worktrees/base", "git.exe"), ("/home/barn/.git/worktrees/base", "git")):
+            (self.root / ".git").write_text("gitdir: " + location)
+            self.assertEqual(bench.revision(self.root), "revision")
+            read.assert_called_with([git, "rev-parse", "HEAD"], cwd=self.root, text=True)
 
     def compare(self):
         return bench.run(self.root, self.root, self.db, self.db, self.out)
