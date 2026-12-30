@@ -411,7 +411,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	}()
 	defer s.lifecycle.SweepMu.Unlock()
 	if handshake {
-		pause = s.pauses.begin(PauseSweep, start)
+		pause = s.beginPause(PauseSweep, start)
 		// Park first, then hold VM starts only for the walk and sweep. A lease
 		// that does not park in time (one holding the commit gate, or inside a
 		// builtin) fails the round closed, exactly as an unparked one below.
@@ -419,7 +419,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 		defer release()
 		defer pause.release()
 		if !s.awaitGCParked(patience) {
-			pause.giveUp(s.runningTasks())
+			pause.giveUp()
 			return
 		}
 	}
@@ -430,7 +430,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	// A VM that started between the wait above and VMStartMu gets the same
 	// patience to park; no further VM can start now.
 	if handshake && !s.awaitGCParked(patience) {
-		pause.giveUp(s.runningTasks())
+		pause.giveUp()
 		return
 	}
 
@@ -453,14 +453,14 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	siblingAnon, siblingWaifs, quiescent := s.collectAllGCRefs()
 	if !quiescent {
 		if pause != nil {
-			pause.giveUp(s.runningTasks())
+			pause.giveUp()
 		} else {
 			s.pauses.skipped.Add(1)
 		}
 		return
 	}
 	if pause == nil {
-		pause = s.pauses.begin(PauseSweep, start)
+		pause = s.beginPause(PauseSweep, start)
 		defer pause.release()
 	}
 	pause.reached()
@@ -479,11 +479,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 	batch := s.lifecycle.Batch
 	s.lifecycle.Batch++
 	s.lifecycle.DeferredGCPending.Store(false)
-	pause.batch = waifBatch
-	pause.Sweep = &SweepSize{Anonymous: len(anonBatch)}
-	if since := s.lifecycle.PendingSince; !since.IsZero() {
-		pause.Sweep.QueuedNS = int64(time.Since(since))
-	}
+	pause.took(waifBatch, len(anonBatch), s.lifecycle.PendingSince)
 	s.lifecycle.PendingSince = time.Time{}
 	s.lifecycle.RetryAfter = time.Time{}
 	s.lifecycle.LastGCSweep = time.Now()
@@ -545,7 +541,7 @@ func (s *Runtime) flushDeferredGCBarrier(patience time.Duration, handshake bool)
 				continue
 			}
 			_ = s.recycleWaif(entry.Ctx, entry.Waif)
-			pause.Sweep.Recycled++
+			pause.recycled++
 			waifHookRan = true
 			s.lifecycle.Mu.Lock()
 			shutdown := s.ShutdownRequested()

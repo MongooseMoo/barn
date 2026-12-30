@@ -71,8 +71,8 @@ func TestPauseReportDescribesASweep(t *testing.T) {
 	if sum > p.StoppedNS {
 		t.Fatalf("parts take %d ns of the %d stopped", sum, p.StoppedNS)
 	}
-	if report.Current != nil {
-		t.Fatalf("pause %+v is still current", report.Current)
+	if len(report.Current) != 0 {
+		t.Fatalf("%+v still current", report.Current)
 	}
 }
 
@@ -117,10 +117,11 @@ func TestPauseReportSeparatesACheckpoint(t *testing.T) {
 	rt := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 1)
 	fail := errors.New("capture failed")
 	err := rt.WithCheckpointBarrier(func() error {
-		if current := rt.PauseReport().Current; current == nil || current.Kind != PauseCheckpoint {
-			t.Errorf("current = %+v during a checkpoint", current)
-		}
 		time.Sleep(10 * time.Millisecond)
+		current := rt.PauseReport().Current
+		if len(current) != 1 || current[0].Kind != PauseCheckpoint || current[0].StoppedNS < int64(10*time.Millisecond) {
+			t.Errorf("current = %+v during a checkpoint, want one stopped for 10 ms", current)
+		}
 		return fail
 	})
 	if !errors.Is(err, fail) {
@@ -138,9 +139,10 @@ func TestPauseLogKeepsTheLongest(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
 	defer slog.SetDefault(previous)
-	var l pauseLog
+	rt := &Runtime{}
+	l := &rt.pauses
 	add := func(d time.Duration) {
-		p := l.begin(PauseSweep, time.Now().Add(-d))
+		p := rt.beginPause(PauseSweep, time.Now().Add(-d))
 		p.reached()
 		p.finish()
 	}
@@ -163,4 +165,63 @@ func TestPauseLogKeepsTheLongest(t *testing.T) {
 	if n := strings.Count(out.String(), "tasks paused"); n != 1 {
 		t.Fatalf("%d warnings, want one for the 5 s pause:\n%s", n, out.String())
 	}
+}
+
+// A checkpoint that waits long for a task is logged while it waits, and names
+// the task.
+func TestLongPauseIsLoggedWhileItLasts(t *testing.T) {
+	entered, leave := make(chan struct{}), make(chan struct{})
+	var block builtins.BuiltinFunc = func(*builtins.Execution, []types.Value) types.Result {
+		close(entered)
+		<-leave
+		return types.Ok(types.NewInt(0))
+	}
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, newConflictTestStore(t), config.DefaultOptions(), 4,
+		testBuiltinSlot("block", 0, 0, nil, &block))
+	records := make(chan string, 16)
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sendWriter(records), nil)))
+	defer slog.SetDefault(previous)
+	ticks, seconds := foregroundTaskLimits(nil)
+	tk := NewTaskFull(7778, 0, compileTestProgram(t, rt.registry, `block(); return 0;`), ticks, seconds)
+	tk.VerbName = "stuck"
+	makeTestWizard(tk.Context, rt.store)
+	ran, wrote := make(chan error, 1), make(chan error, 1)
+	go func() { ran <- rt.runTask(tk) }()
+	<-entered
+	go func() { wrote <- rt.WithCheckpointBarrier(func() error { return nil }) }()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case line := <-records:
+			if !strings.Contains(line, "tasks still paused") {
+				continue
+			}
+			if !strings.Contains(line, "kind=checkpoint") || !strings.Contains(line, "stuck") {
+				t.Errorf("record %q does not name the checkpoint and the task", line)
+			}
+		case <-deadline:
+			t.Error("no record of a checkpoint that waits")
+		}
+		break
+	}
+	current := rt.PauseReport().Current
+	close(leave)
+	if err := errors.Join(<-ran, <-wrote); err != nil {
+		t.Fatal(err)
+	}
+	if len(current) != 1 || current[0].ReachNS < int64(longPause) || current[0].StoppedNS != 0 ||
+		len(current[0].Running) != 1 || current[0].Running[0].TaskID != 7778 {
+		t.Fatalf("current = %+v, want a checkpoint waiting for task 7778", current)
+	}
+}
+
+type sendWriter chan string
+
+func (w sendWriter) Write(b []byte) (int, error) {
+	select {
+	case w <- string(b):
+	default:
+	}
+	return len(b), nil
 }

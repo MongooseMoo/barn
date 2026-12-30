@@ -171,7 +171,7 @@ func newRuntimeWithRegistry(store *dbstore.Store, options config.Options, worker
 		if !s.lifecycle.SweepMu.TryLock() {
 			return nil
 		}
-		pause := s.pauses.begin(PauseRunGC, time.Now())
+		pause := s.beginPause(PauseRunGC, time.Now())
 		defer pause.finish()
 		defer s.lifecycle.SweepMu.Unlock()
 		s.lifecycle.VMStartMu.Lock()

@@ -42,8 +42,10 @@ type Pause struct {
 	ReachNS int64
 	// StoppedNS is the time no task could run after that.
 	StoppedNS int64
-	// GaveUp marks a pause that ended because Running did not stop in time.
-	GaveUp  bool
+	// GaveUp marks a pause that ended because the tasks did not stop in time.
+	GaveUp bool
+	// Running names the tasks that had not stopped when it gave up or, for
+	// one that went on, after longPause.
 	Running []RunningTask `json:",omitempty"`
 	Parts   []PausePart   `json:",omitempty"`
 	Sweep   *SweepSize    `json:",omitempty"`
@@ -86,8 +88,7 @@ type PauseTotals struct {
 // ended would have swept but others were running; both grow while no sweep can
 // run, and a long queue makes a long pause.
 type PauseReport struct {
-	Current       *Pause `json:",omitempty"`
-	CurrentNS     int64  `json:",omitempty"`
+	Current       []Pause `json:",omitempty"` // under way, their times so far
 	Totals        []PauseTotals
 	SkippedSweeps int64
 	Queue         SweepSize
@@ -97,52 +98,146 @@ type PauseReport struct {
 
 type pauseLog struct {
 	mu      sync.Mutex
-	current *activePause
+	current []*activePause // a checkpoint can wait while a sweep runs
+	timer   *time.Timer    // fires when a pause under way gets long
 	totals  map[PauseKind]*PauseTotals
 	longest []Pause
 	recent  []Pause
 	skipped atomic.Int64
 }
 
-// activePause is a pause under way. Only the goroutine that stops the tasks
-// uses it; pauseLog.current lets a report read what never changes in it.
+// activePause is a pause under way. The goroutine that stops the tasks changes
+// the embedded Pause under pauseLog.mu, for the reports that read it.
 type activePause struct {
 	Pause
-	log      *pauseLog
+	runtime  *Runtime
+	parts    [6]PausePart // backs Parts
+	sweep    SweepSize    // backs Sweep
+	recycled int
 	step     time.Time // the end of the last part
+	warned   bool
 	released bool
 	batch    []finalization.PendingWaif
 }
 
-// begin starts a pause that asked the tasks to stop at start.
-func (l *pauseLog) begin(kind PauseKind, start time.Time) *activePause {
-	p := &activePause{Pause: Pause{Kind: kind, At: start}, log: l}
+// beginPause starts a pause that asked the tasks to stop at start.
+func (s *Runtime) beginPause(kind PauseKind, start time.Time) *activePause {
+	p := &activePause{Pause: Pause{Kind: kind, At: start}, runtime: s}
+	l := &s.pauses
 	l.mu.Lock()
-	l.current = p
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	l.current = append(l.current, p)
+	if len(l.current) == 1 {
+		if l.timer == nil {
+			l.timer = time.AfterFunc(longPause, s.warnLongPauses)
+		} else {
+			l.timer.Reset(longPause)
+		}
+	}
 	return p
+}
+
+// warnLongPauses logs each pause that is still under way after longPause, so
+// that a server stopped during one leaves a trace.
+func (s *Runtime) warnLongPauses() {
+	running := s.runningTasks()
+	l := &s.pauses
+	var long []Pause
+	l.mu.Lock()
+	next := time.Duration(-1)
+	for _, p := range l.current {
+		if p.warned {
+			continue
+		}
+		if left := longPause - time.Since(p.At); left > 0 {
+			if next < 0 || left < next {
+				next = left
+			}
+			continue
+		}
+		p.warned = true
+		if p.step.IsZero() {
+			p.Running = running
+		}
+		long = append(long, p.snapshot())
+	}
+	if next >= 0 {
+		l.timer.Reset(next)
+	}
+	l.mu.Unlock()
+	for i := range long {
+		long[i].warn("tasks still paused")
+	}
+}
+
+// snapshot copies a pause under way. The caller holds pauseLog.mu.
+func (p *activePause) snapshot() Pause {
+	c := p.Pause
+	c.Parts = slices.Clone(p.Parts)
+	if p.Sweep != nil {
+		sweep := *p.Sweep
+		c.Sweep = &sweep
+	}
+	if !p.released {
+		total := int64(time.Since(p.At))
+		if p.step.IsZero() {
+			c.ReachNS = total
+		}
+		c.StoppedNS = total - c.ReachNS
+	}
+	return c
 }
 
 // reached marks the moment no task runs any more.
 func (p *activePause) reached() {
+	l := &p.runtime.pauses
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	p.step = time.Now()
 	p.ReachNS = int64(p.step.Sub(p.At))
 }
 
+// took notes the batch a sweep took from the queue.
+func (p *activePause) took(waifs []finalization.PendingWaif, anonymous int, since time.Time) {
+	l := &p.runtime.pauses
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p.batch = waifs
+	p.sweep = SweepSize{Waifs: len(waifs), Anonymous: anonymous}
+	if !since.IsZero() {
+		p.sweep.QueuedNS = int64(time.Since(since))
+	}
+	p.Sweep = &p.sweep
+}
+
 // part ends a step of the work that began where the last one ended.
 func (p *activePause) part(name string) {
+	l := &p.runtime.pauses
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	now := time.Now()
+	if p.Parts == nil {
+		p.Parts = p.parts[:0]
+	}
 	p.Parts = append(p.Parts, PausePart{Name: name, NS: int64(now.Sub(p.step))})
 	p.step = now
+	p.sweep.Recycled = p.recycled
 }
 
 // giveUp marks a pause that the running tasks did not let happen.
-func (p *activePause) giveUp(running []RunningTask) {
+func (p *activePause) giveUp() {
+	running := p.runtime.runningTasks()
+	l := &p.runtime.pauses
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	p.GaveUp, p.Running = true, running
 }
 
 // release marks the moment tasks may run again.
 func (p *activePause) release() {
+	l := &p.runtime.pauses
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if p.released {
 		return
 	}
@@ -158,18 +253,17 @@ func (p *activePause) release() {
 // takes time.
 func (p *activePause) finish() {
 	p.release()
-	if p.Sweep != nil {
-		distinct := make(map[types.WaifIdentity]struct{})
-		for _, entry := range p.batch {
-			distinct[entry.Waif.WaifIdentity()] = struct{}{}
-		}
-		p.Sweep.Waifs, p.Sweep.Distinct = len(p.batch), len(distinct)
-		p.batch = nil
+	distinct := make(map[types.WaifIdentity]struct{})
+	for _, entry := range p.batch {
+		distinct[entry.Waif.WaifIdentity()] = struct{}{}
 	}
-	l := p.log
+	l := &p.runtime.pauses
 	l.mu.Lock()
-	if l.current == p {
-		l.current = nil
+	p.batch = nil
+	p.sweep.Distinct = len(distinct)
+	l.current = slices.DeleteFunc(l.current, func(q *activePause) bool { return q == p })
+	if len(l.current) == 0 {
+		l.timer.Stop()
 	}
 	if l.totals == nil {
 		l.totals = make(map[PauseKind]*PauseTotals)
@@ -197,11 +291,11 @@ func (p *activePause) finish() {
 	}
 	l.mu.Unlock()
 	if time.Duration(p.total()) >= longPause {
-		p.log.warn(&p.Pause)
+		p.warn("tasks paused")
 	}
 }
 
-func (l *pauseLog) warn(p *Pause) {
+func (p *Pause) warn(msg string) {
 	attrs := []slog.Attr{
 		slog.String("kind", string(p.Kind)),
 		slog.Duration("total", time.Duration(p.total())),
@@ -222,7 +316,7 @@ func (l *pauseLog) warn(p *Pause) {
 	if len(p.Running) != 0 {
 		attrs = append(attrs, slog.Any("running", p.Running))
 	}
-	slog.LogAttrs(context.Background(), slog.LevelWarn, "tasks paused", attrs...)
+	slog.LogAttrs(context.Background(), slog.LevelWarn, msg, attrs...)
 }
 
 // PauseReport reads the pause report.
@@ -238,9 +332,8 @@ func (s *Runtime) PauseReport() PauseReport {
 	report.SkippedSweeps = l.skipped.Load()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if p := l.current; p != nil {
-		report.Current = &Pause{Kind: p.Kind, At: p.At}
-		report.CurrentNS = int64(time.Since(p.At))
+	for _, p := range l.current {
+		report.Current = append(report.Current, p.snapshot())
 	}
 	for _, sum := range l.totals {
 		report.Totals = append(report.Totals, *sum)

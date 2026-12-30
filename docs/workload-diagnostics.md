@@ -621,15 +621,17 @@ with `BARN_MONGOOSE_CONTENTION=path.json` and enables site tracking with
 A sweep of deferred finalizations, `run_gc()`, a checkpoint's capture and a
 hand-over each keep every task from running. `GET /debug/pauses` reports them,
 at all times and without tracking (`engine/pause_report.go`). A pause of a
-second or more also logs one WARN `tasks paused` record with the same fields.
+second or more also logs a WARN `tasks still paused` record while it lasts, with
+what is known so far, and a `tasks paused` record when it ends.
 
 - `Recent` holds the last 32 pauses and `Longest` the 16 longest. `Totals` sums
-  them by kind. `Current` is one under way, `CurrentNS` old.
+  them by kind. `Current` holds those under way, with their times and parts so far.
 - `ReachNS` is the time from asking the tasks to stop until they all had, and
   `StoppedNS` the time no task could run after that. A long `ReachNS` is the
   fault of a task that did not stop, a long `StoppedNS` of the work in `Parts`.
 - `GaveUp` marks a sweep that did not happen because the tasks in `Running` did
-  not stop in time. `Doing` says what each did instead: `running`, `waiting for
+  not stop in time. A checkpoint waits on: its `Running` names the tasks that had
+  not stopped after a second. `Doing` says what each did instead: `running`, `waiting for
   a turn`, `waiting for the exclusive commit gate`, `committing` or `waiting for
   another task's retry`.
 - `Sweep` is what a sweep took from the queue. Many more `Waifs` entries than

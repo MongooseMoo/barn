@@ -99,11 +99,11 @@ func (s *Runtime) HandOver(ctx context.Context, give func() error) error {
 }
 
 func (s *Runtime) withPausedWorld(ctx context.Context, kind PauseKind, write func() error, done func(resume func(), err error)) (err error) {
-	pause := s.pauses.begin(kind, time.Now())
+	pause := s.beginPause(kind, time.Now())
 	defer pause.finish()
 	resume, err := s.admission.Pause(ctx)
 	if err != nil {
-		pause.giveUp(s.runningTasks())
+		pause.giveUp()
 		return err
 	}
 	defer func() { done(resume, err) }()
