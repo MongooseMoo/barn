@@ -244,7 +244,7 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	slice.taskCtx, slice.scope, slice.ownsScope, slice.completion = taskCtx, scope, ownsScope, completion
 	slice.started, slice.execReadyAt, slice.id, slice.timeline, slice.waits = started, execReadyAt, id, tl, waits
 	slice.commitControl = dbstore.CommitControl{
-		Foreground: t.FromCommand || scope.IsInput() || holdsCommand(t),
+		Foreground: t.FromCommand || t.LoginHook || scope.IsInput() || holdsCommand(t),
 		Context:    taskCtx,
 		Waited:     slice.observeSharedWait,
 		Label:      dbstore.ConflictLabel{Obj: t.This, Verb: t.VerbName},

@@ -109,12 +109,13 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// Commands keep retrying after individual losses, but a
 	// sustained sequence of losses spends a larger cumulative budget.
 	// Input hooks such as user_connected and do_command block the same
-	// connection worker as a command until their first slice returns.
+	// connection worker as a command until their first slice returns. A login
+	// hook keeps its visitor waiting in its later slices too.
 	commandBudget := int64(escalateAfterCommandRetryTicks)
 	if s.options.AdmissionCommandYieldMS > 0 {
 		commandBudget = escalateAfterQueuedCommandTicks
 	}
-	fromPlayer := t.FromCommand || scope.IsInput()
+	fromPlayer := t.FromCommand || t.LoginHook || scope.IsInput()
 	commandExhausted := fromPlayer &&
 		(slice.rerunTicks >= commandBudget || slice.rerunVMWall >= escalateAfterCommandRetryWall)
 	protectResume := t.protectCommandResume
