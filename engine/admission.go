@@ -17,11 +17,21 @@ func inputAdmissionKey(player types.ObjID) admission.Key {
 	return admission.Key{Principal: int64(player), Class: admission.Input}
 }
 
-// answersPlayer reports whether t is a command or an eval, for whose result a
-// player waits at a connection.
-func answersPlayer(t *task.State) bool { return t.FromCommand || t.IntrinsicEval && !t.IsForked }
+// answersPlayer reports whether t is a command, an eval or a login hook, for
+// whose result someone waits at a connection.
+func answersPlayer(t *task.State) bool {
+	return t.FromCommand || t.LoginHook || t.IntrinsicEval && !t.IsForked
+}
 
 func backgroundAdmissionKey(t *Task) admission.Key {
+	// The rest of a login hook that suspended, such as a web server answering a
+	// request, goes on as its connection. Charged to the hook's programmer, it
+	// waited behind everything else that programmer's code was doing.
+	if t.LoginHook {
+		key := inputAdmissionKey(t.Owner)
+		key.Class, key.Command = admission.Background, true
+		return key
+	}
 	programmer, frames := t.CallStackProgrammer(0)
 	if frames == 0 {
 		programmer = t.Programmer

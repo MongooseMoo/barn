@@ -128,6 +128,7 @@ type State struct {
 	Iobjstr        string        // Indirect object string
 	Iobj           types.ObjID   // Indirect object
 	FromCommand    bool          // True if dispatched by the command parser (top-level command verb)
+	LoginHook      bool          // A listener's do_login_command; its connection waits for it
 	IntrinsicEval  bool          // Result is returned to the eval caller, not the uncaught-error hook
 	EmergencyMode  bool          // An IntrinsicEval rooted in Toast's emergency_mode activation, not a ";" command
 	Done           chan struct{} // Closed when task finishes; nil if fire-and-forget
