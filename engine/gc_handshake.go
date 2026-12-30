@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"time"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
@@ -33,6 +34,36 @@ func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) {
 	<-release
 }
 
+// yieldForGC records a VM that waits at its tick checkpoint for its next turn.
+// It counts as parked: the turn can be one that a parked VM holds, so a sweep
+// waiting for this VM to go on would wait for itself. The function it returns
+// is called when the turn comes, and blocks until a sweep that counted the VM
+// is over.
+func (s *Runtime) yieldForGC(taskID int64, machine *vm.VM) (resume func()) {
+	s.mu.Lock()
+	if s.gcYielding == nil {
+		s.gcYielding = make(map[int64]*vm.VM)
+	}
+	s.gcYielding[taskID] = machine
+	if s.gcParked != nil {
+		s.gcParked[taskID] = machine
+		s.notifyGCLeaseChangeLocked()
+	}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.gcYielding, taskID)
+		var release chan struct{}
+		if s.gcParked[taskID] != nil {
+			release = s.gcRelease
+		}
+		s.mu.Unlock()
+		if release != nil {
+			<-release
+		}
+	}
+}
+
 // requestGCHandshake asks running VMs to park and returns the function that
 // releases them. Release forgets the parked set before waking anyone, so a
 // later handshake never counts a VM that has resumed.
@@ -42,6 +73,7 @@ func (s *Runtime) requestGCHandshake() (release func()) {
 	s.gcRelease = ch
 	s.gcParkChanged = make(chan struct{}, 1)
 	s.gcParked = make(map[int64]*vm.VM)
+	maps.Copy(s.gcParked, s.gcYielding)
 	s.mu.Unlock()
 	s.gcHandshake.Store(true)
 	return func() {
@@ -94,7 +126,7 @@ func (s *Runtime) notifyGCLeaseChangeLocked() {
 }
 
 // leasesParkedLocked reports whether every physical execution lease belongs to
-// a VM parked at its tick checkpoint. A task holding more than one lease has
+// a VM parked or yielding at its tick checkpoint. A task holding more than one lease has
 // an outer VM inside a builtin, which never parks. Caller holds s.mu.
 func (s *Runtime) leasesParkedLocked() bool {
 	for id, count := range s.lifecycle.ExecutingTasks {
