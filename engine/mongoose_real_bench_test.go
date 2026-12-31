@@ -661,7 +661,7 @@ func TestPlayerArrival(t *testing.T) {
 // many slices. Only its initial fork dispatch has the original due time,
 // and completion in this window can include work started during warmup.
 type forkService struct {
-	work   map[programmerVerb]*verbWork // background slices in the window
+	work   map[principalVerb]*verbWork // background slices in the window
 	mu     sync.Mutex
 	active bool
 	byVerb map[string]*forkSample
@@ -693,7 +693,7 @@ func (s *forkService) observe(rt *Runtime) {
 		s.byVerb[name] = &forkSample{}
 		s.byVerb["restored/"+name] = &forkSample{}
 	}
-	s.work = make(map[programmerVerb]*verbWork)
+	s.work = make(map[principalVerb]*verbWork)
 	inner := rt.scheduler.runAdmitted
 	run := func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
 		key, start := workOf(t), time.Now()
@@ -746,12 +746,11 @@ func (s *forkService) observe(rt *Runtime) {
 	}
 }
 
-// programmerVerb is background work by whom it is charged to. Each programmer
-// has its own admission slots and queue limit, so a programmer whose queue
-// grows refuses work however far behind or ahead the others are.
-type programmerVerb struct {
-	programmer int64
-	verb       string
+// principalVerb groups service by admission principal. A fork may use a
+// player's share while counting against a different programmer's queue.
+type principalVerb struct {
+	principal int64
+	verb      string
 }
 
 type verbWork struct {
@@ -759,20 +758,20 @@ type verbWork struct {
 	wall, longest, oldest     time.Duration // wall includes time paused for other work
 }
 
-func workOf(t *Task) programmerVerb {
-	return programmerVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
+func workOf(t *Task) principalVerb {
+	return principalVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
 }
 
-func (s *forkService) workFor(key programmerVerb) *verbWork {
+func (s *forkService) workFor(key principalVerb) *verbWork {
 	if s.work[key] == nil {
 		s.work[key] = &verbWork{}
 	}
 	return s.work[key]
 }
 
-// reportProgrammers logs the programmers with the most waiting and the verbs
+// reportPrincipals logs the principals with the most waiting and the verbs
 // that fill their slots. The caller holds no lock and has ended the window.
-func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time) {
+func (s *forkService) reportPrincipals(t *testing.T, rt *Runtime, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range rt.taskManager.Unfinished() {
@@ -783,33 +782,33 @@ func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time
 		}
 	}
 	totals := make(map[int64]*verbWork)
-	verbs := make(map[int64][]programmerVerb)
+	verbs := make(map[int64][]principalVerb)
 	for key, w := range s.work {
-		sum := totals[key.programmer]
+		sum := totals[key.principal]
 		if sum == nil {
 			sum = &verbWork{}
-			totals[key.programmer] = sum
+			totals[key.principal] = sum
 		}
 		sum.slices += w.slices
 		sum.finished += w.finished
 		sum.waiting += w.waiting
 		sum.wall += w.wall
-		verbs[key.programmer] = append(verbs[key.programmer], key)
+		verbs[key.principal] = append(verbs[key.principal], key)
 	}
-	programmers := slices.Collect(maps.Keys(totals))
-	slices.SortFunc(programmers, func(a, b int64) int {
+	principals := slices.Collect(maps.Keys(totals))
+	slices.SortFunc(principals, func(a, b int64) int {
 		return cmp.Or(totals[b].waiting-totals[a].waiting, cmp.Compare(totals[b].wall, totals[a].wall))
 	})
-	for _, programmer := range programmers[:min(len(programmers), 6)] {
-		sum := totals[programmer]
-		t.Logf("programmer #%d slices=%d finished=%d waiting=%d wall=%s", programmer, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
-		keys := verbs[programmer]
-		slices.SortFunc(keys, func(a, b programmerVerb) int {
+	for _, principal := range principals[:min(len(principals), 6)] {
+		sum := totals[principal]
+		t.Logf("principal #%d slices=%d finished=%d waiting=%d wall=%s", principal, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
+		keys := verbs[principal]
+		slices.SortFunc(keys, func(a, b principalVerb) int {
 			return cmp.Or(s.work[b].waiting-s.work[a].waiting, cmp.Compare(s.work[b].wall, s.work[a].wall))
 		})
 		for _, key := range keys[:min(len(keys), 7)] {
 			w := s.work[key]
-			t.Logf("programmer #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", programmer, key.verb, w.slices, w.finished, w.waiting,
+			t.Logf("principal #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", principal, key.verb, w.slices, w.finished, w.waiting,
 				latStr(w.oldest), w.wall.Round(time.Millisecond), latStr(w.longest))
 		}
 	}
@@ -837,7 +836,7 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	s.active = false
 	s.mu.Unlock()
 	now := time.Now()
-	s.reportProgrammers(t, rt, now)
+	s.reportPrincipals(t, rt, now)
 	for _, f := range rt.taskManager.Unfinished() {
 		if sample := s.sample(f); sample != nil && f.ForkNotStarted() {
 			due, _, _ := f.SchedulingSnapshot()
@@ -845,9 +844,12 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 				sample.overdue++
 				rt.scheduler.mu.Lock()
 				lane := rt.scheduler.laneOf(f)
-				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t readier=%t",
+				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t orderheld=%t awaiting_readier=%t",
 					backgroundAdmissionKey(f), f.Owner, f.GetState(), f.Held(), lane,
-					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, f.PendingReadier(now) != nil)
+					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, rt.scheduler.orderHeldLocked(f), f.AwaitingReadier())
+				if owner, ok := f.BackgroundQueueOwner(); ok {
+					why += fmt.Sprintf(" queue_owner=#%d", owner)
+				}
 				rt.scheduler.mu.Unlock()
 				sample.note(&sample.waiting, why)
 				sample.oldest = max(sample.oldest, now.Sub(due))

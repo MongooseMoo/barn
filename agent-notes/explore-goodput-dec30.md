@@ -1,5 +1,5 @@
 <!-- codex-stop: 01a2c820-a325-7210-8f8a-8fdcd7b26218 -->
-- [ ] Push performance further and repeat the comparison.
+- [x] Push performance further and repeat the comparison. | Evidence: The 120 s pair after #2698 went from 6,694 failed commands and 7,178 deliveries to zero failed commands and 19,775 deliveries. The candidate completed 39 of 54 sweeps. See below for latency costs and failed cohorts.
 - [x] Push the changes and open the goodput PR. | Evidence: https://github.com/MongooseMoo/barn/pull/2699 opened on explore/goodput-dec30 targeting master.
 - [ ] Check CI and merge the PR.
 - [x] Identify the cause with matched workload comparisons. | Evidence: A failed master run in WSL reproduced all 553 quota failures at the delivery fork. Isolated permit and sweep comparisons, four failing regression cases and the node2 pair below distinguish backlog, sweep cost and command throughput. The fraction of the original slowdown attributable to each is uncertain.
@@ -15,7 +15,7 @@ Explore the goodput drop, isolate and repair its causes, simplify repeat measure
 
 ## State
 
-PR #2699 is open. The parked-service change passed five repetitions of the focused engine and admission tests. The dedicated Goodput series is pending. The preceding successful master series (52863949976) had a five-run median 409 and 849/s, 102.32 ms p99 and 536.60 ms p99.9 at 16 players. The next (52916758863) failed 1,354 commands in sample one.
+PR #2699 is open. The parked-service change passed five repetitions of the focused engine and admission tests. The first dedicated series completed and the retry change awaits its run. The preceding successful master series (52863949976) had a five-run median 409 and 849/s, 102.32 ms p99 and 536.60 ms p99.9 at 16 players. The next (52916758863) failed 1,354 commands in sample one.
 
 Job 1333, .tmp/gp-park, alternating base/head/head/base on node2, produced 494/619/519/783 successful commands per second at 16 with zero failures. Medians of the two runs per build went from 638.5 to 569/s (-10.9%), p50 16.38 to 20.72 ms, p99 160.44 to 133.17 ms, p99.9 1100.78 to 690.80 ms and overdue deliveries 1768.5 to 315.5. One player went from 387.5 to 343.5/s. None of the 30 attempts at 16 reached the sweep barrier. The two builds did different maintenance work. The client exited while the job was pending. Recovered all four logs and results.json with matching SHA256.
 
@@ -152,4 +152,16 @@ The first 16-player direct run in /tmp/gp1230/release-park reported 847/s, zero 
 
 ## Next step
 
-Follow the updated PR through its five-run series, isolation checks and merge queue.
+In the combined sample, 1,667 overdue :_head forks were charged to player 249. At engine/mongoose_real_bench_test.go line 762 the benchmark labeled the admission principal as programmer. It is the player for these forks (engine/admission.go), while BackgroundQueueOwner uses the programmer. Report the principal, actual queue owner and whether the order blocks a waiting fork separately. Keep the connection ordering of task/order.go intact. The pinned #5959::_head forks _deliver_queued with a zero delay. The earlier diagnostic log showed 21m58s of 23m18s aggregate time waiting for :_head in the held category.
+
+The direct WSL pair against master after #2698 finished. At 16 players over 120 s the combined tree had zero failed commands (667/s), 19,775 completed delivery forks, none killed, 1,668 overdue, 54 sweep attempts, 15 abandoned, 11,063.65 ms stopped. Master failed 6,694 commands (1,500 quota and two timeout details retained), 7,178 completed, 298 killed, 4,868 overdue. This is failure and backlog evidence only. Both tried 18 rooms, setup took 158 vs 59 s. The oldest delivery still waited 98 seconds. Inspect order and task reports for player 249. The updated branch passed all 34 reported checks while the Goodput workflow remained pending.
+
+The same WSL pair recorded master vs candidate p50 11.11 vs 15.44 ms, p99 108.83 vs 220.42 ms and p99.9 1,757.74 vs 503.34 ms. engine/mongoose_real_bench_test.go grouped work by the admission principal but printed programmer. Separate that principal from the queue owner and show order and readier holds. The player and the owner of the delivery verb can differ. Preserve the connection order enforced by engine/task_order.go.
+
+Dedicated series 52920558773 before releasing retry priority passed all five measured samples at 414/s with one player and 828/s with 16 (814, 812, 828, 830, 933 sorted by rate), p50 14.43 ms, p99 86.2 ms, p99.9 238.69 ms. Median overdue 428, all five sweep service totals zero. Master after #2698 is 52921778542. The direct pair is in /tmp/gp1230/longmerge-{head,base}.txt.
+
+Keep the two persistent root traversals distinct. In db/store/store_reachability.go, directory anonymous holders can contribute WAIF roots but do not seed persistent anonymous reachability.
+
+The retry release and private diagnostic changes are on PR #2699. Slurm 1335 compares GitHub's merge candidate with master after #2698, which changed database retry behavior. The detached benchmark directories gp-merged-2699 and gp-master-1230 pin that comparison. Follow the updated PR through its five-run series, isolation checks and merge queue.
+
+The 16-player CPU profile /tmp/gp1230/retry.cpu recorded 672/s, zero failures, 2,485.61 ms stopped and 6 of 15 attempts abandoned. Across setup and measurement, 16.47 CPU seconds sampled under flushDeferredGCBarrier included 7.10 seconds in persistentAnonymousReachability and 6.94 seconds in PersistentWaifRootSet. Both visit WAIF values. Preserve the different root semantics if reducing these scans.
