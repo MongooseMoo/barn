@@ -103,6 +103,90 @@ type directRefHolder struct {
 	// last_move with the object, so they seed anonymous reachability; they are
 	// not part of the WAIF top.
 	lastMoveRefs []types.Value
+	// change is how refs differs from an earlier entry, when that is known.
+	// It is set only between preparing a holder and publishing it.
+	change *holderChange
+}
+
+// holderChange lists the references a holder gained and lost since the entry
+// whose refs were prev. A reference that moved may be in both lists.
+type holderChange struct{ prev, gained, lost []types.Value }
+
+// maxHolderChange bounds the references out of place that refDiff looks up by
+// scanning. Past it, a full rebuild, which makes one set, is cheaper.
+const maxHolderChange = 8
+
+// refDiff rebuilds a holder's references by walking them beside the previous
+// entry's. Most commits to an object with thousands of WAIFs add or drop a few,
+// and matching the rest by position needs no set of them all.
+type refDiff struct {
+	holderChange
+	refs   []types.Value
+	next   int // prev[:next] are matched or lost
+	scans  int
+	giveUp bool
+}
+
+func sameRef(a, b types.Value) bool {
+	if a.IsAnonymous() || b.IsAnonymous() {
+		return a.IsAnonymous() && b.IsAnonymous() && a.ID() == b.ID()
+	}
+	return a.WaifIdentity() == b.WaifIdentity()
+}
+
+func containsRef(refs []types.Value, ref types.Value) bool {
+	return slices.ContainsFunc(refs, func(v types.Value) bool { return sameRef(v, ref) })
+}
+
+func (d *refDiff) add(ref types.Value) {
+	if d.giveUp {
+		return
+	}
+	ahead := d.prev[d.next:]
+	k := 0
+	if len(ahead) == 0 || !sameRef(ahead[0], ref) {
+		// Entries before it were dropped, or it is new, moved, or a repeat.
+		if d.scans++; d.scans > maxHolderChange {
+			d.giveUp = true
+			return
+		}
+		k = slices.IndexFunc(ahead, func(v types.Value) bool { return sameRef(v, ref) })
+	}
+	if k >= 0 {
+		d.lost = append(d.lost, ahead[:k]...)
+		d.next += k + 1
+		if containsRef(d.gained, ref) {
+			d.lost = append(d.lost, ref) // It moved forward, and is in refs.
+			return
+		}
+		d.refs = append(d.refs, ref)
+		return
+	}
+	if containsRef(d.refs, ref) {
+		return
+	}
+	d.gained = append(d.gained, ref)
+	d.refs = append(d.refs, ref)
+}
+
+// diffDirectRefs prepares the holder for obj from its current entry prev, or
+// reports false when newDirectRefHolder must build it.
+func diffDirectRefs(prev directRefHolder, id types.ObjID, obj *Object) (directRefHolder, bool) {
+	// A reference can be in both refs and lastMoveRefs, so gains and losses are
+	// told apart only over the two together.
+	if len(prev.refs) <= maxHolderChange || len(prev.lastMoveRefs) != 0 || !validLiveObject(obj) ||
+		obj.lastMove.MayHoldFinalizable() {
+		return directRefHolder{}, false
+	}
+	d := refDiff{holderChange: holderChange{prev: prev.refs}, refs: make([]types.Value, 0, len(prev.refs)+maxHolderChange)}
+	for _, prop := range obj.properties.all() {
+		prop.value.VisitDirectFinalizationRefs(d.add)
+		if d.giveUp {
+			return directRefHolder{}, false
+		}
+	}
+	d.lost = append(d.lost, d.prev[d.next:]...)
+	return directRefHolder{id: id, anonymous: obj.anonymous, refs: d.refs, change: &d.holderChange}, true
 }
 
 // appendDirectRefs appends value's direct anonymous and WAIF references to refs,
@@ -154,7 +238,14 @@ func (s *Store) refreshDirectRefs(id types.ObjID) {
 // directRefHolder prepares a holder from the published directory image
 // without holding the index mutex. The caller holds the publication locks.
 func (s *Store) directRefHolder(id types.ObjID) directRefHolder {
-	return newDirectRefHolder(id, s.load(id))
+	obj := s.load(id)
+	s.directRefs.mu.Lock()
+	prev := s.directRefs.entries[id]
+	s.directRefs.mu.Unlock()
+	if holder, ok := diffDirectRefs(prev, id, obj); ok {
+		return holder
+	}
+	return newDirectRefHolder(id, obj)
 }
 
 // newDirectRefHolder prepares the holder for the image obj of object id.
@@ -189,7 +280,13 @@ func (s *Store) publishDirectRefs(holders []directRefHolder, grantSeq uint64) {
 	defer s.directRefs.mu.Unlock()
 	for _, holder := range holders {
 		prev := s.directRefs.entries[holder.id]
-		s.noteHolderChangeLocked(prev, holder.refs, holder.lastMoveRefs, holder.anonymous, grantSeq)
+		if c := holder.change; c != nil && len(c.prev) == len(prev.refs) && len(prev.lastMoveRefs) == 0 && &c.prev[0] == &prev.refs[0] {
+			prev.refs = c.lost
+			s.noteHolderChangeLocked(prev, c.gained, nil, holder.anonymous, grantSeq)
+		} else {
+			s.noteHolderChangeLocked(prev, holder.refs, holder.lastMoveRefs, holder.anonymous, grantSeq)
+		}
+		holder.change = nil
 		if len(holder.refs) == 0 && len(holder.lastMoveRefs) == 0 {
 			delete(s.directRefs.entries, holder.id)
 		} else {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -290,5 +291,125 @@ func TestLastMoveAnonymousRefsArePersistentRoots(t *testing.T) {
 
 	if !cov.anons {
 		t.Fatalf("vacuous drive: no anonymous reference was ever reachable")
+	}
+}
+
+// Preparing a holder beside its previous entry gives the references, and the
+// gains and losses, that rebuilding both gives.
+func TestDiffedDirectRefsMatchRebuild(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	pool := make([]types.Value, 60)
+	for i := range pool {
+		if i%7 == 0 {
+			pool[i] = types.NewAnon(types.ObjID(1000 + i))
+		} else {
+			pool[i] = types.NewWaif(1, 2)
+		}
+	}
+	image := func(lists [][]types.Value) *Object {
+		obj := NewObject(5, 2)
+		for i, list := range lists {
+			obj.properties.put(string(rune('a'+i)), Property{value: types.NewList(list)})
+		}
+		return obj
+	}
+	diffed, moved, repeated := 0, 0, 0
+	for range 4000 {
+		lists := make([][]types.Value, 3)
+		for i := range lists {
+			for range 4 + rng.IntN(12) {
+				lists[i] = append(lists[i], pool[rng.IntN(len(pool))])
+			}
+		}
+		prev := newDirectRefHolder(5, image(lists))
+		for range 1 + rng.IntN(3) {
+			list := &lists[rng.IntN(len(lists))]
+			at := rng.IntN(len(*list) + 1)
+			switch ref := pool[rng.IntN(len(pool))]; {
+			case at < len(*list) && rng.IntN(2) == 0:
+				*list = slices.Delete(slices.Clone(*list), at, at+1+rng.IntN(len(*list)-at))
+			default:
+				*list = slices.Insert(slices.Clone(*list), at, ref)
+			}
+		}
+		next := image(lists)
+		want := newDirectRefHolder(5, next)
+		got, ok := diffDirectRefs(prev, 5, next)
+		if !ok {
+			continue
+		}
+		diffed++
+		if !slices.EqualFunc(got.refs, want.refs, sameRef) {
+			t.Fatalf("references = %v, want %v", got.refs, want.refs)
+		}
+		net := func(from, without []types.Value) map[finalizerKey]bool {
+			keys := map[finalizerKey]bool{}
+			for _, ref := range from {
+				if !containsRef(without, ref) {
+					keys[finalizerKeyOf(ref)] = true
+				}
+			}
+			return keys
+		}
+		c := got.change
+		if g, w := net(c.gained, c.lost), net(want.refs, prev.refs); !maps.Equal(g, w) {
+			t.Fatalf("gained %v, want %v", g, w)
+		}
+		if l, w := net(c.lost, c.gained), net(prev.refs, want.refs); !maps.Equal(l, w) {
+			t.Fatalf("lost %v, want %v", l, w)
+		}
+		if len(net(c.gained, nil)) != len(net(c.gained, c.lost)) {
+			moved++
+		}
+		if len(got.refs) == len(prev.refs) {
+			repeated++
+		}
+	}
+	if diffed < 1000 || moved == 0 || repeated == 0 {
+		t.Fatalf("diffed %d, moved %d, same length %d: the walk was not exercised", diffed, moved, repeated)
+	}
+}
+
+// Dropping any number of references in a row needs no rebuild; adding many does.
+func TestDiffedDirectRefsFollowLargeDrops(t *testing.T) {
+	refs := make([]types.Value, 500)
+	for i := range refs {
+		refs[i] = types.NewWaif(1, 2)
+	}
+	image := func(list []types.Value) *Object {
+		obj := NewObject(5, 2)
+		obj.properties.put("records", Property{value: types.NewList(list)})
+		return obj
+	}
+	got, ok := diffDirectRefs(newDirectRefHolder(5, image(refs[:499])), 5, image(refs[300:]))
+	if !ok || !slices.EqualFunc(got.refs, refs[300:], sameRef) || len(got.change.lost) != 300 || len(got.change.gained) != 1 {
+		t.Fatalf("a drop of 300 with one addition: ok=%v, %d references", ok, len(got.refs))
+	}
+	if _, ok := diffDirectRefs(newDirectRefHolder(5, image(refs[:300])), 5, image(refs)); ok {
+		t.Fatal("200 additions were looked up one by one")
+	}
+}
+
+// BenchmarkRefreshLargeHolder is one commit's index work for an object that
+// holds 5,000 WAIFs and gains one.
+func BenchmarkRefreshLargeHolder(b *testing.B) {
+	refs := make([]types.Value, 5000)
+	for i := range refs {
+		refs[i] = types.NewWaif(1, 2)
+		refs[i].WaifFinalizerTag().Stamp(1)
+	}
+	s := NewStore()
+	images := [2]*Object{}
+	for i := range images {
+		images[i] = NewObject(5, 2)
+		images[i].properties.put("records", Property{value: types.NewList(refs[:len(refs)-1+i])})
+	}
+	if err := s.Add(images[0]); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		s.dir.slot(5).ptr.Store(images[i%2])
+		s.refreshDirectRefs(5)
 	}
 }
