@@ -23,6 +23,10 @@ type retryKey struct {
 	part *types.Value
 }
 
+// databaseReads stands for every state outside the store: a writer reaches its
+// effect boundary before the databases its statement writes are known.
+var databaseReads = retryKey{retrySlot: retrySlot{ConflictExternal, propertyWriteKey{objID: types.ObjNothing}}}
+
 func retryProperty(slot propertyWriteKey) retryKey {
 	return retryKey{retrySlot: retrySlot{ConflictProperty, slot}}
 }
@@ -77,12 +81,15 @@ func (tx *StoreTxn) ReserveConflicts(ctx context.Context, start, id int64) (*Ret
 		switch kind {
 		case ConflictMapKey:
 			kind = ConflictProperty
-		case ConflictProperty, ConflictWaif, ConflictRelationship, ConflictScalar:
+		case ConflictProperty, ConflictWaif, ConflictRelationship, ConflictScalar, ConflictExternal:
 		default:
 			continue
 		}
 		eligible = true
 		k := retryKey{retrySlot{kind, propertyWriteKey{c.ObjID, c.Name}}, c.retryPart}
+		if kind == ConflictExternal {
+			k = databaseReads
+		}
 		if slices.ContainsFunc(control.predicted, func(prev retryKey) bool { return prev.overlaps(k) && (prev.part == nil || k.part != nil) }) {
 			continue
 		}
@@ -107,6 +114,9 @@ func (k retryKey) conflictsWith(g *RetryGuard) bool {
 
 func (q *retryKeyTable) busy(keys []retryKey, earlier []*RetryGuard) bool {
 	for _, k := range keys {
+		if k.kind == ConflictExternal {
+			continue // Readers do not clash. Only a write waits (WaitForDatabaseRetries).
+		}
 		if slices.ContainsFunc(q.held[k.retrySlot], k.conflictsWith) || slices.ContainsFunc(earlier, k.conflictsWith) {
 			return true
 		}
@@ -273,6 +283,27 @@ func (tx *StoreTxn) waitForRetryKeys() error {
 		}
 	}
 	q.mu.Unlock()
+	return tx.waitForRetries(owners)
+}
+
+// WaitForDatabaseRetries lets the tasks that reserved their database reads
+// finish before tx's slice writes a database. Call it before the slice
+// publishes, when it can still be abandoned.
+func (tx *StoreTxn) WaitForDatabaseRetries() error {
+	if tx.gateExempt || tx.commitControl == nil || tx.commitControl.Foreground {
+		return nil // An ordinary command never queues behind a retry.
+	}
+	q := &tx.store.retryKeys
+	if q.active.Load() == 0 {
+		return nil
+	}
+	q.mu.Lock()
+	owners := slices.Clone(q.held[databaseReads.retrySlot])
+	q.mu.Unlock()
+	return tx.waitForRetries(slices.DeleteFunc(owners, func(g *RetryGuard) bool { return g == tx.commitControl.Retry }))
+}
+
+func (tx *StoreTxn) waitForRetries(owners []*RetryGuard) error {
 	if len(owners) == 0 {
 		return nil
 	}
@@ -280,7 +311,7 @@ func (tx *StoreTxn) waitForRetryKeys() error {
 	// discover one another's keys in opposite orders. Give up our hint
 	// before waiting on this finite set, then validate normally. New
 	// arrivals cannot extend the wait.
-	own.Release()
+	tx.commitControl.Retry.Release()
 	ctx := tx.commitContextOrBackground()
 	if idle := tx.commitControl.Idle; idle != nil {
 		defer idle()()

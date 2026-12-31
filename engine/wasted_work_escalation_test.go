@@ -322,3 +322,23 @@ func TestCommandSlowLowTickRetriesEscalate(t *testing.T) {
 		t.Fatalf("retries=%d escalations=%d v=%d", f.store.CommitRetries(), f.store.CommitEscalations(), readRootV(t, f.store))
 	}
 }
+
+// A forked run that loses its work on a database read keeps database writers
+// out of its next attempt and leaves every other commit alone.
+func TestForkedRunReservesDatabaseRetries(t *testing.T) {
+	var f *wastedWorkFixture
+	f = newWastedWorkFixtureWithWorkers(t, 2, func(call int, ctx *builtins.Execution) bool {
+		if call == 1 {
+			ctx.StoreTxn.NoteExternalRead(f.store.ExternalWrites())
+			f.store.BumpExternalWrites()
+		}
+		return false
+	})
+	f.runForked(t, 2*escalateAfterWastedTicks)
+	if len(f.used) != 2 || f.store.CommitRetries() != 1 || f.store.CommitEscalations() != 0 {
+		t.Fatalf("attempts=%d retries=%d escalations=%d, want 2, 1 and 0", len(f.used), f.store.CommitRetries(), f.store.CommitEscalations())
+	}
+	if holds := f.s.GateHolds(); len(holds) != 0 {
+		t.Fatalf("holds=%+v, want none", holds)
+	}
+}

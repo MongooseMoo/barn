@@ -24,6 +24,15 @@ func (slice *taskSliceExecution) BeginExternalIO(builtin string) bool {
 	ctx, s, t := slice.executionCtx, slice.runtime, slice.task
 	slice.releaseRetry()
 	tx := ctx.StoreTxn
+	if builtin == "sqlite_execute" || builtin == "sqlite_query" {
+		t.doing.Store(doingWaitRetry)
+		err := tx.WaitForDatabaseRetries()
+		t.doing.Store(doingRun)
+		if err != nil {
+			ctx.ConflictRetryRequested = true
+			return false
+		}
+	}
 	// A kill could have landed during the preceding I/O. Register the
 	// task's row in each new prefix, just as we do at slice entry.
 	row, ok := s.readOwnRow(t, tx)

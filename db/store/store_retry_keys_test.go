@@ -329,3 +329,56 @@ func TestRetryKeyWaitsReportAnIdlePermit(t *testing.T) {
 		}
 	})
 }
+
+// Tasks that lost on a database read only have to keep writers out: they hold
+// their reservations side by side, and a write waits for all of them.
+func TestDatabaseRetriesHoldOffOnlyDatabaseWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(Store)
+		lost := func(id int64) *RetryGuard {
+			tx := &StoreTxn{store: s, commitControl: new(CommitControl)}
+			tx.ensureMeta().conflicts = []ReadConflict{{Kind: ConflictExternal, ObjID: types.ObjNothing, Name: "database-1"}}
+			guard, err := tx.ReserveConflicts(t.Context(), id, id)
+			if err != nil || guard == nil {
+				t.Fatalf("reservation %d = %v, %v", id, guard, err)
+			}
+			return guard
+		}
+		first, second := lost(1), lost(2)
+		writer := &StoreTxn{store: s, commitControl: &CommitControl{Context: t.Context()}, propertyWrites: map[propertyWriteKey]*propertyWrite{{1, "a"}: {}}}
+		if err := writer.waitForRetryKeys(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- writer.WaitForDatabaseRetries() }()
+		first.Release()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("a write passed a held reservation: %v", err)
+		default:
+		}
+		second.Release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		third := lost(3)
+		defer third.Release()
+		writer.commitControl.Foreground = true
+		if err := writer.WaitForDatabaseRetries(); err != nil {
+			t.Fatalf("a command waited behind a background retry: %v", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		writer.commitControl = &CommitControl{Context: ctx}
+		writer.gateExempt = true
+		if err := writer.WaitForDatabaseRetries(); err != nil {
+			t.Fatalf("the exclusive gate's holder waited for a task that needs the gate: %v", err)
+		}
+		writer.gateExempt = false
+		if err := writer.WaitForDatabaseRetries(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled wait = %v", err)
+		}
+	})
+}
