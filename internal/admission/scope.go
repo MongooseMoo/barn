@@ -128,14 +128,36 @@ func (s *Scope) Idle() (busy func()) {
 		return func() {}
 	}
 	c := s.controller
+	borrowed := s.reservation.borrowed
+	waiting := time.Now()
 	c.mu.Lock()
 	c.standing++
+	// A borrower that starts waiting cannot fill a standing slot itself.
+	if borrowed {
+		c.borrowed--
+	}
 	c.dispatchLocked()
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		c.standing--
+		if borrowed {
+			c.borrowed++
+			c.dispatchLocked()
+		}
 		c.mu.Unlock()
+		// The permit was available to other work. Charge neither service
+		// nor quantum to this owner for the retry wait. Gate waits are
+		// reported separately and do not include this interval.
+		s.ExcludeWait(time.Since(waiting))
+	}
+}
+
+// ExcludeWait removes a stop from the owner's service and quantum without
+// lending the reservation or counting the stop as a commit gate wait.
+func (s *Scope) ExcludeWait(d time.Duration) {
+	if s != nil && !s.started.IsZero() {
+		s.started = s.started.Add(d)
 	}
 }
 

@@ -14,24 +14,38 @@ import (
 // checkpoint (the preempt hook), where the owner goroutine blocks keeping its
 // VM, transaction and lease, so the VM is not being mutated and can be walked.
 
+// A protected retry can keep an expensive sweep from parking all VMs.
+// Give it time to finish before taking away its priority again. Amortize
+// the last sweep at cheapGCSweep per interval, measured from its start:
+// missed handshakes never move this deadline. Ordinary VMs still park
+// every time, so a sweep can proceed sooner if no retry stands in its way.
+func (s *Runtime) sweepMayInterruptRetry() bool {
+	s.lifecycle.Mu.Lock()
+	last, cost := s.lifecycle.LastGCSweep, s.lifecycle.LastGCCost
+	s.lifecycle.Mu.Unlock()
+	return cost <= cheapGCSweep || time.Since(last)/(gcSweepInterval/cheapGCSweep) >= cost
+}
+
 // parkForGC blocks a slice's VM at its tick checkpoint while a sweep holds a
 // handshake. The VM is recorded under s.mu, after its last mutation, so the
 // sweep reading it under s.mu sees a complete VM.
-func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) {
+func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) time.Duration {
 	if !s.gcHandshake.Load() {
-		return
+		return 0
 	}
+	start := time.Now()
 	s.mu.Lock()
 	release := s.gcRelease
 	if release == nil {
 		s.mu.Unlock()
-		return
+		return 0
 	}
 	s.gcParked[taskID] = machine
 	s.notifyGCLeaseChangeLocked()
 	s.mu.Unlock()
 	defer machine.Task.PauseCPUExecution()()
 	<-release
+	return time.Since(start)
 }
 
 // yieldForGC records a VM that waits at its tick checkpoint for its next turn.
@@ -169,11 +183,11 @@ func (s *Runtime) addParkedHistoryRoots(anon map[types.ObjID]struct{}, waifs []t
 	}
 	s.mu.Unlock()
 	set := types.NewWaifSet(waifs)
-	for _, txn := range txns {
-		txn.VisitSnapshotHistoryValues(func(value types.Value) {
-			types.CollectAnonymousRefs(value, anon, true)
-			set.AddReachable(value, true)
-		})
-	}
+	// The caller collected anonymous references from the same roots as
+	// waifs. Expand each additional WAIF only once across all revisions.
+	mark := func(id types.ObjID) { anon[id] = struct{}{} }
+	s.store.VisitSnapshotHistoryValues(txns, func(value types.Value) {
+		set.AddReachableReportingAnonymous(value, true, mark)
+	})
 	return set.Values
 }

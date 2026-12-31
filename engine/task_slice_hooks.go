@@ -67,11 +67,22 @@ func (slice *taskSliceExecution) beforeIrreversibleEffect(builtin string) bool {
 // would deadlock every admitted committer, and a sweep's :recycle hooks
 // commit. A borrowed scope is its owner's to lend.
 func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
-	if slice.gate.held() || slice.commitControl.Retry != nil {
+	if slice.gate.held() {
 		return
 	}
+	if slice.commitControl.Retry != nil {
+		if !slice.runtime.gcHandshake.Load() || !slice.runtime.sweepMayInterruptRetry() {
+			return
+		}
+		// An expensive retry can outlast the handshake. Let writers that
+		// wait on its keys reach their own checkpoints before we park.
+		// This only drops priority. The attempt still validates every read.
+		slice.releaseRetry()
+	}
 	t := slice.task
-	slice.runtime.parkForGC(t.ID, machine)
+	if parked := slice.runtime.parkForGC(t.ID, machine); parked > 0 {
+		slice.scope.ExcludeWait(parked)
+	}
 	if slice.ownsScope {
 		t.doing.Store(doingWaitTurn)
 		wait := slice.scope.Yield(func() func() {

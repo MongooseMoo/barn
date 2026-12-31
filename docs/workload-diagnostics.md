@@ -133,6 +133,45 @@ of five runs on the workflow's pinned checkpoint and sound catalog. The
 [historical completion baseline](../experiments/2026-10-04-mongoose-completion-baseline.md)
 records the measurements used after the harness switched to terminal acknowledgement.
 
+To compare this checkout with another on the same inputs, run one command from
+Linux or WSL with the pinned files available at the paths in the workflow.
+
+```sh
+python3 scripts/bench_goodput.py local --base ../barn-master
+```
+
+From Windows the cluster can run the same comparison in one isolated job.
+
+```powershell
+python scripts/bench_goodput.py cluster --node node2 --base ../barn-master
+```
+
+Both commands build the two harnesses, check the pinned hashes and reverse the
+order each round. Omit `--base` to measure just this checkout. Use `--levels 16`
+to start directly at 16 players, or keep the series order of 1 then 16 in the
+same world. The default is five rounds. Use `--runs 1` for a single observation.
+These comparisons do not wait for the series runner's idle threshold.
+Use `--diagnose` for a separate run with task timelines, stale reads and
+scheduler turns in the private logs. Look for `deferred sweep queue at end`
+and `deferred sweep blocked` to see pending work and tasks that were still
+running when recent sweep attempts timed out. Those probes change the cost
+of a run.
+
+The private output directory contains one log per sample and `results.json`
+with source revisions, binary hashes, rates, latency through p99.9, event
+delivery counts and total deferred GC sweep service in milliseconds for each
+measured window. A `-dirty` suffix flags staged, unstaged or untracked changes.
+Use clean checkouts for comparisons you want to reproduce from Git.
+Newer harnesses also report the count and total time reaching each sweep
+barrier and stopped there, including retained history scans that precede
+the service timer. These totals count pauses filed during the window,
+including attempts that gave up before stopping all tasks. On failed
+commands, the harness counts quota errors, timeouts, unsettled commands
+and other failures before limiting the number of private traces.
+Overdue counts delivery forks due but still waiting for their first turn when
+the window ended. A failed sample invalidates the comparison and the command
+returns nonzero after recording the remaining samples. Keep the logs private.
+
 The runner has a cluster server to itself, so merge work does not hold a run
 back. Before each sample it waits up to 30 minutes for the load left by the
 build or the sample before to fall below the limit, and the run fails if it

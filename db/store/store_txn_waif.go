@@ -1360,31 +1360,52 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 	}
 }
 
-// VisitSnapshotHistoryValues visits the property values of every superseded
-// image this snapshot is served instead of the live one: per object, the
-// newest history entry at or below its readTS when the live image is newer.
-// Versions retained only for other readers are not visited.
+// VisitSnapshotHistoryValues visits the superseded images served to this reader.
 func (tx *StoreTxn) VisitSnapshotHistoryValues(visit func(types.Value)) {
-	if tx == nil || tx.direct || tx.released.Load() || tx.store == nil {
+	if tx != nil && tx.store != nil {
+		tx.store.VisitSnapshotHistoryValues([]*StoreTxn{tx}, visit)
+	}
+}
+
+// VisitSnapshotHistoryValues visits each revision served to parked readers
+// once. A revision kept only for a different reader is not a finalization root.
+func (s *Store) VisitSnapshotHistoryValues(txns []*StoreTxn, visit func(types.Value)) {
+	times := make([]uint64, 0, len(txns))
+	for _, tx := range txns {
+		if tx != nil && tx.store == s && !tx.direct && !tx.released.Load() {
+			times = append(times, tx.readTS)
+		}
+	}
+	if len(times) == 0 {
 		return
 	}
-	s := tx.store
+	slices.Sort(times)
+	times = slices.Compact(times)
 	var served []*Object
 	s.mu.RLock()
 	for id, head := range s.history.heads {
-		if live := s.loadImage(id); live != nil && objectVersion(live) <= tx.readTS {
-			continue
+		// Walk readers newest first, in the same order as the revisions.
+		// Those at or above the current version see the live object.
+		end := len(times)
+		if live := s.loadImage(id); live != nil {
+			end, _ = slices.BinarySearch(times, objectVersion(live))
 		}
-		if obj := head.at(tx.readTS); obj != nil {
-			served = append(served, obj)
+		for rev := head; rev != nil && end > 0; rev = rev.older.Load() {
+			if rev.ts > times[end-1] {
+				continue
+			}
+			if rev.obj != nil {
+				served = append(served, rev.obj)
+			}
+			for end > 0 && times[end-1] >= rev.ts {
+				end--
+			}
 		}
 	}
 	s.mu.RUnlock()
 	// History images are immutable.
 	for _, obj := range served {
-		if obj != nil {
-			visitFinalizableProperties(obj, visit)
-		}
+		visitFinalizableProperties(obj, visit)
 	}
 }
 

@@ -382,7 +382,7 @@ func (c *realCommandCompletion) wait(ctx context.Context) (bool, string) {
 		// Synchronous dispatch can return after the deadline, with both
 		// channels already closed. A late flush must never count as goodput.
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			return false, fmt.Sprintf("timeout:%s task=%d", context.DeadlineExceeded, c.task.ID)
+			return false, fmt.Sprintf("timeout:%s task=%d%s", context.DeadlineExceeded, c.task.ID, c.timeline())
 		}
 		return true, ""
 	default:
@@ -661,7 +661,7 @@ func TestPlayerArrival(t *testing.T) {
 // many slices. Only its initial fork dispatch has the original due time,
 // and completion in this window can include work started during warmup.
 type forkService struct {
-	work   map[programmerVerb]*verbWork // background slices in the window
+	work   map[principalVerb]*verbWork // background slices in the window
 	mu     sync.Mutex
 	active bool
 	byVerb map[string]*forkSample
@@ -693,7 +693,7 @@ func (s *forkService) observe(rt *Runtime) {
 		s.byVerb[name] = &forkSample{}
 		s.byVerb["restored/"+name] = &forkSample{}
 	}
-	s.work = make(map[programmerVerb]*verbWork)
+	s.work = make(map[principalVerb]*verbWork)
 	inner := rt.scheduler.runAdmitted
 	run := func(t *Task, cpu *taskpkg.CPUWorker, scope *admission.Scope, wait time.Duration) error {
 		key, start := workOf(t), time.Now()
@@ -746,12 +746,11 @@ func (s *forkService) observe(rt *Runtime) {
 	}
 }
 
-// programmerVerb is background work by whom it is charged to. Each programmer
-// has its own admission slots and queue limit, so a programmer whose queue
-// grows refuses work however far behind or ahead the others are.
-type programmerVerb struct {
-	programmer int64
-	verb       string
+// principalVerb groups service by admission principal. A fork may use a
+// player's share while counting against a different programmer's queue.
+type principalVerb struct {
+	principal int64
+	verb      string
 }
 
 type verbWork struct {
@@ -759,20 +758,20 @@ type verbWork struct {
 	wall, longest, oldest     time.Duration // wall includes time paused for other work
 }
 
-func workOf(t *Task) programmerVerb {
-	return programmerVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
+func workOf(t *Task) principalVerb {
+	return principalVerb{backgroundAdmissionKey(t).Principal, t.VerbName}
 }
 
-func (s *forkService) workFor(key programmerVerb) *verbWork {
+func (s *forkService) workFor(key principalVerb) *verbWork {
 	if s.work[key] == nil {
 		s.work[key] = &verbWork{}
 	}
 	return s.work[key]
 }
 
-// reportProgrammers logs the programmers with the most waiting and the verbs
+// reportPrincipals logs the principals with the most waiting and the verbs
 // that fill their slots. The caller holds no lock and has ended the window.
-func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time) {
+func (s *forkService) reportPrincipals(t *testing.T, rt *Runtime, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range rt.taskManager.Unfinished() {
@@ -783,33 +782,33 @@ func (s *forkService) reportProgrammers(t *testing.T, rt *Runtime, now time.Time
 		}
 	}
 	totals := make(map[int64]*verbWork)
-	verbs := make(map[int64][]programmerVerb)
+	verbs := make(map[int64][]principalVerb)
 	for key, w := range s.work {
-		sum := totals[key.programmer]
+		sum := totals[key.principal]
 		if sum == nil {
 			sum = &verbWork{}
-			totals[key.programmer] = sum
+			totals[key.principal] = sum
 		}
 		sum.slices += w.slices
 		sum.finished += w.finished
 		sum.waiting += w.waiting
 		sum.wall += w.wall
-		verbs[key.programmer] = append(verbs[key.programmer], key)
+		verbs[key.principal] = append(verbs[key.principal], key)
 	}
-	programmers := slices.Collect(maps.Keys(totals))
-	slices.SortFunc(programmers, func(a, b int64) int {
+	principals := slices.Collect(maps.Keys(totals))
+	slices.SortFunc(principals, func(a, b int64) int {
 		return cmp.Or(totals[b].waiting-totals[a].waiting, cmp.Compare(totals[b].wall, totals[a].wall))
 	})
-	for _, programmer := range programmers[:min(len(programmers), 6)] {
-		sum := totals[programmer]
-		t.Logf("programmer #%d slices=%d finished=%d waiting=%d wall=%s", programmer, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
-		keys := verbs[programmer]
-		slices.SortFunc(keys, func(a, b programmerVerb) int {
+	for _, principal := range principals[:min(len(principals), 6)] {
+		sum := totals[principal]
+		t.Logf("principal #%d slices=%d finished=%d waiting=%d wall=%s", principal, sum.slices, sum.finished, sum.waiting, sum.wall.Round(time.Millisecond))
+		keys := verbs[principal]
+		slices.SortFunc(keys, func(a, b principalVerb) int {
 			return cmp.Or(s.work[b].waiting-s.work[a].waiting, cmp.Compare(s.work[b].wall, s.work[a].wall))
 		})
 		for _, key := range keys[:min(len(keys), 7)] {
 			w := s.work[key]
-			t.Logf("programmer #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", programmer, key.verb, w.slices, w.finished, w.waiting,
+			t.Logf("principal #%d   %-24s slices=%d finished=%d waiting=%d oldest=%s wall=%s longest=%s", principal, key.verb, w.slices, w.finished, w.waiting,
 				latStr(w.oldest), w.wall.Round(time.Millisecond), latStr(w.longest))
 		}
 	}
@@ -837,7 +836,7 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 	s.active = false
 	s.mu.Unlock()
 	now := time.Now()
-	s.reportProgrammers(t, rt, now)
+	s.reportPrincipals(t, rt, now)
 	for _, f := range rt.taskManager.Unfinished() {
 		if sample := s.sample(f); sample != nil && f.ForkNotStarted() {
 			due, _, _ := f.SchedulingSnapshot()
@@ -845,9 +844,12 @@ func (s *forkService) end(t *testing.T, rt *Runtime) {
 				sample.overdue++
 				rt.scheduler.mu.Lock()
 				lane := rt.scheduler.laneOf(f)
-				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t readier=%t",
+				why := fmt.Sprintf("%+v player=#%d state=%v held=%t lane=%T laneheld=%t backlog=%t orderheld=%t awaiting_readier=%t",
 					backgroundAdmissionKey(f), f.Owner, f.GetState(), f.Held(), lane,
-					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, f.PendingReadier(now) != nil)
+					lane != nil && rt.scheduler.lanesInFlight[lane], f.backlogMark.lane != nil, rt.scheduler.orderHeldLocked(f), f.AwaitingReadier())
+				if owner, ok := f.BackgroundQueueOwner(); ok {
+					why += fmt.Sprintf(" queue_owner=#%d", owner)
+				}
 				rt.scheduler.mu.Unlock()
 				sample.note(&sample.waiting, why)
 				sample.oldest = max(sample.oldest, now.Sub(due))
@@ -1467,6 +1469,8 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			maxLat    time.Duration
 			failMsgs  []string
 			unsettled int64
+			quota     int64
+			timedOut  int64
 			// details is every failed command's full report (error,
 			// traceback, timeline), up to maxFailDetails per player.
 			details        []string
@@ -1544,8 +1548,13 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 							}
 						} else {
 							ss.fail++
-							if strings.HasPrefix(failure, "unsettled:") {
+							switch {
+							case strings.HasPrefix(failure, "unsettled:"):
 								st.unsettled++
+							case strings.HasPrefix(failure, "uncaught:E_QUOTA "):
+								st.quota++
+							case strings.HasPrefix(failure, "timeout:"):
+								st.timedOut++
 							}
 							// The sample keeps the first line, so identical
 							// failures group; the details keep everything.
@@ -1627,7 +1636,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		measStart := time.Now()
 		runWindow(measure, true)
 		elapsed := time.Since(measStart)
-		reportTurns(t, s)
+		reportTurns(t, s, measStart)
 		service.end(t, s)
 		physicsBacklog("at end")
 		if finalizationOracleEnabled {
@@ -1674,7 +1683,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		var committed, failed int64
 		var submitting, completing int
 		fewest, most := stats[0].seen, stats[0].seen
-		var unsettled int64
+		var unsettled, quota, timedOut int64
 		var allLats []time.Duration
 		var maxLat time.Duration
 		shapeAgg := make([]shapeStat, len(realShapes))
@@ -1687,6 +1696,8 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			}
 			previousFailures := failed
 			unsettled += stats[i].unsettled
+			quota += stats[i].quota
+			timedOut += stats[i].timedOut
 			for j := range stats[i].shapes {
 				shapeAgg[j].ok += stats[i].shapes[j].ok
 				shapeAgg[j].fail += stats[i].shapes[j].fail
@@ -1740,6 +1751,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 			t.Errorf("%d players submitted no command; measurement is invalid", active-submitting)
 		}
 		if failed != 0 {
+			t.Logf("command failures quota=%d timeout=%d unsettled=%d other=%d", quota, timedOut, unsettled, failed-quota-timedOut-unsettled)
 			t.Errorf("%d commands failed; measurement is invalid", failed)
 		}
 		if unsettled != 0 {
@@ -2008,6 +2020,7 @@ type waitCounters struct {
 	phases     [metrics.PhaseCount]metrics.PhaseStats
 	sharedGate SharedGateStats
 	admission  admission.Stats
+	sweeps     PauseTotals
 }
 
 func sampleWaitCounters(s *Runtime, store *dbstore.Store) waitCounters {
@@ -2017,6 +2030,11 @@ func sampleWaitCounters(s *Runtime, store *dbstore.Store) waitCounters {
 	}
 	w.sharedGate = s.SharedGate()
 	w.admission = s.AdmissionStats()
+	for _, sum := range s.PauseReport().Totals {
+		if sum.Kind == PauseSweep {
+			w.sweeps = sum
+		}
+	}
 	return w
 }
 
@@ -2057,12 +2075,25 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 		latStr(a1.Service-a0.Service), latStr(a1.GateWait-a0.GateWait), a1.Active, a1.Queued, a1.Preempted)
 	t.Logf("  admission turns: aged=%d max_intervening_grants_since_start=%d", a1.AgedGrants-a0.AgedGrants, a1.MaxBypass)
 	t.Logf("  deferred GC sweep service=%s", latStr(a1.Maintenance-a0.Maintenance))
+	// Service starts after collecting historical roots. Include that work in
+	// the time tasks were stopped, separate from reaching the barrier.
+	p0, p1 := before.sweeps, after.sweeps
+	reach := p1.ReachNS - p0.ReachNS
+	t.Logf("  sweep pauses count=%d stopped=%s reach=%s gave_up=%d", p1.Count-p0.Count,
+		latStr(time.Duration(p1.TotalNS-p0.TotalNS-reach)), latStr(time.Duration(reach)), p1.GaveUp-p0.GaveUp)
 }
 
-func reportTurns(t *testing.T, rt *Runtime) {
+func reportTurns(t *testing.T, rt *Runtime, since time.Time) {
 	kinds, ended := rt.Turns()
 	if kinds == nil {
 		return
+	}
+	report := rt.PauseReport()
+	t.Logf("deferred sweep queue at end: %+v", report.Queue)
+	for _, pause := range report.Recent {
+		if pause.Kind == PauseSweep && pause.GaveUp && !pause.At.Before(since) {
+			t.Logf("deferred sweep blocked at %s: %+v", pause.At.Sub(since), pause.Running)
+		}
 	}
 	for n, kind := range slowestTurns(kinds) {
 		if n == 12 {

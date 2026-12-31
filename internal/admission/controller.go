@@ -210,6 +210,7 @@ type Controller struct {
 	queue                          []*Request
 	active                         int
 	standing                       int // active segments that wait for another task
+	borrowed                       int // awaited segments granted in place of standing ones
 	preempted                      int // yielded segments awaiting readmission
 	background                     int // active and preempted segments that drain first
 	paused                         int
@@ -241,6 +242,7 @@ type Reservation struct {
 	weight, classWeight float64
 	resume              bool
 	began, since        uint64
+	borrowed            bool
 	finished            bool
 }
 type Stats struct {
@@ -532,11 +534,18 @@ func (c *Controller) pauseHoldsLocked(key Key, resume bool) bool {
 	return c.paused != 0 && !resume && (key.drainsFirst() || c.inputHeld != 0)
 }
 
+// freeLocked reports ordinary capacity. A borrower occupies its lender's
+// slot, not the next ordinary slot to be released. Once a lender resumes,
+// its borrower counts against the limit until a slot becomes available.
+func (c *Controller) freeLocked() bool {
+	return c.active-min(c.standing, c.borrowed) < c.options.Limit
+}
+
 // heldLocked reports whether a request may not have a permit now, whatever its
 // principal. A permit whose owner waits for another task serves awaited work.
 // Other work would only become one more open transaction.
 func (c *Controller) heldLocked(key Key, resume bool) bool {
-	room := c.active < c.options.Limit || key.awaited() && c.active-c.standing < c.options.Limit
+	room := c.freeLocked() || key.awaited() && c.active-c.standing < c.options.Limit
 	return !room || c.pauseHoldsLocked(key, resume)
 }
 
@@ -546,8 +555,9 @@ func less(a, b ledger) bool {
 }
 
 // shareWithBackgroundLocked gives a principal's Background its weighted part
-// of the principal's turns. It takes the turn of the chosen Input only when it
-// would also have been next without that Input.
+// of the principal's turns. Once the principal has won a turn, only its
+// own class ledgers decide how to spend it. Comparing principals again here
+// starves deliveries as other players' commands accumulate service.
 func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 	input := c.queue[chosen]
 	p := c.principals[input.key.identity()]
@@ -556,15 +566,10 @@ func (c *Controller) shareWithBackgroundLocked(chosen int) int {
 	}
 	best := -1
 	for i, q := range c.queue {
-		qp := c.principals[q.key.identity()]
-		if c.heldLocked(q.key, q.resume) || qp.active >= c.options.PrincipalLimit {
+		if q.key.Class != Background || q.key.identity() != p.id || c.heldLocked(q.key, q.resume) {
 			continue
 		}
-		if qp != p {
-			if less(qp.rankOf(q.key), p.ledger) {
-				return chosen
-			}
-		} else if q.key.Class == Background && (best < 0 || p.before(q, c.queue[best])) {
+		if best < 0 || p.before(q, c.queue[best]) {
 			best = i
 		}
 	}
@@ -604,8 +609,11 @@ func (c *Controller) dispatchLocked() {
 			for _, q := range c.queue {
 				p := c.principals[q.key.identity()]
 				if c.overdueLocked(q, p) && p.active < c.options.PrincipalLimit && !c.heldLocked(q.key, q.resume) {
-					if aged == nil || q.since < oldest || (q.since == oldest && p.last < agedLast) {
-						aged, oldest, agedLast = p, q.since, p.last
+					// A queue can hold thousands of old forks. Service since
+					// they came due ends the principal's previous wait.
+					since := max(q.since, p.lastOf(q.key))
+					if aged == nil || since < oldest || (since == oldest && p.last < agedLast) {
+						aged, oldest, agedLast = p, since, p.last
 					}
 				}
 			}
@@ -719,6 +727,10 @@ func (c *Controller) grantLocked(key Key, p *principal, resume bool) *Reservatio
 		cw = float64(c.options.BackgroundWeight)
 	}
 	r := &Reservation{c: c, key: key, estimate: p.estimate[cl], weight: w, classWeight: cw, resume: resume}
+	if key.awaited() && !c.freeLocked() {
+		r.borrowed = true
+		c.borrowed++
+	}
 	p.reserved += float64(r.estimate) / w
 	p.classes[cl].reserved += float64(r.estimate) / cw
 	c.sequence++
@@ -767,8 +779,8 @@ func (c *Controller) Limit() int { return c.options.Limit }
 
 // AgedOrder returns the indices of candidates eligible for a bounded periodic
 // turn (waited at least Limit grants since due and since their principal's
-// last grant, with at least Limit grants since lastAged), ordered from oldest
-// due first and rotating ties by each principal's last grant.
+// last grant, with at least Limit grants since lastAged), ordered by longest
+// continuous wait and rotating ties by each principal's last grant.
 func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int {
 	if len(keys) == 0 {
 		return nil
@@ -803,7 +815,7 @@ func (c *Controller) AgedOrder(keys []Key, dues []uint64, lastAged uint64) []int
 		if c.sequence < pLast || c.sequence-pLast < width {
 			continue
 		}
-		out = append(out, candidate{idx: i, due: due, last: pLast})
+		out = append(out, candidate{idx: i, due: max(due, pLast), last: pLast})
 	}
 	c.mu.Unlock()
 	if len(out) == 0 {
@@ -836,7 +848,7 @@ func (c *Controller) PrincipalService(key Key) time.Duration {
 func (c *Controller) Free() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active < c.options.Limit && c.paused == 0
+	return c.freeLocked() && c.paused == 0
 }
 
 // Finish replaces the dispatch estimate with measured execution occupancy.
@@ -924,6 +936,9 @@ func (r *Reservation) settleLocked(elapsed, gateWait time.Duration) {
 		}
 	}
 	c.active--
+	if r.borrowed {
+		c.borrowed--
+	}
 	if c.active+c.preempted == 0 {
 		close(c.idle)
 	}

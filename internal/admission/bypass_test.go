@@ -186,6 +186,48 @@ func TestBypassBoundedPeriodicTurnRotatesTiesAndPicksOldestRequest(t *testing.T)
 	}
 }
 
+// Long queues must not take every periodic turn by keeping their original
+// due times, even when new work has been bypassed for several pool widths.
+func TestBypassOldBacklogsCannotMonopolizePeriodicTurns(t *testing.T) {
+	const width = 2
+	c := New(Options{Limit: width})
+	cheap := Key{Principal: 1, Class: Input}
+	holder, _ := c.Acquire(t.Context(), cheap)
+	defer holder.Finish(0, 0)
+	for _, id := range []int64{10, 20, 30} {
+		r, _ := c.Acquire(t.Context(), Key{Principal: id, Class: Background})
+		r.Finish(time.Second, 0)
+	}
+	running, _ := c.Acquire(t.Context(), cheap)
+	var older []*Request
+	for range 16 {
+		for _, id := range []int64{10, 20} {
+			_, q := c.acquireOrEnqueue(Key{Principal: id, Class: Background}, 0)
+			older = append(older, q)
+		}
+	}
+	delivery := c.Enqueue(Key{Principal: 30, Class: Background})
+	next := c.Enqueue(cheap)
+	for range 4 * width {
+		running.Finish(time.Millisecond, 0)
+		if len(delivery.ready) != 0 {
+			return
+		}
+		if len(next.ready) != 0 {
+			running = <-next.ready
+			next = c.Enqueue(cheap)
+			continue
+		}
+		for _, q := range older {
+			if len(q.ready) != 0 {
+				running = <-q.ready
+				break
+			}
+		}
+	}
+	t.Fatalf("two older backlogs took every periodic turn: %+v", c.Snapshot())
+}
+
 // TestBypassSkipsCancelledAndGrantsNoForkCredit verifies that cancelling an
 // aged request advances to the next oldest eligible request without wasting a
 // turn, and that enqueueing many extra requests gives a principal no extra
@@ -391,7 +433,6 @@ func TestAgedTurnRunsAPlayersInputBeforeItsOldBackground(t *testing.T) {
 // other players, and costs the other players nothing extra either.
 func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 	const width, players, owners, steps = 4, 8, 12, 4000
-	c := New(Options{Limit: width})
 	// Player 1 also has long background slices waiting at all times, and so
 	// have other owners, which share the turns given to bypassed principals.
 	keys := []Key{{Principal: 1, Class: Background}}
@@ -407,6 +448,47 @@ func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 		}
 		return time.Millisecond
 	}
+	turns := countTurns(width, steps, keys, service)
+	t.Logf("turns: background %d, commands %v", turns[0], turns[1:1+players])
+	if turns[0] == 0 {
+		t.Fatal("player 1's background work never ran")
+	}
+	others := 0
+	for _, n := range turns[2 : 1+players] {
+		others += n
+	}
+	if mean := others / (players - 1); turns[1] < mean*3/4 || turns[1] > mean*5/4 {
+		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
+	}
+}
+
+// When every player has a delivery waiting, the 3:1 class weights still
+// apply. Give both classes identical costs so grants measure service.
+func TestWeightedClassesWithCompetingPlayers(t *testing.T) {
+	const players = 16
+	var keys []Key
+	for id := range int64(players) {
+		keys = append(keys, Key{Principal: id, Class: Input}, Key{Principal: id, Class: Background})
+	}
+	for _, varied := range []bool{false, true} {
+		turns := countTurns(players, players*400, keys, func(key Key) time.Duration {
+			if varied && key.Principal%2 == 0 {
+				return 2 * time.Millisecond
+			}
+			return time.Millisecond
+		})
+		t.Logf("turns per player (input, background): %v", turns)
+		for i := range players {
+			input, background := turns[2*i], turns[2*i+1]
+			if input < 3*background-12 || input > 3*background+12 {
+				t.Fatalf("player %d input %d, background %d, want 3:1. All turns %v", i, input, background, turns)
+			}
+		}
+	}
+}
+
+func countTurns(width, steps int, keys []Key, service func(Key) time.Duration) []int {
+	c := New(Options{Limit: width})
 	type owned struct {
 		r   *Reservation
 		key int
@@ -439,17 +521,7 @@ func TestPlayerWithBusyBackgroundGetsAsManyCommandTurns(t *testing.T) {
 		done.r.Finish(service(keys[done.key]), 0)
 		collect()
 	}
-	t.Logf("turns: background %d, commands %v", turns[0], turns[1:1+players])
-	if turns[0] == 0 {
-		t.Fatal("player 1's background work never ran")
-	}
-	others := 0
-	for _, n := range turns[2 : 1+players] {
-		others += n
-	}
-	if mean := others / (players - 1); turns[1] < mean*3/4 || turns[1] > mean*5/4 {
-		t.Fatalf("player 1 got %d command turns, the others %d on average", turns[1], mean)
-	}
+	return turns
 }
 
 // TestSuspendedCommandDoesNotWaitOutItsPlayersBackground verifies that the rest

@@ -2,13 +2,84 @@ package engine
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
+
+func TestGCParkDoesNotChargeService(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testGCParkService(t, nil) })
+	t.Run("reserved retry", func(t *testing.T) { testGCParkService(t, new(dbstore.RetryGuard)) })
+}
+
+func TestExpensiveGCSweepAllowsReservedRetryToFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := new(Runtime)
+		rt.lifecycle.LastGCSweep = time.Now()
+		rt.lifecycle.LastGCCost = 6 * cheapGCSweep
+		running := NewTask(17, 0, 1000, 1)
+		slice := taskSliceExecution{runtime: rt, task: running, executionCtx: task.NewContext()}
+		guard := new(dbstore.RetryGuard)
+		slice.commitControl.Retry = guard
+		machine := &vm.VM{Task: &running.State}
+		running.BeginCPUExecution()
+		defer running.EndCPUExecution()
+		for i := 1; i <= 6; i++ {
+			time.Sleep(gcSweepInterval)
+			release := rt.requestGCHandshake()
+			time.AfterFunc(maintenanceBarrierPatience, release)
+			slice.preemptVM(machine)
+			if i < 6 && slice.commitControl.Retry != guard {
+				t.Fatalf("discarded retry priority at sweep interval %d", i)
+			}
+		}
+		if slice.commitControl.Retry != nil {
+			t.Fatal("retries can postpone an expensive sweep indefinitely")
+		}
+	})
+}
+
+func testGCParkService(t *testing.T, guard *dbstore.RetryGuard) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := new(Runtime)
+		running := NewTask(17, 0, 1000, 1)
+		controller := admission.New(admission.Options{Limit: 1})
+		scope := controller.TryEnter(admission.Key{Principal: 17, Class: admission.Input})
+		slice := taskSliceExecution{runtime: rt, task: running, scope: scope, ownsScope: true, executionCtx: task.NewContext()}
+		running.BeginCPUExecution()
+		defer running.EndCPUExecution()
+		scope.Start()
+		slice.commitControl.Retry = guard
+		machine := &vm.VM{Task: &running.State}
+		slice.preemptVM(machine)
+		if slice.commitControl.Retry != guard {
+			t.Fatal("ordinary tick dropped retry priority")
+		}
+		time.Sleep(time.Millisecond)
+		release := rt.requestGCHandshake()
+		parked := false
+		time.AfterFunc(time.Second, func() {
+			rt.mu.Lock()
+			parked = rt.gcParked[running.ID] == machine
+			rt.mu.Unlock()
+			release()
+		})
+		slice.preemptVM(machine)
+		if slice.commitControl.Retry != nil || !parked {
+			t.Fatal("sweep could not park the VM free of retry reservations")
+		}
+		time.Sleep(time.Millisecond)
+		scope.Finish()
+		if got := controller.Snapshot(); got.Service != 2*time.Millisecond || got.GateWait != 0 {
+			t.Fatalf("charged a one-second GC stop to the player: %+v", got)
+		}
+	})
+}
 
 func TestGCParkWaitObservesNewExecutionLease(t *testing.T) {
 	rt := NewRuntime(dbstore.NewStore())
