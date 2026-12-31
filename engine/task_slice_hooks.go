@@ -71,7 +71,9 @@ func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
 		return
 	}
 	t := slice.task
-	slice.runtime.parkForGC(t.ID, machine)
+	if parked := slice.runtime.parkForGC(t.ID, machine); parked > 0 {
+		slice.scope.ExcludeWait(parked)
+	}
 	if slice.ownsScope {
 		t.doing.Store(doingWaitTurn)
 		wait := slice.scope.Yield(func() func() {

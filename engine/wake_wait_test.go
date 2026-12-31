@@ -2,13 +2,37 @@ package engine
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 	"github.com/MongooseMoo/barn/vm"
 )
+
+func TestGCParkDoesNotChargeService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := new(Runtime)
+		running := NewTask(17, 0, 1000, 1)
+		controller := admission.New(admission.Options{Limit: 1})
+		scope := controller.TryEnter(admission.Key{Principal: 17, Class: admission.Input})
+		slice := taskSliceExecution{runtime: rt, task: running, scope: scope, ownsScope: true, executionCtx: task.NewContext()}
+		running.BeginCPUExecution()
+		defer running.EndCPUExecution()
+		scope.Start()
+		time.Sleep(time.Millisecond)
+		release := rt.requestGCHandshake()
+		time.AfterFunc(time.Second, release)
+		slice.preemptVM(&vm.VM{Task: &running.State})
+		time.Sleep(time.Millisecond)
+		scope.Finish()
+		if got := controller.Snapshot(); got.Service != 2*time.Millisecond || got.GateWait != 0 {
+			t.Fatalf("charged a one-second GC stop to the player: %+v", got)
+		}
+	})
+}
 
 func TestGCParkWaitObservesNewExecutionLease(t *testing.T) {
 	rt := NewRuntime(dbstore.NewStore())

@@ -149,9 +149,15 @@ func (s *Scope) Idle() (busy func()) {
 		// The permit was available to other work. Charge neither service
 		// nor quantum to this owner for the retry wait. Gate waits are
 		// reported separately and do not include this interval.
-		if !s.started.IsZero() {
-			s.started = s.started.Add(time.Since(waiting))
-		}
+		s.ExcludeWait(time.Since(waiting))
+	}
+}
+
+// ExcludeWait removes a stop from the owner's service and quantum without
+// lending the reservation or counting the stop as a commit gate wait.
+func (s *Scope) ExcludeWait(d time.Duration) {
+	if s != nil && !s.started.IsZero() {
+		s.started = s.started.Add(d)
 	}
 }
 

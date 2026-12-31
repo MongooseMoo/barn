@@ -1,4 +1,7 @@
 <!-- codex-stop: 01a2c820-a325-7210-8f8a-8fdcd7b26218 -->
+- [ ] Push performance further and repeat the comparison.
+- [ ] Push the changes and open the goodput PR.
+- [ ] Check CI and merge the PR.
 - [x] Identify the cause with matched workload comparisons. | Evidence: A failed master run in WSL reproduced all 553 quota failures at the delivery fork. Isolated permit and sweep comparisons, four failing regression cases and the node2 pair below distinguish backlog, sweep cost and command throughput. The fraction of the original slowdown attributable to each is uncertain.
 - [x] Fix the verified problems and cover them with regressions. | Evidence: Store, live sweep, command completion and scheduler regressions passed, including 25 repetitions of the admission cases. See the measurements for remaining backlogs and the invalid direct workload.
 - [x] Make before/after measurement easy and verify the results. | Evidence: The local and cluster commands ran against the pinned files. The runner emitted medians on valid pairs, retained failures and returned 1 for invalid comparisons.
@@ -129,6 +132,10 @@ The two direct 16-player runs are in /tmp/gp1230/rotated.
 
 The first direct 16-player run with periodic rotation finished at 907/s and 245.49 ms p99.9 with zero failures, 6,720 completed deliveries and 576 overdue (565 for #249). The earlier direct run failed 1,075 commands and had 4,257 completions, 3,178 overdue. Max intervening grants since startup went from 46,516 to 15,954. These two windows had 15 sweep attempts each and none completed. In the repeat with rotation, the maximum gap was 21,172 grants.
 
+### Parked service
+
+At engine/task_slice_hooks.go line 74 a sweep stopped the CPU clock but left admission running. TestGCParkDoesNotChargeService measured 1.002 s of service for 2 ms of work and a one-second handshake. Subtract the parked interval from the scope clock just like the idle interval, without lending another permit. This also preserves the quantum on return.
+
 ## Next step
 
-Local implementation and measurement are complete. A longer series that includes completed sweeps would establish how often the backlog recurs. Retain the failed cohorts separately. No push, PR, merge or deployment.
+Investigate the remaining delays under sustained load, repeat the comparison, publish and merge. Keep failed cohorts separate.

@@ -17,21 +17,23 @@ import (
 // parkForGC blocks a slice's VM at its tick checkpoint while a sweep holds a
 // handshake. The VM is recorded under s.mu, after its last mutation, so the
 // sweep reading it under s.mu sees a complete VM.
-func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) {
+func (s *Runtime) parkForGC(taskID int64, machine *vm.VM) time.Duration {
 	if !s.gcHandshake.Load() {
-		return
+		return 0
 	}
+	start := time.Now()
 	s.mu.Lock()
 	release := s.gcRelease
 	if release == nil {
 		s.mu.Unlock()
-		return
+		return 0
 	}
 	s.gcParked[taskID] = machine
 	s.notifyGCLeaseChangeLocked()
 	s.mu.Unlock()
 	defer machine.Task.PauseCPUExecution()()
 	<-release
+	return time.Since(start)
 }
 
 // yieldForGC records a VM that waits at its tick checkpoint for its next turn.
