@@ -1,6 +1,6 @@
 <!-- codex-stop: 01a2c820-a325-7210-8f8a-8fdcd7b26218 -->
 - [ ] Push performance further and repeat the comparison.
-- [ ] Push the changes and open the goodput PR.
+- [x] Push the changes and open the goodput PR. | Evidence: https://github.com/MongooseMoo/barn/pull/2699 opened on explore/goodput-dec30 targeting master.
 - [ ] Check CI and merge the PR.
 - [x] Identify the cause with matched workload comparisons. | Evidence: A failed master run in WSL reproduced all 553 quota failures at the delivery fork. Isolated permit and sweep comparisons, four failing regression cases and the node2 pair below distinguish backlog, sweep cost and command throughput. The fraction of the original slowdown attributable to each is uncertain.
 - [x] Fix the verified problems and cover them with regressions. | Evidence: Store, live sweep, command completion and scheduler regressions passed, including 25 repetitions of the admission cases. See the measurements for remaining backlogs and the invalid direct workload.
@@ -11,11 +11,19 @@
 
 # Goal
 
-Explore the goodput drop, isolate and repair its causes, and simplify repeat measurements.
+Explore the goodput drop, isolate and repair its causes, simplify repeat measurements, push performance further and merge the PR.
 
 ## State
 
-Final matched comparison in .tmp/gp-rotated on node2, one pair of runs with 1 then 16 players. The two builds used identical fixture pins, profile and settings. No measured command failed on either build.
+PR #2699 is open. The parked-service change passed five repetitions of the focused engine and admission tests. The dedicated Goodput series is pending. The preceding successful master series (52863949976) had a five-run median 409 and 849/s, 102.32 ms p99 and 536.60 ms p99.9 at 16 players. The next (52916758863) failed 1,354 commands in sample one.
+
+Job 1333, .tmp/gp-park, alternating base/head/head/base on node2, produced 494/619/519/783 successful commands per second at 16 with zero failures. Medians of the two runs per build went from 638.5 to 569/s (-10.9%), p50 16.38 to 20.72 ms, p99 160.44 to 133.17 ms, p99.9 1100.78 to 690.80 ms and overdue deliveries 1768.5 to 315.5. One player went from 387.5 to 343.5/s. None of the 30 attempts at 16 reached the sweep barrier. The two builds did different maintenance work. The client exited while the job was pending. Recovered all four logs and results.json with matching SHA256.
+
+At 16 players directly in WSL for 120 seconds on those binaries, master failed 16,589 commands (1,500 retained quota details), completed 7,336 deliveries and left 4,924 overdue. The branch passed at 640/s with 19,887 deliveries, 956 overdue and 59 attempts to pause, all unsuccessful. The failed master cohort is invalid for speed comparisons. See /tmp/gp1230/sustained-{head,base}.txt.
+
+The default Java 17 could not run the pinned checker (class version 65). The first Java 21 process stopped during seed 412. Both are retained. The rerun in /tmp/gp1230/elle-park21-rerun passed six histories on Temurin 21 with 40 rounds each, 2 reserved retries per seed, 7/12/9 hot renewals and no checker errors.
+
+Matched comparison before the parked-service change in .tmp/gp-rotated on node2, one pair of runs with 1 then 16 players. The two builds used identical fixture pins, profile and settings. No measured command failed on either build.
 
 | Players | Metric | Unchanged master | Fixed |
 | --- | --- | ---: | ---: |
@@ -136,6 +144,12 @@ The first direct 16-player run with periodic rotation finished at 907/s and 245.
 
 At engine/task_slice_hooks.go line 74 a sweep stopped the CPU clock but left admission running. TestGCParkDoesNotChargeService measured 1.002 s of service for 2 ms of work and a one-second handshake. Subtract the parked interval from the scope clock just like the idle interval, without lending another permit. This also preserves the quantum on return.
 
+### Retry priority during collection
+
+In /tmp/gp1230/park-diagnose, 14 of 14 sweeps gave up and 542,451 WAIF entries waited with the oldest queued for 220 s. Nine reports included tasks waiting for another retry. At engine/task_slice_hooks.go line 70 the VM ignored the park request for the entire retry, while other writers waited for it. The reserved-retry case of TestGCParkDoesNotChargeService failed to park. Release the advisory key reservation only for a GC handshake, keeping exclusive-gate owners running and preserving validation. Both cases passed 20 repetitions. The private --diagnose log now includes the queue size and recent blocking tasks.
+
+The first 16-player direct run in /tmp/gp1230/release-park reported 847/s, zero command failures, 6,645 completed deliveries and 256 overdue. Five of 14 sweep attempts gave up, 1,920.41 ms of sweep service and 1,990.85 ms stopped. The earlier diagnostic run had extra instrumentation so the two rates do not isolate the fix.
+
 ## Next step
 
-Investigate the remaining delays under sustained load, repeat the comparison, publish and merge. Keep failed cohorts separate.
+Follow the updated PR through its five-run series, isolation checks and merge queue.

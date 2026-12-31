@@ -152,7 +152,10 @@ to start directly at 16 players, or keep the series order of 1 then 16 in the
 same world. The default is five rounds. Use `--runs 1` for a single observation.
 These comparisons do not wait for the series runner's idle threshold.
 Use `--diagnose` for a separate run with task timelines, stale reads and
-scheduler turns in the private logs. Those probes change the cost of a run.
+scheduler turns in the private logs. Look for `deferred sweep queue at end`
+and `deferred sweep blocked` to see pending work and tasks that were still
+running when recent sweep attempts timed out. Those probes change the cost
+of a run.
 
 The private output directory contains one log per sample and `results.json`
 with binary hashes, rates, latency through p99.9, event delivery counts and

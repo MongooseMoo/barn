@@ -1634,7 +1634,7 @@ return session.connection == p && equal(p.gmcp_session, session) && equal($telne
 		measStart := time.Now()
 		runWindow(measure, true)
 		elapsed := time.Since(measStart)
-		reportTurns(t, s)
+		reportTurns(t, s, measStart)
 		service.end(t, s)
 		physicsBacklog("at end")
 		if finalizationOracleEnabled {
@@ -2081,10 +2081,17 @@ func logWaitCounters(t *testing.T, before, after waitCounters, holds []GateHold)
 		latStr(time.Duration(p1.TotalNS-p0.TotalNS-reach)), latStr(time.Duration(reach)), p1.GaveUp-p0.GaveUp)
 }
 
-func reportTurns(t *testing.T, rt *Runtime) {
+func reportTurns(t *testing.T, rt *Runtime, since time.Time) {
 	kinds, ended := rt.Turns()
 	if kinds == nil {
 		return
+	}
+	report := rt.PauseReport()
+	t.Logf("deferred sweep queue at end: %+v", report.Queue)
+	for _, pause := range report.Recent {
+		if pause.Kind == PauseSweep && pause.GaveUp && !pause.At.Before(since) {
+			t.Logf("deferred sweep blocked at %s: %+v", pause.At.Sub(since), pause.Running)
+		}
 	}
 	for n, kind := range slowestTurns(kinds) {
 		if n == 12 {

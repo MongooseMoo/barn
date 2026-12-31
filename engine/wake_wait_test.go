@@ -13,6 +13,11 @@ import (
 )
 
 func TestGCParkDoesNotChargeService(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testGCParkService(t, nil) })
+	t.Run("reserved retry", func(t *testing.T) { testGCParkService(t, new(dbstore.RetryGuard)) })
+}
+
+func testGCParkService(t *testing.T, guard *dbstore.RetryGuard) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := new(Runtime)
 		running := NewTask(17, 0, 1000, 1)
@@ -22,10 +27,25 @@ func TestGCParkDoesNotChargeService(t *testing.T) {
 		running.BeginCPUExecution()
 		defer running.EndCPUExecution()
 		scope.Start()
+		slice.commitControl.Retry = guard
+		machine := &vm.VM{Task: &running.State}
+		slice.preemptVM(machine)
+		if slice.commitControl.Retry != guard {
+			t.Fatal("ordinary tick dropped retry priority")
+		}
 		time.Sleep(time.Millisecond)
 		release := rt.requestGCHandshake()
-		time.AfterFunc(time.Second, release)
-		slice.preemptVM(&vm.VM{Task: &running.State})
+		parked := false
+		time.AfterFunc(time.Second, func() {
+			rt.mu.Lock()
+			parked = rt.gcParked[running.ID] == machine
+			rt.mu.Unlock()
+			release()
+		})
+		slice.preemptVM(machine)
+		if slice.commitControl.Retry != nil || !parked {
+			t.Fatal("sweep could not park the VM free of retry reservations")
+		}
 		time.Sleep(time.Millisecond)
 		scope.Finish()
 		if got := controller.Snapshot(); got.Service != 2*time.Millisecond || got.GateWait != 0 {
