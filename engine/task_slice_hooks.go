@@ -71,7 +71,7 @@ func (slice *taskSliceExecution) preemptVM(machine *vm.VM) {
 		return
 	}
 	if slice.commitControl.Retry != nil {
-		if !slice.runtime.gcHandshake.Load() {
+		if !slice.runtime.gcHandshake.Load() || !slice.runtime.sweepMayInterruptRetry() {
 			return
 		}
 		// An expensive retry can outlast the handshake. Let writers that

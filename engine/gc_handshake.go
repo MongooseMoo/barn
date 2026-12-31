@@ -14,6 +14,18 @@ import (
 // checkpoint (the preempt hook), where the owner goroutine blocks keeping its
 // VM, transaction and lease, so the VM is not being mutated and can be walked.
 
+// A protected retry can keep an expensive sweep from parking all VMs.
+// Give it time to finish before taking away its priority again. Amortize
+// the last sweep at cheapGCSweep per interval, measured from its start:
+// missed handshakes never move this deadline. Ordinary VMs still park
+// every time, so a sweep can proceed sooner if no retry stands in its way.
+func (s *Runtime) sweepMayInterruptRetry() bool {
+	s.lifecycle.Mu.Lock()
+	last, cost := s.lifecycle.LastGCSweep, s.lifecycle.LastGCCost
+	s.lifecycle.Mu.Unlock()
+	return cost <= cheapGCSweep || time.Since(last)/(gcSweepInterval/cheapGCSweep) >= cost
+}
+
 // parkForGC blocks a slice's VM at its tick checkpoint while a sweep holds a
 // handshake. The VM is recorded under s.mu, after its last mutation, so the
 // sweep reading it under s.mu sees a complete VM.

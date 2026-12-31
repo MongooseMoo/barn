@@ -17,6 +17,33 @@ func TestGCParkDoesNotChargeService(t *testing.T) {
 	t.Run("reserved retry", func(t *testing.T) { testGCParkService(t, new(dbstore.RetryGuard)) })
 }
 
+func TestExpensiveGCSweepAllowsReservedRetryToFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := new(Runtime)
+		rt.lifecycle.LastGCSweep = time.Now()
+		rt.lifecycle.LastGCCost = 6 * cheapGCSweep
+		running := NewTask(17, 0, 1000, 1)
+		slice := taskSliceExecution{runtime: rt, task: running, executionCtx: task.NewContext()}
+		guard := new(dbstore.RetryGuard)
+		slice.commitControl.Retry = guard
+		machine := &vm.VM{Task: &running.State}
+		running.BeginCPUExecution()
+		defer running.EndCPUExecution()
+		for i := 1; i <= 6; i++ {
+			time.Sleep(gcSweepInterval)
+			release := rt.requestGCHandshake()
+			time.AfterFunc(maintenanceBarrierPatience, release)
+			slice.preemptVM(machine)
+			if i < 6 && slice.commitControl.Retry != guard {
+				t.Fatalf("discarded retry priority at sweep interval %d", i)
+			}
+		}
+		if slice.commitControl.Retry != nil {
+			t.Fatal("retries can postpone an expensive sweep indefinitely")
+		}
+	})
+}
+
 func testGCParkService(t *testing.T, guard *dbstore.RetryGuard) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := new(Runtime)
