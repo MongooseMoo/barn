@@ -24,12 +24,20 @@ class ComparisonTests(unittest.TestCase):
         (self.root / "config.json").write_text(json.dumps(config))
 
     @patch("bench_goodput.sys.platform", "linux")
-    @patch("bench_goodput.subprocess.check_output", return_value="revision\n")
+    @patch("bench_goodput.subprocess.check_output")
     def test_wsl_reads_windows_and_linux_worktrees(self, read):
         for location, git in (("C:/barn/.git/worktrees/base", "git.exe"), ("/home/barn/.git/worktrees/base", "git")):
             (self.root / ".git").write_text("gitdir: " + location)
+            read.side_effect = ["revision\n", b""]
             self.assertEqual(bench.revision(self.root), "revision")
-            read.assert_called_with([git, "rev-parse", "HEAD"], cwd=self.root, text=True)
+            read.assert_any_call([git, "rev-parse", "HEAD"], cwd=self.root, text=True)
+            read.assert_called_with([git, "status", "--porcelain", "--untracked-files=normal"], cwd=self.root)
+
+    @patch("bench_goodput.subprocess.check_output")
+    def test_revision_marks_local_changes(self, read):
+        for change in (b" M engine/mongoose_real_bench_test.go\n", b"M  engine/runtime.go\n", b"?? engine/new.go\n"):
+            read.side_effect = ["revision\n", change]
+            self.assertEqual(bench.revision(self.root), "revision-dirty")
 
     def test_series_defaults_and_diagnostic_override(self):
         normal = Namespace(runs=None, levels=None, diagnose=False)

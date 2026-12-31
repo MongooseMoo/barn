@@ -37,7 +37,9 @@ def revision(source):
     git = "git"
     if sys.platform == "linux" and link.is_file() and re.match(rb"gitdir: [A-Za-z]:[/\\]", link.read_bytes()):
         git = "git.exe"
-    return subprocess.check_output([git, "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    head = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    changes = subprocess.check_output([git, "status", "--porcelain", "--untracked-files=normal"], cwd=source)
+    return head + "-dirty" if changes else head
 
 
 def series(args):
@@ -62,11 +64,14 @@ def build(args, stage, pins, settings):
         if source is None:
             continue
         print(f"Building {side} from {source}", flush=True)
+        rev = revision(source)
         binary = stage / "bin" / side / "barn.test"
         binary.parent.mkdir(parents=True)
         env = dict(os.environ, GOOS="linux", GOARCH="amd64", CGO_ENABLED="0")
         subprocess.run(["go", "test", "-c", "-o", str(binary), "./engine"], cwd=source, env=env, check=True)
-        builds[side] = dict(revision=revision(source), sha256=digest(binary))
+        if rev != revision(source):
+            raise RuntimeError(f"{source} changed revision or working tree status during the build")
+        builds[side] = dict(revision=rev, sha256=digest(binary))
     config = dict(builds=builds, settings=settings, levels=args.levels.split(","), runs=args.runs,
                   hashes=[sha for _, sha in pins])
     (stage / "bin" / "config.json").write_text(json.dumps(config, indent=2))

@@ -162,6 +162,10 @@ Dedicated series 52920558773 before releasing retry priority passed all five mea
 
 Keep the two persistent root traversals distinct. In db/store/store_reachability.go, directory anonymous holders can contribute WAIF roots but do not seed persistent anonymous reachability.
 
-The retry release and private diagnostic changes are on PR #2699. Slurm 1335 compares GitHub's merge candidate with master after #2698, which changed database retry behavior. The detached benchmark directories gp-merged-2699 and gp-master-1230 pin that comparison. Follow the updated PR through its five-run series, isolation checks and merge queue.
+The retry release and corrected private diagnostics are on PR #2699. Slurm 1335 compares GitHub's merge candidate with master after #2698, which changed database retry behavior. The detached benchmark directories gp-merged-2699 and gp-master-1230 pin that comparison. Subsequent changes affect reporting, the script and documentation. Follow the latest five-run series, job 1335 and the merge queue.
+
+The final-report sample built before the report change was committed. scripts/bench_goodput.py:revision recorded the parent revision without distinguishing local edits. Keep the binary hash, mark staged, unstaged or untracked changes with -dirty and check for revision or clean/dirty transitions during compilation. The regression failed with a bare revision and passed after the fix. All six runner tests passed and Windows and WSL marked the changed tree dirty. Repeat from a clean checkout.
+
+The corrected report in /tmp/gp1230/final-report/out/head-1.txt recorded 840/s, 0 failed, 37 uncaught, 6,140 deliveries completed and 540 overdue at 16 players. Of those, 537 were order-held for principal 249, queue owner 36. The other three awaited a readier. 89 deliveries for 249 finished, with combined wall 27.419 s including waits. Ten of 14 sweeps succeeded. Preserve order and check this player's running work.
 
 The 16-player CPU profile /tmp/gp1230/retry.cpu recorded 672/s, zero failures, 2,485.61 ms stopped and 6 of 15 attempts abandoned. Across setup and measurement, 16.47 CPU seconds sampled under flushDeferredGCBarrier included 7.10 seconds in persistentAnonymousReachability and 6.94 seconds in PersistentWaifRootSet. Both visit WAIF values. Preserve the different root semantics if reducing these scans.

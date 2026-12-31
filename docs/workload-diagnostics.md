@@ -158,8 +158,10 @@ running when recent sweep attempts timed out. Those probes change the cost
 of a run.
 
 The private output directory contains one log per sample and `results.json`
-with binary hashes, rates, latency through p99.9, event delivery counts and
-total deferred GC sweep service in milliseconds for each measured window.
+with source revisions, binary hashes, rates, latency through p99.9, event
+delivery counts and total deferred GC sweep service in milliseconds for each
+measured window. A `-dirty` suffix flags staged, unstaged or untracked changes.
+Use clean checkouts for comparisons you want to reproduce from Git.
 Newer harnesses also report the count and total time reaching each sweep
 barrier and stopped there, including retained history scans that precede
 the service timer. These totals count pauses filed during the window,
