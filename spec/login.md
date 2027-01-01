@@ -2,7 +2,7 @@
 
 ## Overview
 
-Player connections go through authentication before entering the command loop. The login system is entirely MOO-programmable via hooks on `#0`.
+Player connections go through authentication before entering the command loop. The login system is entirely MOO-programmable via hooks on the connection's listener object, which is `#0` for the listeners made from the command line.
 
 ---
 
@@ -26,45 +26,44 @@ New Connection → Unlogged → Logged In → Disconnected
 
 ### 2.1 Command Routing
 
-All input from unlogged connections goes to `do_login_command` on the
-connection's listener object (`#0` for the default listener), run with
+Every input line from an unlogged connection, blank ones included, calls
+`do_login_command` on the connection's listener object, run with
 `player` set to the connection's negative object number, `args` set to the
-line's words and `argstr` set to the line:
+line's words and `argstr` set to the line. Out-of-band lines (§5.5) do not. A
+new accepted connection gets one empty line first.
 
 ```moo
 <listener>:do_login_command(@words)
 ```
 
 **Return value:**
-- Player object (`#N`): Login successful, associate connection with this player
-- `0` or negative: Login failed, connection remains unlogged
+- A valid object with the player flag: the connection logs in as that player
+- Anything else: the connection stays unlogged. The value is not reported
 
-**Note:** Some servers also support returning a string to send to the connection, but this is not required. Barn treats non-player, non-zero returns as login failure.
+The return value counts only if the call finishes without suspending. A
+`do_login_command` that suspends, for example in `read()`, logs the connection
+in with `switch_player()` (§8.2).
 
 ### 2.2 Example Login Verb
 
 ```moo
-// #0:do_login_command
-{conn, line} = args;
-if (index(line, "connect ") == 1)
-    // Parse "connect username password"
-    parts = $string_utils:explode(line);
-    if (length(parts) >= 3)
-        player = $login:authenticate(parts[2], parts[3]);
-        if (valid(player))
-            return player;  // Success!
-        endif
-    endif
-    notify(conn, "Invalid username or password.");
+"#0:do_login_command";
+if (length(args) == 3 && args[1] == "connect")
+  "connect username password";
+  who = $login:authenticate(args[2], args[3]);
+  if (valid(who))
+    return who;
+  endif
+  notify(player, "Invalid username or password.");
 endif
-return 0;  // Stay unlogged
+return 0;
 ```
 
 ### 2.2a Trusted Proxy Prelude
 
 A connection is from a trusted proxy when its IP address appears (as a string)
-in the `trusted_proxies` server option list, looked up on the listener's
-`server_options`, falling back to `$server_options` (ToastStunt
+in the `trusted_proxies` server option list, looked up through the listener
+(`server.md` §5.3; ToastStunt
 `is_trusted_proxy`, server.cc). Every login-phase line from a trusted proxy is
 inspected before `do_login_command` runs (`do_login_task`, tasks.cc). This is a
 per-line check, not a first-bytes handshake: a PROXY line sent seconds after
@@ -96,12 +95,14 @@ not in `trusted_proxies` are passed to `do_login_command` unchanged.
 
 ### 2.3 Timeout
 
-Unlogged connections timeout after `connect_timeout` seconds (default: 300).
+An accepted connection that has not logged in is closed once it has sent no
+input for `connect_timeout` seconds (default: 300; `server.md` §5.3). Each
+input line starts the time again.
 
 On timeout:
-1. `#0:user_disconnected(connection)` called if `do_login_command` was ever invoked for this connection
-2. Connection closed
-3. Timeout message sent (implementation-defined)
+1. `user_disconnected(connection)` is called on the listener object
+2. The `timeout_msg` message is sent (`server.md` §5.4)
+3. The connection is closed
 
 ---
 
@@ -111,22 +112,27 @@ When `do_login_command` returns a valid player object:
 
 ### 3.1 Simple Login (New Connection)
 
-1. Associate connection with player object
-2. Call `user_created(player)` on the listener if the player's object number
+1. Associate connection with player object. Input lines still waiting from an
+   earlier connection of the player are discarded
+2. Send `create_msg` or `connect_msg` (`server.md` §5.4)
+3. Call `user_created(player)` on the listener if the player's object number
    is above the highest object number that existed before the
    `do_login_command` call (the player was created during login); otherwise
    `user_connected(player)`. A recycled number reused by `recreate()` is below
    that maximum, so it gets `user_connected`.
-3. Enter command loop
+4. Enter command loop
 
 ### 3.2 Reconnection (Player Already Connected)
 
 If player is already connected elsewhere:
 
-1. Boot existing connection (send disconnect message, close socket)
-2. Associate new connection with player
-3. Call `#0:user_reconnected(player)`
-4. Enter command loop
+1. Associate new connection with player
+2. Send `redirect_from_msg` to the old connection and `redirect_to_msg` to the new one
+3. Close the old connection. `user_disconnected` is not called for it
+4. If both connections came through the same listener object, call
+   `user_reconnected(player)`. Otherwise call `user_client_disconnected(player)`
+   on the old listener object, then `user_connected(player)` on the new one
+5. Enter command loop
 
 ---
 
@@ -145,16 +151,19 @@ Which hook runs for each event:
 | Login as a player created during the login | `user_created` |
 | Login as a player already connected through the same listener | `user_reconnected` |
 | Login as a player already connected through another listener | `user_client_disconnected` on the old listener, then `user_connected` on the new one |
-| `switch_player(old, new)` where `new` is connected | `user_reconnected` (with or without `silent`) |
-| `switch_player(old, new)` where `new` is not connected | `user_disconnected(old)`, then `user_connected(new)` (with or without `silent`) |
-| `switch_player` of an unlogged connection | `user_connected(new)` |
+| `switch_player(old, new)` where `new` is connected | `user_reconnected(new)` (with or without `silent`); no hook for `old` |
+| `switch_player(old, new)` where `new` is not connected and `old` is a player | `user_disconnected(old)`, then `user_connected(new)` (with or without `silent`) |
+| `switch_player` of an unlogged connection | `user_connected(new)`, or `user_reconnected(new)` if `new` was connected |
 | `boot_player()` (logged in or not) | `user_disconnected` |
+| No login within `connect_timeout` | `user_disconnected` |
 | Client closes the connection (logged in or not) | `user_client_disconnected` |
+| The player object is recycled | none |
+| Server shutdown | `user_disconnected`, at the next startup (`server.md` §4.1) |
 
 ### 4.1 user_connected
 
 ```moo
-#0:user_connected(player)
+<listener>:user_connected(player)
 ```
 
 **Called:** After successful login for a fresh connection.
@@ -167,7 +176,7 @@ Which hook runs for each event:
 ### 4.2 user_reconnected
 
 ```moo
-#0:user_reconnected(player)
+<listener>:user_reconnected(player)
 ```
 
 **Called:** When player reconnects while already connected (replaces old connection).
@@ -179,7 +188,7 @@ Which hook runs for each event:
 ### 4.3 user_disconnected
 
 ```moo
-#0:user_disconnected(player)
+<listener>:user_disconnected(player)
 ```
 
 **Called:** When the server closes the connection (`boot_player()`, an
@@ -195,44 +204,156 @@ table above).
 
 ### 4.4 Hook Errors
 
-Errors in lifecycle hooks are logged to server log (implementation-defined format: may include traceback, error message, hook name) but do not abort the operation. The connection proceeds normally. MOO code cannot check hook execution status - errors are visible only in server log.
+An uncaught error in a lifecycle hook is handled like any other
+(`server.md` §7.2): `#0:handle_uncaught_error` is called, and unless it handles
+the error the traceback is sent to the player. The connection proceeds normally.
 
 ---
 
 ## 5. Command Loop
 
-Once logged in, input is parsed and dispatched:
+Once logged in, each input line is a command. The server handles it in this
+order:
+
+1. A line equal to the connection's flush command (default `.flush`, in any
+   case) discards the lines that are waiting and reports them (`builtins/network.md` §3.2)
+2. An out-of-band line goes to `do_out_of_band_command` (§5.5)
+3. If a task is waiting in `read()` on the connection, the line is its result.
+   Otherwise, with the `hold-input` option set, the line waits
+4. After `.program` (§5.4) the line is verb code, up to a line with only `.`
+5. Intrinsic commands (§5.4)
+6. The listener object's `do_command(@words)`, with `argstr` set to the whole
+   line as typed (a first `"`, `:` or `;` is not replaced, §5.1). If it returns
+   a true value, suspends, or ends with an error, the command is finished
+7. The command verb (§5.1, §5.2)
+
+A line with no words is ignored after step 4.
+
+If an output prefix or suffix is set (§5.4), the prefix is sent before step 6 and
+the suffix when the command's task finishes or first suspends.
 
 ### 5.1 Parsing
 
+Leading spaces are skipped. A first character `"`, `:` or `;` is replaced by
+`say `, `emote ` or `eval `. The line is split into words at spaces; a
+part in double quotes belongs to one word, spaces included, and a backslash makes the next
+character ordinary. The first word is the verb.
+
 ```
-command     → verb rest
-            → verb dobj rest
+command     → verb
+            → verb dobj
+            → verb prep iobj
             → verb dobj prep iobj
 ```
 
+The first preposition found after the verb, reading from left to right, divides
+the rest: the words before it are `dobjstr`, those after it `iobjstr`. Without a
+preposition all of them are `dobjstr`. Case does not matter. At one position the
+phrases are tried in the order of this table, so `off of` is read as `off`, with
+`of` left in `iobjstr`:
+
+| Prepositions |
+|---|
+| `with` / `using` |
+| `at` / `to` |
+| `in front of` |
+| `in` / `inside` / `into` |
+| `on top of` / `on` / `onto` / `upon` |
+| `out of` / `from inside` / `from` |
+| `over` |
+| `through` |
+| `under` / `underneath` / `beneath` |
+| `behind` |
+| `beside` |
+| `for` / `about` |
+| `is` |
+| `as` |
+| `off` / `off of` |
+
+`dobjstr` and `iobjstr` are matched to objects without regard to case:
+
+| Text | Object |
+|------|--------|
+| empty | `#-1` (`$nothing`) |
+| `#N` | The object, if it is valid |
+| `me` | The player |
+| `here` | The player's location |
+| otherwise | An object in the player's contents or the location's contents, by its `name` or an element of its `aliases` |
+| no match, or `#N` that is not valid | `#-3` (`$failed_match`) |
+| more than one match | `#-2` (`$ambiguous_match`) |
+
+A full name match is preferred over a match of the beginning of a name; only
+matches of the better kind are counted.
+
 ### 5.2 Dispatch
 
-1. Parse command line
-2. Find matching verb on dobj, player's location, or player
-3. Create foreground task
-4. Execute verb with context variables set
+1. Look for a verb whose name matches the first word and whose argument
+   specification matches `dobj`, the preposition and `iobj`
+   (`builtins/verbs.md` §4) on, in order: the player, the player's location,
+   `dobj`, `iobj`. Inherited verbs count
+2. If there is none, call `huh` on the player's location, or on the player if the
+   `player_huh` server option is true (`server.md` §5.3)
+3. If that does not exist either, send `I couldn't understand that.`
+
+The verb runs in a foreground task.
 
 ### 5.3 Context Variables
 
 | Variable | Value |
 |----------|-------|
 | `player` | The connected player object |
-| `this` | Object the verb is defined on |
-| `caller` | Object that called this verb |
-| `verb` | Verb name as string |
-| `args` | Argument list |
-| `argstr` | Original argument string |
+| `this` | Object the verb was found on (player, location, `dobj` or `iobj`), which may be a descendant of the one that defines it |
+| `caller` | The player |
+| `verb` | The command word as typed |
+| `args` | List of the words after the verb |
+| `argstr` | Text after the verb |
 | `dobj` | Direct object |
 | `dobjstr` | Direct object string |
 | `iobj` | Indirect object |
 | `iobjstr` | Indirect object string |
-| `prepstr` | Preposition string |
+| `prepstr` | Preposition as typed |
+
+### 5.4 Intrinsic Commands
+
+The server handles these commands itself. The `intrinsic-commands` connection
+option turns them off (`builtins/network.md` §6.1). All but `.program` must be
+typed in capitals.
+
+| Command | Effect |
+|---------|--------|
+| `PREFIX TEXT`, `OUTPUTPREFIX TEXT` | Send TEXT as a line before the output of each command. Without TEXT, send nothing |
+| `SUFFIX TEXT`, `OUTPUTSUFFIX TEXT` | The same after the output of each command |
+| `.program OBJECT:VERB` | Replace the code of a verb. Only for programmers; for others the line is an ordinary command. May be shortened to `.pr` |
+
+`.program` answers `Now programming NAME:VERB.  Use "." to end.` and takes the
+following lines as code. At the line `.` it sends any compile errors and
+`N error(s).`, then `Verb programmed.` or `Verb not programmed.` If it cannot
+start it answers with one of:
+
+- `Usage:  .program object:verb` (not exactly one argument)
+- `You must specify a verb; use the format object:verb.`
+- `I don't see "X" here.`, `I don't know which "X" you mean.` or `"X" is not a valid object.`
+- `That object does not have that verb definition.`
+- `Permission denied.` (the player may not write the verb)
+
+If the verb or its object is gone when the code ends, it answers
+`That verb appears to have disappeared ...` or `That object appears to have disappeared ...`.
+
+### 5.5 Out-of-Band Input
+
+A line that begins with `#$#` (`OUT_OF_BAND_PREFIX`) is out-of-band, before and
+after login. It calls the listener object's `do_out_of_band_command(@words)` with
+`argstr` set to the line, even while `hold-input` is set or a task is waiting in
+`read()`. Telnet commands from the client are delivered the same way, as a
+binary string: the commands completed by one network read are joined in one
+string, which is delivered after the text lines of that read.
+
+A line that begins with `#$"` (`OUT_OF_BAND_QUOTE_PREFIX`) has those three
+characters removed and is then ordinary input, even if the rest begins with
+`#$#`.
+
+With the `disable-oob` connection option set, both kinds are ordinary input and
+keep their prefix.
 
 ---
 
@@ -241,17 +362,16 @@ command     → verb rest
 ### 6.1 notify()
 
 ```moo
-notify(player, message [, no_flush])
+notify(conn, message [, no_flush [, no_newline]])
 ```
 
-Sends message to player's connection.
+Sends message to a connection. See `builtins/network.md` §2.1.
 
 ### 6.2 Output Buffering
 
-Output is buffered and flushed:
-- At end of task
-- When buffer exceeds `max_queued_output` limit from server_options (default: 65536 bytes)
-- On explicit flush (if supported)
+Output is queued during a task and written when the server next does network
+I/O. The queue holds `max_queued_output` bytes (default: 65536); see
+`server.md` §6.7 for what happens when it is full.
 
 ---
 
@@ -259,7 +379,7 @@ Output is buffered and flushed:
 
 ### 7.1 Voluntary
 
-Player types `@quit` or similar (handled by MOO code calling `boot_player()`).
+The server has no quit command. A database provides one by calling `boot_player(player)`.
 
 ### 7.2 boot_player()
 
@@ -271,17 +391,17 @@ Forcibly disconnects a player.
 
 **Permissions:** Wizard, or player disconnecting self.
 
-**Sequence:**
-1. Send disconnect message to player (implementation-defined default, may be overridden by MOO code)
-2. Call `#0:user_disconnected(player)`
+**Sequence**, after the calling task's run:
+1. Call `user_disconnected(player)` on the listener object
+2. Send the `boot_msg` message (`server.md` §5.4)
 3. Close connection
 
 ### 7.3 Connection Lost
 
-If network connection drops:
-1. Detect on next I/O attempt
-2. Call `#0:user_disconnected(player)`
-3. Clean up connection state
+If the client closes the connection or it fails:
+1. The server finds out at its next network I/O on the connection
+2. It calls `user_client_disconnected(player)` on the listener object
+3. Input lines already received are still processed (`server.md` §6.4)
 
 ---
 
@@ -289,10 +409,10 @@ If network connection drops:
 
 ### 8.1 Same Player
 
-Most servers allow only one connection per player. On reconnection:
-- Old connection is booted
+The server keeps at most one connection per player. When a player logs in again:
+- Old connection is closed
 - New connection takes over
-- `user_reconnected` called (not `user_connected`)
+- `user_reconnected` is called if both use the same listener object (§3.2)
 
 ### 8.2 Connection Switching
 
@@ -303,53 +423,6 @@ even when called from a `do_login_command` that is still running (for example,
 one suspended in `read()` or `yin()`). Whether a queued input line runs as a
 login line or a command is decided when it runs, from the connection's player
 at that moment: once `switch_player()` has moved the connection to a player,
-its next line is a command. See `builtins/tasks.md` for the builtin itself.
-
----
-
-## 9. Go Implementation Notes
-
-### 9.1 Connection Representation
-
-Each connection needs:
-- Network socket/channel
-- Player object ID (0 if unlogged)
-- Input buffer
-- Output buffer
-- Connection time
-- Last activity time
-
-### 9.2 Goroutine Model
-
-```go
-// Per-connection goroutine
-func handleConnection(conn net.Conn) {
-    c := &Connection{socket: conn}
-
-    // Unlogged phase
-    for !c.loggedIn {
-        line := c.readLine()
-        player := callDoLoginCommand(c, line)
-        if player > 0 {
-            c.player = player
-            c.loggedIn = true
-        }
-    }
-
-    // Notify login
-    callUserConnected(c.player)
-
-    // Command loop
-    for {
-        line := c.readLine()
-        dispatchCommand(c.player, line)
-    }
-}
-```
-
-### 9.3 Graceful Shutdown
-
-On server shutdown, all connections should:
-1. Receive shutdown message
-2. Have `user_disconnected` called
-3. Be closed cleanly
+its next line is a command. Whatever the connection of `new` was, it is closed
+at once; the hooks (§4) run after the calling task's run. Without `silent`, the
+messages of §3 are sent at once. See `builtins/network.md` §1.6 for the builtin itself.

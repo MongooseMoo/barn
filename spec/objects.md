@@ -814,4 +814,4 @@ To be usable, a database needs:
 1. **`#0`** with a `do_login_command` verb that returns a player object.
    The server logs a connection in only when it does.
 2. **A wizard object**, to use the wizard-only builtins. If there is none, the
-   server's emergency mode can make one (`spec/server.md` §10).
+   server's emergency mode can make one (`spec/server.md` §9).

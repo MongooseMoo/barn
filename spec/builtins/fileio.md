@@ -260,10 +260,3 @@ A handle is a buffered stdio stream; the buffer is the file's `st_blksize` when 
 - After a read error `file_readline` reports "End of file" until a rewind
   (`file_readlines`, `file_grep` and `file_count_lines` rewind).
 - A write after a read on an `r+` handle goes where the read stopped.
-
----
-
-## 10. Barn
-
-On Windows, where `\` also separates components, Barn additionally refuses a name whose `..\`
-would leave `files/`.

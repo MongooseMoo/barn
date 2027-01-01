@@ -2,7 +2,7 @@
 
 ## Overview
 
-A MOO server manages object persistence, player connections, and task execution. This spec defines the required behaviors, not implementation details.
+A MOO server manages object persistence, player connections, and task execution. This spec defines what the server does outside any one task: startup, the main loop, checkpoints, shutdown, server options, connections and listeners. Login and command input are in [login.md](login.md), tasks in [tasks.md](tasks.md).
 
 ---
 
@@ -10,12 +10,20 @@ A MOO server manages object persistence, player connections, and task execution.
 
 ### 1.1 Initialization Order
 
-1. Load database from disk
-2. Initialize network listeners (create sockets, bind ports, but do not accept yet)
-3. Call `#0:do_start_script` for each startup script option (§1.3), then
-   `#0:server_started()` (no arguments)
-4. Begin accepting connections on initialized listeners
-5. Enter main loop
+1. Read the command line (§8) and open the log file
+2. Create the command line's listeners: create sockets and bind ports, but do
+   not accept yet. If none can be created the server exits with status 1
+3. Load the database from the input file (§7.3)
+4. Load the server options (§5.3) and set `#0.maxint` and `#0.minint` (§5.1)
+5. Call `#0:do_start_script` for each startup script option (§1.3)
+6. Run emergency mode if `-e` was given (§9)
+7. Start listening. If no listener can, the server exits with status 1
+8. Call `user_disconnected` for each connection that was open when the database
+   was written (§4.1)
+9. Call `#0:server_started()`, set the checkpoint timer, and enter the main loop
+
+Clients can connect from step 7, but the server handles no connection and no
+input before the main loop.
 
 No queued task runs before `#0:server_started()` has returned: a forked task
 restored from the database that is already overdue at load runs after
@@ -27,7 +35,7 @@ restored from the database that is already overdue at load runs after
 #0:server_started()
 ```
 
-**Called:** Once, after database loaded, before connections accepted.
+**Called:** Once, after the database is loaded, before any connection is handled.
 
 **Purpose:** Initialize runtime state, start background tasks, log startup.
 
@@ -36,15 +44,19 @@ does not affect startup. Task context: `server.md` §5.2a.
 
 ### 1.3 Startup Scripts
 
-The launch options `-c LINE` / `--start-line LINE` and `-f FILE` /
+The command-line options `-c LINE` / `--start-line LINE` and `-f FILE` /
 `--start-script FILE` each call `#0:do_start_script(...)` before
-`#0:server_started()`, in the order the options were given. A start line is
+`#0:server_started()`. Each option counts once: when it is repeated, its last
+value is used. With both, the script file goes first if an `-f` comes before
+any `-c`, otherwise the line goes first. A start line is
 passed as one argument string (`args == {LINE}`); a start-script file is
 passed as one argument per line, blank lines included (`"first line\n\nlast
-line\n"` gives `{"first line", "", "last line"}`). The arguments are passed
+line\n"` gives `{"first line", "", "last line"}`). Characters that are not
+printable are dropped. The arguments are passed
 as data: the server never executes them as code, and if `do_start_script` is
 missing or not executable nothing runs. The hook's outcome does not affect
-startup.
+startup; it is logged as `SCRIPT: => VALUE`, `SCRIPT: *Aborted*` or
+`SCRIPT: *Suspended*`. A script file that cannot be read makes the server panic.
 
 ---
 
@@ -52,20 +64,24 @@ startup.
 
 ### 2.1 Responsibilities
 
-The server continuously:
-1. Accept new connections
-2. Process incoming commands
-3. Run ready tasks (scheduled, resumed, forked)
-4. Send output to players
-5. Handle checkpoints when requested
-6. Clean up disconnected/recycled players
+The server repeats these steps:
+1. Act on SIGUSR1 and SIGUSR2 (§4.3)
+2. Collect garbage, if `run_gc()` was called, more than `GC_ROOTS_LIMIT` (2000)
+   possible roots are waiting, or a checkpoint is due
+3. Checkpoint when one was requested (§3), and report a finished one
+4. Recycle anonymous objects and WAIFs that are no longer referenced
+5. Read input, write output and accept connections
+6. Run one ready task
+7. Close connections that timed out, were booted, or belong to recycled
+   players, and call the hooks of `switch_player()` (§6.4)
 
 ### 2.2 Task Scheduling
 
 Tasks run cooperatively:
 - One task runs until it suspends, completes, or exceeds limits
-- Scheduler picks next ready task (implementation-defined: FIFO, priority, or other)
-- Forked tasks run after their delay expires
+- At most one task runs in each pass of the main loop. The next one comes from
+  the queue that has used the least time; see [tasks.md](tasks.md) §11
+- Forked and suspended tasks become ready when their delay expires
 - Tasks with identical expiry times are scheduled in creation order
 
 ---
@@ -76,9 +92,9 @@ Tasks run cooperatively:
 
 | Method | Description |
 |--------|-------------|
-| Timer | Periodic interval (configurable) |
+| Timer | Every `dump_interval` seconds (§5.3). The option is read when the timer is set: at startup and at each checkpoint |
 | Builtin | `dump_database()` called |
-| Signal | External signal (implementation-defined) |
+| Signal | SIGUSR2, unless `#0:handle_signal` handles it (§4.3) |
 
 ### 3.2 Checkpoint Hooks
 
@@ -99,11 +115,18 @@ Tasks run cooperatively:
 
 ### 3.3 Semantics
 
-- Checkpoints persist all objects, properties, verbs, and queued tasks
-- Checkpoint must be atomic (write to temp file, rename)
-- Server continues running during checkpoint
-- Database consistency during checkpoint is implementation-defined (may use copy-on-write, fork, or snapshot)
-- If checkpoint fails, server continues (does not abort)
+- Checkpoints persist all objects, properties, verbs, and queued tasks, and the
+  list of open connections
+- The checkpoint is written to `<output db>.#N#`. When it is complete the
+  output file is removed and the new file renamed to take its place, so the
+  output file is never partly written but for a moment may not exist. The input
+  file is never changed
+- A forked child process writes the file, so it holds the state at the moment
+  of the fork while the server goes on running. Builds with
+  `UNFORKED_CHECKPOINTS` (default off) write it in the server process, which
+  waits
+- `#0:checkpoint_finished` is called when the child process has ended
+- If a checkpoint fails, it is abandoned and the server continues
 
 ---
 
@@ -113,26 +136,36 @@ Tasks run cooperatively:
 
 Triggered by:
 - `shutdown([message])` builtin
-- OS termination signal (SIGTERM, SIGINT equivalent)
+- SIGTERM or SIGINT (§4.3)
 
 **Sequence:**
-1. Run `#0:shutdown_started(message)` if defined
-2. Stop accepting new connections
-3. Notify connected players (message parameter from shutdown(), or default implementation-defined message)
-4. Flush final checkpoint
-5. Close all connections
-6. Exit cleanly
+1. The running task and the current pass of the main loop finish
+2. Log `SHUTDOWN: TEXT` and send `*** Shutting down: TEXT ***` to every
+   connection, whatever its listener's `print-messages` setting
+3. Write what output the connections accept, then close connections and listeners
+4. Write a final dump of the database as in §3.3. If writing it fails, the server
+   waits 60 seconds and tries again; if the file cannot be opened or renamed, the
+   server logs that and exits without the dump
+5. Exit with status 0
+
+No MOO code runs during shutdown: there is no shutdown hook, and neither the
+checkpoint hooks nor the disconnection hooks are called. The dump records the
+connections that were open. The next server to load it calls
+`user_disconnected(player)` for each, on the listener object it came from,
+before `#0:server_started()`.
 
 ### 4.2 Panic Shutdown
 
 Triggered by:
-- `panic([message])` builtin (wizard only)
+- `shutdown(message, 1)` (wizard only)
+- SIGHUP, SIGILL, SIGQUIT, SIGSEGV or SIGBUS (§4.3)
 - Unrecoverable internal error
 
 **Sequence:**
-1. Log error with stack trace if available
-2. Attempt emergency database dump (best-effort: try to write current state, may be partial or incomplete)
-3. Exit immediately (non-zero status)
+1. Log `PANIC: MESSAGE` and the running task's traceback
+2. Send `*** Shutting down: server panic ***` to every connection and close the network
+3. Write a dump to `<output db>.PANIC`
+4. Abort (SIGABRT)
 
 **No hooks called during panic.**
 
@@ -156,36 +189,67 @@ Toast installs these handlers (`server.cc` `setup_signals`, `network.cc`
 
 ## 5. System Object (#0)
 
-### 5.1 Required Properties
+### 5.1 Properties
+
+The server uses these properties if they exist:
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `server_options` | OBJ | Server configuration object (see §5.3) |
-| `maxint` | INT | Maximum integer value |
-| `minint` | INT | Minimum integer value |
+| `maxint` | INT | Set by the server at startup to the maximum integer value |
+| `minint` | INT | Set by the server at startup to the minimum integer value |
 
-### 5.2 Required Verbs
+### 5.2 Verbs
 
-| Verb | Signature | When Called |
+The server calls these verbs if they exist and are executable. All are
+optional; a missing one counts as returning 0.
+
+Always on `#0`:
+
+| Verb | Arguments | When Called |
 |------|-----------|-------------|
-| `server_started` | `()` | After DB load, before connections |
-| `checkpoint_started` | `()` | Before checkpoint begins |
-| `checkpoint_finished` | `(success)` | After checkpoint completes |
-| `user_connected` | `(player)` | Player successfully logged in |
-| `user_disconnected` | `(player)` | Player connection closed |
-| `user_reconnected` | `(player)` | Player reconnected (same object) |
-| `do_login_command` | `(player, command)` | Pre-login command processing |
+| `do_start_script` | lines | At startup, for `-c` and `-f` (§1.3) |
+| `server_started` | none | After DB load, before connections (§1.2) |
+| `checkpoint_started` | none | Before checkpoint begins (§3.2) |
+| `checkpoint_finished` | `success` | After checkpoint completes (§3.2) |
+| `handle_signal` | signal name | On SIGUSR1 or SIGUSR2 (§4.3) |
+| `handle_uncaught_error` | `code, message, value, stack, traceback` | A task ends with an uncaught error (§7.1) |
+| `handle_task_timeout` | `resource, stack, traceback` | A task runs out of ticks or seconds (§7.1) |
+| `handle_lagging_task` | `stack, seconds` | A task ran for `task_lag_threshold` seconds or more |
+| `bf_<name>` | the builtin's arguments | In place of a protected builtin ([builtins/server.md](builtins/server.md) §2.4) |
+
+On the listener object of the connection, which is `#0` for the listeners made
+from the command line:
+
+| Verb | Arguments | When Called |
+|------|-----------|-------------|
+| `do_login_command` | the line's words | Input before login ([login.md](login.md) §2) |
+| `do_blank_command` | none | Blank line before login from a trusted proxy ([login.md](login.md) §2.2a) |
+| `do_command` | the line's words | Input after login, before the server looks for a command verb ([login.md](login.md) §5) |
+| `do_out_of_band_command` | the line's words | Out-of-band input ([login.md](login.md) §5.5) |
+| `user_created` | `player` | Login as a player created during the login |
+| `user_connected` | `player` | Player successfully logged in |
+| `user_reconnected` | `player` | Player logged in again on the same listener |
+| `user_disconnected` | `player` | The server closed the connection |
+| `user_client_disconnected` | `player` | The client closed the connection |
 
 ### 5.2a Server Hook Task Context
 
 Every hook the server itself calls (`server_started`, `checkpoint_started`,
-`checkpoint_finished`, the connection hooks, `handle_signal`, ...) runs as a
-fresh server task whose frame is: `this` = the object the hook is called on,
-`caller == #-1`, `player` = the hook's subject (`#-1` for `server_started` and
-the checkpoint hooks; the player or connection for connection hooks),
+`checkpoint_finished`, the connection hooks, `handle_signal`, ...) runs with
+this frame: `this` = the object the hook is called on,
+`caller == #-1`, `player` = the hook's subject (`#-1` for `server_started`,
+`do_start_script`, `handle_signal` and
+the checkpoint hooks; the player or connection for connection hooks; the
+task's player for the `handle_uncaught_error`, `handle_task_timeout` and
+`handle_lagging_task` hooks),
 `args` = the hook's arguments, `argstr == ""`, `dobj == #-1`, `dobjstr == ""`,
 `prepstr == ""`, `iobj == #-1`, `iobjstr == ""`, `task_perms()` = the hook
-verb's owner, `caller_perms() == #-1`, and `callers() == {}`.
+verb's owner, `caller_perms() == #-1`, and `callers() == {}`. For the input
+hooks (`do_login_command`, `do_blank_command`, `do_command`,
+`do_out_of_band_command`) `argstr` is the input line. Each hook is a fresh task
+except the three error hooks, which belong to the task that failed or lagged;
+see [tasks.md](tasks.md) §10.3.
 
 The hook's outcome does not change what the server does next for
 `server_started` and the checkpoint hooks: returning true or false, raising an
@@ -198,23 +262,74 @@ successful checkpoint.
 
 `#0.server_options` holds an object whose properties are the server options
 (an option is looked up as a property on that object; if `#0.server_options`
-is not a valid object, every option takes its default). An option of the
-wrong type reads as its default. Some options are cached and need
+is not a valid object, every option takes its default). An option that is
+absent takes its default. An INT or FLOAT option of another type reads as its
+default, except where the table says otherwise; an option marked flag
+may have any type and counts as its truth value.
+
+Options marked "listener" are looked up through the connection's listener
+object instead: if that object has a `server_options` property (its own or
+inherited), the option is read only from the object there, otherwise from
+`#0.server_options`.
+
+Options marked "cached" need
 `load_server_options()` to take effect (see `builtins/server.md` §2.3); the rest
 are read when used:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `bg_ticks` | INT | 30000 | Background task tick limit |
-| `bg_seconds` | INT | 3 | Background task time limit |
-| `fg_ticks` | INT | 60000 | Foreground task tick limit |
-| `fg_seconds` | INT | 5 | Foreground task time limit |
-| `max_stack_depth` | INT | 50 | Maximum call stack depth |
-| `connect_timeout` | INT | 300 | Seconds before unlogged connection times out |
+| `bg_ticks` | INT | 30000 | Background task tick limit (below 100 acts as 100) |
+| `bg_seconds` | INT | 3 | Background task time limit (below 1 acts as 1) |
+| `fg_ticks` | INT | 60000 | Foreground task tick limit (below 100 acts as 100) |
+| `fg_seconds` | INT | 5 | Foreground task time limit (below 1 acts as 1) |
+| `max_stack_depth` | INT | 50 | Maximum call stack depth (below 50 acts as 50) |
+| `task_lag_threshold` | FLOAT | 5.0 | Seconds a task may run before the server logs it and calls `#0:handle_lagging_task` (below 0.1: never) |
+| `queued_task_limit` | INT | none | Most forked and suspended tasks a player may have. A `queued_task_limit` property on the player comes first |
+| `connect_timeout` | INT | 300 | Seconds before unlogged connection times out. Listener. Zero, a negative value, or another type: never |
 | `dump_interval` | INT | 3600 | Seconds between automatic checkpoints (a value below 60 acts as 3600) |
 | `max_queued_output` | INT | 65536 | Output queue capacity in bytes (cached; a positive value below 2048 acts as 2048) |
+| `default_flush_command` | STR | `".flush"` | Initial `flush-command` of a new connection; `""` or another type: none |
 | `outbound_connect_timeout` | INT | 5 | Seconds an `open_network_connection()` connect may take |
-| `trusted_proxies` | LIST | none | IP address strings whose pre-login `PROXY` lines are honored (see `login.md` §2.2a) |
+| `trusted_proxies` | LIST | none | IP address strings whose pre-login `PROXY` lines are honored (see `login.md` §2.2a). Listener |
+| `no_name_lookup` | INT | 0 | If nonzero, addresses are not resolved to host names |
+| `player_huh` | flag | 0 | Call `huh` on the player instead of the location ([login.md](login.md) §5.2). The default is the compile option `PLAYER_HUH` |
+| `max_string_concat` | INT | 64537861 | Longest string, in bytes, that the string-building operations may make (cached) |
+| `max_list_value_bytes` | INT | 64537861 | Largest list, in bytes (cached) |
+| `max_map_value_bytes` | INT | 64537861 | Largest map, in bytes (cached) |
+| `max_concat_catchable` | flag | 0 | If true, exceeding one of these three limits raises `E_QUOTA` that the task can catch; otherwise the task is aborted as if out of seconds (cached) |
+| `include_rt_vars` | flag | 0 | Add each frame's variables to the stacks given to the error hooks (cached) |
+| `protect_<builtin>` | flag | 0 | Protect a builtin function (cached; [builtins/server.md](builtins/server.md) §2.4) |
+| `protect_<property>` | flag | 0 | Protect a built-in property (cached; [builtins/properties.md](builtins/properties.md) §6) |
+| `support_numeric_verbname_strings` | flag | 0 | Accept a verb's number given as a string |
+| `max_background_threads` | INT | 20 | Most background calls that may be queued at once |
+| `curl_timeout`, `curl_max_timeout`, `curl_max_response_bytes` | INT | 60, 300, 10485760 | See [builtins/network.md](builtins/network.md) §4.1 |
+| `json_max_parse_depth` | INT | 1000 | Nesting limit for parsed JSON |
+| `file_io_max_files` | INT | 256 | Most files open at once |
+| `sqlite_max_handles` | INT | 20 | Most SQLite databases open at once |
+| `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (below 100 acts as 100) |
+
+`max_string_concat`, `max_list_value_bytes` and `max_map_value_bytes` have a
+minimum of 1021; zero or a negative value, or one above the compiled limit,
+acts as the compiled limit.
+
+### 5.4 Connection Messages
+
+The server sends these messages to a connection if its listener's
+`print-messages` setting is true, as it is for listeners made from the command
+line. Each text is an option looked up through the listener (§5.3). The value
+is a STR, or a LIST of STR to send several lines; an empty list, or a value of
+another type, sends nothing.
+
+| Option | Default | Sent |
+|--------|---------|------|
+| `connect_msg` | `*** Connected ***` | At login, before `user_connected` |
+| `create_msg` | `*** Created ***` | At login as a player created during the login, before `user_created` |
+| `redirect_from_msg` | `*** Redirecting connection to new port ***` | To the old connection of a player who logs in again |
+| `redirect_to_msg` | `*** Redirecting old connection to this port ***` | To the new connection of a player who logs in again |
+| `boot_msg` | `*** Disconnected ***` | After `boot_player()` |
+| `timeout_msg` | `*** Timed-out waiting for login. ***` | When `connect_timeout` ends |
+| `recycle_msg` | `*** Recycled ***` | When the connected player object was recycled |
+| `server_full_msg` | `*** Sorry, but the server cannot accept any more connections right now.` and `*** Please try again later.` | When a connection is refused for lack of file descriptors |
 
 ---
 
@@ -226,27 +341,42 @@ are read when used:
 Connect → Unlogged → Logged In → Disconnected
 ```
 
+Each new connection, accepted or outbound, gets the next unused negative object
+number, starting at `#-2` and counting down. Numbers are not reused while the
+server runs.
+
 ### 6.2 Unlogged Connections
 
 New connections start unlogged:
-- Commands routed to `#0:do_login_command(conn, line)`
-- Login verb returns player object on success
-- Timeout if no login within `connect_timeout` seconds
+- An accepted connection gets one empty input line to begin with, so the login
+  verb can send a welcome
+- Each input line calls `do_login_command(@words)` on the listener object ([login.md](login.md) §2)
+- The login verb returns a player object on success
+- The connection is closed when it has sent no input for `connect_timeout` seconds
 
 ### 6.3 Logged-In Connections
 
 After successful login:
-- `#0:user_connected(player)` called
+- `user_connected(player)`, `user_created(player)` or `user_reconnected(player)` called on the listener object
 - Commands parsed and dispatched to verbs
 - Output sent via `notify(player, message)`
 
 ### 6.4 Disconnection
 
-When connection closes:
-- `#0:user_disconnected(player)` called
-- Pending output discarded
-- Associated foreground tasks are killed
-- Associated background tasks continue running (implementation may allow configuration via server_options)
+| Cause | Hook on the listener object | Message (§5.4) |
+|-------|------|---------|
+| The client closes the connection, or it fails | `user_client_disconnected(player)` | none |
+| `boot_player(player)` | `user_disconnected(player)` | `boot_msg`, after the hook |
+| No login within `connect_timeout` | `user_disconnected(connection)` | `timeout_msg`, after the hook |
+| The player object was recycled | none | `recycle_msg` |
+| Another connection logs in as the player | see [login.md](login.md) §4 | `redirect_from_msg` |
+| Server shutdown | none until the next startup (§4.1) | §4.1 |
+
+When a connection closes:
+- The server tries once to write the output still queued; the rest is discarded
+- Running, forked and suspended tasks of the player are not affected
+- Input lines already received stay in the queue and are processed
+- A task waiting in `read()` on the connection gets `E_INVARG` once no input is left
 
 ### 6.5 Input Line Limit
 
@@ -266,220 +396,122 @@ boundaries therefore follow network reads, not the client's writes. Text
 already pending from before binary mode was enabled is kept and delivered as
 the prefix of the next binary input.
 
+### 6.7 Input and Output Queues
+
+Input is split into lines at CR, LF or CR LF. Characters that are not printable
+ASCII are dropped, except tab. Backspace and DEL delete the character before
+them (builds with `INPUT_APPLY_BACKSPACE`, the default). Telnet commands are
+taken out of the line and delivered as out-of-band input
+([login.md](login.md) §5.5). When a connection has more than
+`MAX_QUEUED_INPUT` (65536) bytes of input waiting, the server stops reading
+from it until less than half of that is left.
+
+Output is queued and written when the main loop next does network I/O, so it is
+sent after the task's current run, not during it. When a line would take the
+queue past `max_queued_output`, the server first writes what the client
+accepts. If that is not enough, the oldest queued lines are discarded, and the
+client is later sent `>> Network buffer overflow: N lines of output to you have
+been lost <<`. `notify()` can refuse the line instead
+([builtins/network.md](builtins/network.md) §2.1).
+
+### 6.8 TLS
+
+Builds with `USE_TLS` (the default) can accept TLS connections, on the ports
+given with `--tls-port` or on a `listen()` listener with the `"TLS"` option. The
+certificate and key come from that option map, else from `--tls-cert` and
+`--tls-key`, else from the compiled defaults
+`/etc/letsencrypt/live/fullchain.pem` and `/etc/letsencrypt/live/privkey.pem`.
+A listener's own certificate and key are read when a connection is accepted;
+if they cannot be used, the connection is closed and the error logged. The
+server's own certificate and key are read at startup. If they cannot be used the
+error is logged, the server starts all the same, and TLS handshakes fail on
+listeners that have no certificate of their own.
+
 ---
 
-## 7. Network Listeners
+## 7. Error Handling
 
-### 7.1 Listener Protocols
+### 7.1 Task Errors
 
-Barn listeners support four native protocols:
+A task that ends with an uncaught error calls `#0:handle_uncaught_error`, and
+one that runs out of ticks or seconds calls `#0:handle_task_timeout`. Unless the
+hook returns a true value or suspends, the traceback is sent to the task's
+player with `notify()`. This is the same for foreground and background tasks;
+if the player is not connected the traceback is lost. See
+[tasks.md](tasks.md) §12.
 
-| Protocol | Transport | Input Model |
-|----------|-----------|-------------|
-| `tcp` | TCP byte stream | Telnet-style line input |
-| `tls` | TLS over TCP | Telnet-style line input |
-| `ws` | WebSocket over HTTP | Message input |
-| `wss` | WebSocket over HTTPS/TLS | Message input |
+### 7.2 Hook Errors
 
-Startup listener specs and the MOO `listen()` builtin use the same listener
-representation. The `-port N` startup option is shorthand for one
-`tcp://:N` listener.
+An error in a server hook (`server_started`, `checkpoint_finished`, etc.) is
+handled as in §7.1, with the hook's `player` (§5.2a) as the player. The server
+continues as if the hook had returned.
 
-### 7.2 Listener Options and Descriptors
+### 7.3 Database Corruption
 
-`listen(object, port, [options])` accepts an optional map for extended
-listener options:
+If the input file cannot be opened, the server prints its usage text and exits
+with status 1. If the database cannot be loaded, it logs the error and exits
+with status 1, before it starts listening.
 
-| Key | Type | Applies To | Description |
-|-----|------|------------|-------------|
-| `protocol` | STR | all | `tcp`, `tls`, `ws`, or `wss`; default is `tcp` |
-| `path` | STR | `ws`, `wss` | HTTP request path; default is `/` |
-| `certificate` | STR | `tls`, `wss` | TLS certificate file path |
-| `key` | STR | `tls`, `wss` | TLS private key file path |
-| `print-messages` | INT | all | Whether listener connect/full/refuse messages are printed |
+---
 
-The canonical listener descriptor is:
+## 8. Command Line
 
-| Protocol | Descriptor Returned by `listen()` |
-|----------|-----------------------------------|
-| `tcp` | INT port |
-| `tls` | MAP with `protocol` and `port` |
-| `ws` | MAP with `protocol`, `port`, and `path` |
-| `wss` | MAP with `protocol`, `port`, and `path` |
-
-The canonical descriptor identifies exactly one listener. `unlisten()` accepts
-the canonical descriptor. For compatibility, `unlisten(port)` means
-`unlisten(["protocol" -> "tcp", "port" -> port])`.
-
-`listeners([find])` returns a list of maps with these fields for every protocol:
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `object` | OBJ | Listener object that owns login processing |
-| `port` | INT | Bound local port |
-| `protocol` | STR | `tcp`, `tls`, `ws`, or `wss` |
-| `path` | STR | WebSocket path, or empty string for non-WebSocket listeners |
-| `print-messages` | INT | Listener message flag |
-| `ipv6` | INT | Nonzero when the listener is IPv6 |
-| `interface` | STR | Bound interface text |
-| `TLS` | INT | Nonzero for `tls` and `wss` |
-
-`listeners(find)` accepts a listener object, a legacy integer port, or a
-canonical descriptor map.
-
-### 7.3 WebSocket HTTP Semantics
-
-For `ws` and `wss`, only requests whose path exactly equals the listener path
-are eligible for upgrade. Matching is byte-for-byte after the HTTP server has
-parsed the path. Query strings are ignored for path matching. Path matching is
-case-sensitive. No prefix matching is performed.
-
-Clients without an `Origin` header and clients whose origin host matches the
-listener request host are accepted by default. A listener URL can allow
-additional browser origins with repeatable `origin` parameters.
-Client-supplied forwarding headers such as
-`Forwarded`, `X-Forwarded-For`, and `X-Real-IP` are ignored by connection
-metadata unless a future trusted-proxy option explicitly enables them.
-WebSocket connections use the normal initial login command even when the peer
-address is on the listener's TCP trusted-proxy list.
-
-A non-WebSocket HTTP request to a WebSocket listener receives `426 Upgrade
-Required` and does not create a Barn connection. A WebSocket upgrade request for
-the wrong path receives `404 Not Found` and does not create a Barn connection.
-
-### 7.4 WebSocket Connection Metadata
-
-After a successful WebSocket upgrade, the connection enters the normal Barn
-connection lifecycle. The listener object owns `do_login_command()` and the
-same login, reconnect, disconnect, and notifier hooks used by TCP and TLS.
-
-`connection_name(player, 0)` keeps the legacy format:
-
-```moo
-"port <listen-port> from <remote-host>, port <remote-port>"
+```
+moo [options] input-db output-db [port]
 ```
 
-For `connection_info(player)`, `source_port` is the accepting listener's local
-port and destination address fields are derived from the HTTP request's remote
-socket address. The `protocol` field remains the IP family string (`IPv4` or
-`IPv6`) for compatibility; listener protocol is reported through `listeners()`.
+The database is read from `input-db` and written to `output-db`. With fewer than
+two names the server prints its usage text and exits with status 1. The last
+argument, a bare port number, adds a port as `-p` does.
 
-### 7.5 WebSocket Input Framing
+| Option | Description |
+|--------|-------------|
+| `-v`, `--version` | Print the version and exit with status 1 |
+| `-h`, `--help` | Print the usage text and exit with status 1 |
+| `-e`, `--emergency` | Start in emergency mode (§9). Not together with `-f` or `-c` |
+| `-l FILE`, `--log FILE` | Write the log to FILE instead of standard error |
+| `-f FILE`, `--start-script FILE` | Pass FILE's lines to `#0:do_start_script` (§1.3) |
+| `-c LINE`, `--start-line LINE` | Pass LINE to `#0:do_start_script` (§1.3) |
+| `-m`, `--clear-move` | Read every saved `last_move` as 0, give new objects 0, and record no moves during this run. Objects from a database format older than 15, which saves no `last_move`, keep the empty map |
+| `-w TYPE`, `--waif-type TYPE` | Type number that the input database uses for WAIFs, when it differs |
+| `-p PORT`, `--port PORT` | Listen on PORT. May be repeated. Default 7777 (`DEFAULT_PORT`) when no port of either kind is given |
+| `-t PORT`, `--tls-port PORT` | Listen for TLS connections on PORT. May be repeated |
+| `-4 ADDR`, `--ipv4 ADDR` | Address for IPv4 listeners |
+| `-6 ADDR`, `--ipv6 ADDR` | Address for IPv6 listeners |
+| `--no-ipv6` | Make no IPv6 listeners. Otherwise each port gets an IPv4 and an IPv6 listener |
+| `-r FILE`, `--tls-cert FILE` | TLS certificate (§6.8) |
+| `-k FILE`, `--tls-key FILE` | TLS private key (§6.8) |
+| `-o`, `--outbound` | Enable outbound connections |
+| `-O`, `--no-outbound` | Disable outbound connections. The default is the compile option `OUTBOUND_NETWORK` (on) |
+| `-i DIR`, `--file-dir DIR` | Directory for the file functions. Default `files/` |
+| `-x DIR`, `--exec-dir DIR` | Directory for `exec()`. Default `executables/` |
 
-Text framing is the default. One complete WebSocket text message is one MOO input line. The message payload
-is delivered without adding or requiring CRLF framing.
-
-Text messages containing `\r` or `\n` are invalid input. The server closes the
-WebSocket with a policy/protocol error and does not split the payload into
-multiple MOO commands.
-
-Binary WebSocket messages are invalid input. The server closes the WebSocket
-with an unsupported-data or policy/protocol error and does not expose the bytes
-to MOO code.
-
-Valid UTF-8 text payloads may contain high-byte Unicode code points. Invalid
-UTF-8 text payloads are invalid input and close the WebSocket before the
-payload is delivered.
-
-WebSocket ping and pong control frames are transport-level events. They do not
-surface as MOO input, do not affect idle command text, and do not call login or
-command verbs.
-
-Client close frames close the Barn connection and trigger the normal disconnect
-lifecycle. Server-initiated disconnects send a WebSocket close frame when the
-connection is still writable, then close the underlying connection.
-
-The `connect_timeout` server option applies after a successful WebSocket
-upgrade. A connection that remains unlogged past the timeout is closed like an
-unlogged TCP or TLS connection.
-
-### 7.6 WebSocket Output Framing
-
-In text mode, each logical output line is one WebSocket text
-message. TCP/TLS newline bytes are not appended to the WebSocket payload.
-
-`notify(player, message, no_flush, no_newline)` keeps its TCP/TLS meaning for
-byte-stream transports. For WebSocket transports, `no_newline` is ignored
-because WebSocket output is message-framed, not newline-framed. The `no_flush`
-argument still buffers output; flushing sends each buffered logical message as
-its own WebSocket text message.
-
-Out-of-band lines beginning with `#$#` are application text on WebSocket
-connections. They are sent and received as ordinary text messages and are not
-implemented as WebSocket control frames.
-
-The `flush-command` connection option is matched against a complete incoming
-WebSocket text message. When it matches, held commands are flushed exactly as
-they are for TCP/TLS.
-
-The `binary` connection option does not change the selected WebSocket framing.
-
-### 7.7 Telnet over WebSocket
-
-A WebSocket listener URL with `framing=telnet`, such as
-`ws://127.0.0.1:8765/?framing=telnet`, sends binary WebSocket messages. It accepts
-binary and UTF-8 text messages as one byte stream. Telnet commands and line
-terminators can span messages and one message can carry multiple commands.
-
-The byte stream follows TCP listener semantics, including telnet out-of-band
-input, CRLF output, `no_newline`, and the MOO `binary` connection option.
-Each WebSocket message is limited to 1 MiB. The listener's origin policy,
-connection metadata, and login and disconnect hooks use the same rules as text
-WebSockets.
+The listeners made from the command line have `#0` as their object and print
+connection messages.
 
 ---
 
-## 8. Error Handling
+## 9. Emergency Mode
 
-### 8.1 Task Errors
+With `-e` the server reads commands from standard input before it starts
+listening. Code runs with the permissions of the first wizard in the database;
+if there is none, the first valid object is made a wizard.
 
-Unhandled errors in tasks:
-- Foreground: Error message sent to player via notify()
-- Background: Error logged to server log (implementation-defined: file, stderr, logging system), task aborts silently
+| Command | Effect |
+|---------|--------|
+| `;EXPR` | Evaluate an expression and print `=> VALUE` |
+| `;;CODE` | Run statements and print the value returned. With nothing after `;` or `;;`, the code is read from the next lines, up to a line with only `.` |
+| `program OBJECT:VERB` | Read new code for a verb, up to a line with only `.` |
+| `list OBJECT:VERB` | Print a verb's code |
+| `disassemble OBJECT:VERB` | Print a verb's compiled form |
+| `debug` | Toggle the `d` flag for evaluated code |
+| `wizard #N` | Run later commands as wizard `#N`, or as the first wizard if `#N` is not one |
+| `continue` | Leave emergency mode and start the server |
+| `quit` | Write the database and exit with status 0 |
+| `abort` | Exit with status 1 without writing the database |
+| `help`, `?` | Describe the commands |
 
-### 8.2 Hook Errors
-
-Errors in server hooks (`server_started`, `checkpoint_finished`, etc.):
-- Logged but do not abort server
-- Server continues with default behavior
-
-### 8.3 Database Corruption
-
-If database cannot be loaded:
-- Log error
-- Exit with non-zero status
-- Do not start network listeners
-
----
-
-## 9. Go Implementation Notes
-
-### 9.1 Natural Mappings
-
-| MOO Concept | Go Idiom |
-|-------------|----------|
-| Main loop | `for { select { ... } }` |
-| Shutdown signal | `context.Context` cancellation |
-| Checkpoint trigger | Channel send |
-| Connection handling | Goroutine per connection |
-| Task scheduling | Goroutine + scheduler |
-| Graceful shutdown | `sync.WaitGroup` for cleanup |
-
-### 9.2 Atomicity
-
-Use `os.Rename` for atomic checkpoint (write temp, rename).
-
-### 9.3 Signals
-
-Use `signal.Notify` for OS signals, with the observable behavior of §4.3.
-
----
-
-## 10. Differences from ToastStunt
-
-This spec intentionally omits:
-- Fork-based checkpointing (Go can checkpoint in-process or via goroutine)
-- C++ memory management details
-- Platform-specific networking
-
-The spec defines **observable behavior**, not implementation.
+Code that fails prints `=> *Aborted*` after its traceback, and code that
+suspends prints `=> *Suspended*`. Forked and suspended tasks do not run until
+emergency mode ends. End of input does not end it: the server goes on reading
+empty lines until it is killed.
