@@ -341,7 +341,9 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	}
 	if result.Error == types.E_INVARG && ctx.RuntimeOptions.JSONDiagnostics {
 		message := parser.reason
-		if message == "" {
+		if parser.duplicateKey {
+			message = formatJSONDiagnostic("parse error: client cancelled parse via callback return value", strVal.Str())
+		} else if message == "" {
 			message = jsonDiagnostic(&in.dec, text, strVal.Str())
 		}
 		return types.Raise(types.NewErr(types.E_INVARG), message, types.NewInt(0))
@@ -368,6 +370,7 @@ func (in *jsonInput) release(size int) {
 
 type jsonParser struct {
 	reason                           string
+	duplicateKey                     bool
 	decoder                          *jsontext.Decoder
 	embeddedTypes                    bool
 	maxDepth                         int
@@ -460,6 +463,7 @@ func (p *jsonParser) read() types.Result {
 		// NewMap replaces a repeated key, so a short map means two names collided.
 		m := types.NewMap(pairs)
 		if m.Len() != len(pairs) {
+			p.duplicateKey = true
 			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(m)
@@ -675,7 +679,10 @@ func hexDigit(c byte) (int, bool) {
 // Earlier syntax errors use offset zero, unfinished input uses one.
 func jsonDiagnostic(d *jsontext.Decoder, text, original string) string {
 	tail := strings.TrimLeft(text[d.InputOffset():], " \t\r\n")
-	reason := jsonFailureReason(d, tail)
+	return formatJSONDiagnostic(jsonFailureReason(d, tail), original)
+}
+
+func formatJSONDiagnostic(reason, original string) string {
 	offset := 0
 	if reason == "" {
 		reason, offset = "unknown error", 1
@@ -686,8 +693,10 @@ func jsonDiagnostic(d *jsontext.Decoder, text, original string) string {
 }
 
 func jsonFailureReason(d *jsontext.Decoder, tail string) string {
-	if tail == "" {
-		return ""
+	// YAJL lexes a token before checking whether the current container
+	// accepts it. A bad token can therefore precede a missing separator.
+	if reason, complete := jsonTokenDiagnostic(tail); !complete {
+		return reason
 	}
 	kind, count := d.StackIndex(d.StackDepth())
 	if kind == '{' && count%2 == 1 {
@@ -704,22 +713,38 @@ func jsonFailureReason(d *jsontext.Decoder, tail string) string {
 		}
 		tail = tail[1:]
 	}
-	tail = strings.TrimLeft(tail, " \t\r\n")
-	if tail == "" {
-		return ""
+	if count != 0 {
+		tail = strings.TrimLeft(tail, " \t\r\n")
+		if reason, complete := jsonTokenDiagnostic(tail); !complete {
+			return reason
+		}
 	}
 	if kind == '{' && count%2 == 0 && tail[0] != '"' {
 		return "parse error: invalid object key (must be a string)"
 	}
+	return "parse error: unallowed token at this point in JSON text"
+}
+
+// An incomplete token with no lexical error uses the end-of-input marker.
+func jsonTokenDiagnostic(tail string) (string, bool) {
+	if tail == "" {
+		return "", false
+	}
 	switch tail[0] {
-	case ']', '}', ',', ':':
-		return "parse error: unallowed token at this point in JSON text"
+	case '[', '{', ']', '}', ',', ':':
+		return "", true
 	case 't', 'f', 'n':
-		return "lexical error: invalid string in json text."
+		if strings.HasPrefix(tail, "true") || strings.HasPrefix(tail, "false") || strings.HasPrefix(tail, "null") {
+			return "", true
+		}
+		return "lexical error: invalid string in json text.", false
 	case '"':
 		for i := 1; i < len(tail); i++ {
+			if tail[i] == '"' {
+				return "", true
+			}
 			if tail[i] < ' ' {
-				return "lexical error: invalid character inside string."
+				return "lexical error: invalid character inside string.", false
 			}
 			if tail[i] != '\\' {
 				continue
@@ -732,26 +757,47 @@ func jsonFailureReason(d *jsontext.Decoder, tail string) string {
 				for j := 0; j < 4 && i+1 < len(tail); j++ {
 					i++
 					if _, ok := hexDigit(tail[i]); !ok {
-						return "lexical error: invalid (non-hex) character occurs after '\\u' inside string."
+						return "lexical error: invalid (non-hex) character occurs after '\\u' inside string.", false
 					}
 				}
 			} else if !strings.ContainsRune("\"\\/bfnrt", rune(tail[i])) {
-				return "lexical error: inside a string, '\\' occurs before a character which it may not."
+				return "lexical error: inside a string, '\\' occurs before a character which it may not.", false
 			}
 		}
-		return ""
+		return "", false
 	}
-	if strings.ContainsRune("-0123456789", rune(tail[0])) {
-		part := "minus sign"
-		token, _, _ := strings.Cut(tail, ",")
-		if strings.ContainsAny(token, "eE") {
-			part = "exponent"
-		} else if strings.Contains(token, ".") {
-			part = "decimal point"
+	const missing = "lexical error: malformed number, a digit is required after the "
+	digits := func() bool {
+		start := len(tail)
+		tail = strings.TrimLeft(tail, "0123456789")
+		return len(tail) != start
+	}
+	negative := tail[0] == '-'
+	if negative {
+		tail = tail[1:]
+	}
+	if !digits() {
+		if negative {
+			return missing + "minus sign.", false
 		}
-		return "lexical error: malformed number, a digit is required after the " + part + "."
+		return "lexical error: invalid char in json text.", false
 	}
-	return "lexical error: invalid char in json text."
+	if strings.HasPrefix(tail, ".") {
+		tail = tail[1:]
+		if !digits() {
+			return missing + "decimal point.", false
+		}
+	}
+	if len(tail) > 0 && (tail[0] == 'e' || tail[0] == 'E') {
+		tail = tail[1:]
+		if len(tail) > 0 && (tail[0] == '+' || tail[0] == '-') {
+			tail = tail[1:]
+		}
+		if !digits() {
+			return missing + "exponent.", false
+		}
+	}
+	return "", true
 }
 
 func jsonDescriptors() []Descriptor {
