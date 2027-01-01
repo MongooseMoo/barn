@@ -637,6 +637,10 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 	return nil
 }
 
+// dumpRetryInterval is how long a shutdown or panic dump waits after the file
+// system refused to take it.
+var dumpRetryInterval = 60 * time.Second
+
 // dumpCheckpoint writes a consistent snapshot without invoking checkpoint hooks.
 // Signal shutdown, like MOO server database shutdown, only dumps current state.
 func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode checkpointMode) (resultErr error) {
@@ -662,18 +666,42 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 				return err
 			}
 		}
-		queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
-		activeConnections := append(slices.Clone(s.checkpointedConns), s.connManager.CheckpointConnections()...)
-		if err := checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...); err != nil {
-			return err
+		capture := func() error {
+			queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
+			activeConnections := append(slices.Clone(s.checkpointedConns), s.connManager.CheckpointConnections()...)
+			return checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...)
 		}
 		if mode == checkpointTerminal {
 			// Closing input does not stop already dispatched background tasks.
 			// Keep terminal snapshots protected until durable publication finishes.
-			if err := checkpoint.Serialize(); err != nil {
-				return err
+			write := func() error {
+				if err := capture(); err != nil {
+					return err
+				}
+				if err := checkpoint.Serialize(); err != nil {
+					return err
+				}
+				return checkpoint.Publish()
 			}
-			if err := checkpoint.Publish(); err != nil {
+			// Nothing can save the world once the process is gone, so wait and
+			// try again as Toast does (db_file.cc dump_database).
+			err := write()
+			for refused := (*dbformat.WriteError)(nil); errors.As(err, &refused); {
+				slog.Error("Trying to dump database", slog.Any("err", err))
+				_ = checkpoint.Close()
+				for err != nil {
+					slog.Error(fmt.Sprintf("Waiting %d seconds and retrying dump ...", int(dumpRetryInterval.Seconds())))
+					time.Sleep(dumpRetryInterval)
+					var next checkpointStage
+					if next, err = begin(s.dbPath); err != nil {
+						slog.Error("Opening temporary dump file", slog.Any("err", err))
+					} else {
+						checkpoint = next
+					}
+				}
+				err = write()
+			}
+			if err != nil {
 				return err
 			}
 			if ordinary && s.commitLog != nil {
@@ -681,7 +709,7 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 			}
 			return nil
 		}
-		return nil
+		return capture()
 	}); err != nil {
 		return err
 	}

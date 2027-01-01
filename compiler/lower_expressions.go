@@ -221,6 +221,11 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 		return fmt.Errorf("builtin call compilation requires a builtins registry")
 	}
 	funcID, ok := c.registry[canonicalIdentifier(n.Name)]
+	if !ok && c.unknownCalls {
+		if call, known := c.registry[canonicalIdentifier("call_function")]; known {
+			return c.compileUnknownCall(n, call)
+		}
+	}
 	if !ok {
 		return &UnknownBuiltinError{Name: n.Name, Position: n.Pos}
 	}
@@ -250,6 +255,25 @@ func (c *lowerer) compileBuiltinCall(n *ir.BuiltinCallExpr) error {
 	}
 	c.emitCallBuiltin(funcID, argc)
 
+	return nil
+}
+
+// compileUnknownCall compiles a call to a builtin the server lacks as
+// call_function(name, @args). The name lies below the arguments, which are
+// compiled as the call itself would compile them, so that a task saved while it
+// evaluated one finds its operands in the layout.
+func (c *lowerer) compileUnknownCall(n *ir.BuiltinCallExpr, callFunction int) error {
+	c.emitConstant(types.NewList([]types.Value{types.NewStr(n.Name)}))
+	argc, err := c.compileCallArgs(n.Args)
+	if err != nil {
+		return err
+	}
+	if argc != 0xFF {
+		c.emit(bytecode.OP_MAKE_LIST)
+		c.emitByte(argc)
+	}
+	c.emit(bytecode.OP_LIST_EXTEND)
+	c.emitCallBuiltin(callFunction, 0xFF)
 	return nil
 }
 

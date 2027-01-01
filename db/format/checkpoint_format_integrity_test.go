@@ -3,6 +3,7 @@ package format
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -133,54 +134,64 @@ func TestCheckpointFormatNonFiniteFloats(t *testing.T) {
 	}
 }
 
+// A value may nest far deeper than ToastStunt's stack lets it, which is near
+// 50000 levels, so no value a task can build makes a checkpoint fail or the
+// file it is in unloadable.
 func TestCheckpointFormatValueNesting(t *testing.T) {
-	const list = "4\n1\n"
 	for _, tc := range []struct {
-		name, child string
-		outerLists  int
-		tooDeep     bool
+		name, before, after string
+		depth               int
 	}{
-		{"at limit", "0\n42\n", maxCheckpointNesting, false},
-		{"list child", list + "0\n42\n", maxCheckpointNesting, true},
-		{"map key", "10\n1\n0\n1\n0\n2\n", maxCheckpointNesting, true},
-		{"map value", "10\n1\n0\n1\n" + list + "0\n42\n", maxCheckpointNesting - 1, true},
-		{"waif property", "13\nc 0\n1\n2\n1\n0\n0\n42\n-1\n.\n", maxCheckpointNesting, true},
+		{"list", "4\n1\n", "", 200_000},
+		{"list tail", "4\n3\n0\n1\n0\n2\n", "", 200_000},
+		{"map value", "10\n1\n0\n1\n", "", 200_000},
+		// MOO code cannot use a collection as a key, and comparing them is slow.
+		{"map key", "10\n1\n", "0\n2\n", 2_000},
+		{"waif", "", "-1\n.\n", 200_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			database := &Database{Version: 17}
-			r := bufio.NewReader(strings.NewReader(strings.Repeat(list, tc.outerLists) + tc.child))
-			_, err := database.readValue(r)
-			if tc.tooDeep {
-				if err == nil || !strings.Contains(err.Error(), "checkpoint value nesting exceeds") {
-					t.Fatalf("read nested value: %v", err)
+			var text strings.Builder
+			for index := range tc.depth {
+				if tc.before != "" {
+					text.WriteString(tc.before)
+				} else {
+					fmt.Fprintf(&text, "13\nc %d\n1\n2\n1\n0\n", index)
 				}
-			} else if err != nil {
+			}
+			text.WriteString("0\n42\n" + strings.Repeat(tc.after, tc.depth))
+
+			database := &Database{Version: 17}
+			value, err := database.readValue(bufio.NewReader(strings.NewReader(text.String() + "0\n7\n")))
+			if err != nil {
 				t.Fatal(err)
 			}
+			scanner := newObjectScanner(bufio.NewReader(strings.NewReader(text.String())), &Database{})
+			if err := scanner.value(0); err != nil || scanner.at != text.Len() {
+				t.Fatalf("scanned %d of %d bytes: %v", scanner.at, text.Len(), err)
+			}
+			if tc.before == "" {
+				return
+			}
+			var written bytes.Buffer
+			writer := NewWriter(&written, store.Snapshot{})
+			if err := errors.Join(writer.writeValue(value), writer.Flush()); err != nil {
+				t.Fatal(err)
+			}
+			if written.String() != text.String() {
+				t.Fatal("a deeply nested value changed on its way through the file")
+			}
 		})
-	}
-
-	writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
-	value := types.NewInt(42)
-	for range maxCheckpointNesting {
-		value = types.NewList([]types.Value{value})
-	}
-	if err := writer.writeValue(value); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.writeValue(types.NewList([]types.Value{value})); err == nil || !strings.Contains(err.Error(), "checkpoint value nesting exceeds") {
-		t.Fatalf("write nested value: %v", err)
 	}
 }
 
 func TestCheckpointFormatBuiltinNesting(t *testing.T) {
 	const prefix = "bf_call_function data: fname = "
-	for _, depth := range []int{maxCheckpointNesting, maxCheckpointNesting + 1} {
+	for _, depth := range []int{maxBuiltinNesting, maxBuiltinNesting + 1} {
 		t.Run(fmt.Sprint(depth), func(t *testing.T) {
 			input := "call_function\n" + strings.Repeat(prefix+"call_function\n", depth-1) + prefix + "move\nstate\n"
 			database := &Database{Version: 17}
 			_, err := database.readNativeBuiltin(bufio.NewReader(strings.NewReader(input)))
-			if depth == maxCheckpointNesting {
+			if depth == maxBuiltinNesting {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -193,7 +204,7 @@ func TestCheckpointFormatBuiltinNesting(t *testing.T) {
 			}
 			writer := NewWriter(&bytes.Buffer{}, store.Snapshot{})
 			err = writer.writeNativeBuiltinData(saved, 0)
-			if (err != nil) != (depth > maxCheckpointNesting) {
+			if (err != nil) != (depth > maxBuiltinNesting) {
 				t.Fatalf("write nested builtin: %v", err)
 			}
 		})

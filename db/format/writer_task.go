@@ -262,8 +262,10 @@ func (w *Writer) writeActivationAsPI(t task.Snapshot) error {
 		return err
 	}
 
-	// threaded (raw int, no type tag) - 0 for non-threaded
-	if err := w.writeInt(0); err != nil {
+	// threaded (raw int, no type tag): every fork starts in the default
+	// thread mode (tasks.cc enqueue_forked_task2), and Toast runs a loaded
+	// fork in the mode written here.
+	if err := w.writeInt(1); err != nil {
 		return err
 	}
 

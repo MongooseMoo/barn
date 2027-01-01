@@ -45,6 +45,9 @@ type Database struct {
 	// loadedStrings shares equal strings. It lives only for the parse.
 	loadedStrings *loadedStringPool
 
+	// open holds the collections around the value being read, outermost first.
+	open []openValue
+
 	// loadedSlots collects the property slots of the object being read. Each
 	// object's builder copies what it keeps, so one serves the whole parse.
 	loadedSlots store.LoadedSlots
