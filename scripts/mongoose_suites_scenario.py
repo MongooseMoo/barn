@@ -92,8 +92,11 @@ def setup(control, options):
     require(options.iterations == 1, "the suites scenario runs once; use --iterations 1")
     actor, _ = control.eval("return player;")
     files = Path(options.run_dir) / "files"
-    control.eval(LIST_CODE % LISTING, timeout=600)
-    suites = json.loads((files / LISTING).read_text(encoding="utf-8"))
+    if options.suites.startswith("#"):
+        suites = [int(name.strip()[1:]) for name in options.suites.split(",")]
+    else:
+        control.eval(LIST_CODE % LISTING, timeout=600)
+        suites = json.loads((files / LISTING).read_text(encoding="utf-8"))
     return {"actor": object_ref(actor), "files": str(files), "declared": len(suites),
             "suites": choose(suites, options.suites)}
 
