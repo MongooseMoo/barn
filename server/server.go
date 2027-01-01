@@ -507,12 +507,6 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 	s.mu.Unlock()
 	s.connManager.StartAccepting()
 
-	s.backgroundWG.Add(1)
-	go func() {
-		defer s.backgroundWG.Done()
-		s.checkpointLoop()
-	}()
-
 	s.awaitSuccessors()
 	if s.predecessor == nil { // which has spoken for this process
 		if err := notifyReady(); err != nil {
@@ -526,15 +520,21 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 
 // mainLoop is the main server loop
 func (s *Server) mainLoop(signals <-chan os.Signal) error {
+	checkpointTimer := time.NewTimer(math.MaxInt64)
+	defer checkpointTimer.Stop()
+	s.armCheckpointTimer(checkpointTimer)
 	for {
 		select {
 		case <-s.ctx.Done():
 			return s.shutdown()
+		case <-checkpointTimer.C:
+			_ = s.requestCheckpoint()
 		case <-s.checkpointChan:
 			if err := s.panicError(); err != nil {
 				return s.shutdownAfterPanic(err, true)
 			}
 			_ = s.checkpoint() // The error is logged before the completion hook.
+			s.armCheckpointTimer(checkpointTimer)
 		case conn := <-s.successors:
 			if err := s.panicError(); err != nil {
 				_ = conn.Close()
@@ -558,26 +558,31 @@ func (s *Server) mainLoop(signals <-chan os.Signal) error {
 	}
 }
 
-// checkpointLoop runs periodic checkpoints
-func (s *Server) checkpointLoop() {
-	if s.checkpointInterval <= 0 {
-		return // Checkpointing disabled
+// nextCheckpointInterval is Toast's set_checkpoint_timer: it reads
+// $server_options.dump_interval each time the timer is set, and a value below a
+// minute means an hour. Without the option --checkpoint-interval counts.
+func (s *Server) nextCheckpointInterval() time.Duration {
+	const shortest, hour = 60, 3600
+	value, ok := getServerOption(s.store.DirectTxn(), 0, "dump_interval")
+	if !ok || value.Type() != types.TYPE_INT {
+		return s.checkpointInterval
 	}
-	ticker := time.NewTicker(s.checkpointInterval)
-	defer ticker.Stop()
-	s.nextCheckpointNano.Store(time.Now().Add(s.checkpointInterval).UnixNano())
+	seconds := value.Int()
+	if seconds < shortest || seconds > int64(math.MaxInt64/time.Second) {
+		seconds = hour
+	}
+	return time.Duration(seconds) * time.Second
+}
 
-	for {
-		select {
-		case <-ticker.C:
-			s.nextCheckpointNano.Store(time.Now().Add(s.checkpointInterval).UnixNano())
-			if err := s.requestCheckpoint(); err != nil {
-				return
-			}
-		case <-s.ctx.Done():
-			return
-		}
+// armCheckpointTimer starts the wait for the next periodic checkpoint anew. It
+// does nothing when --checkpoint-interval 0 has turned these checkpoints off.
+func (s *Server) armCheckpointTimer(timer *time.Timer) {
+	if s.checkpointInterval <= 0 {
+		return
 	}
+	interval := s.nextCheckpointInterval()
+	timer.Reset(interval)
+	s.nextCheckpointNano.Store(time.Now().Add(interval).UnixNano())
 }
 
 func (s *Server) requestCheckpoint() error {

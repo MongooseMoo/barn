@@ -88,7 +88,7 @@ Other flags you are likely to want:
 | Flag | Purpose |
 |------|---------|
 | `--config <file>` | Server options, [listed below](#server-options) |
-| `--checkpoint-interval <seconds>` | Time between saves (default 3600; 0 turns them off) |
+| `--checkpoint-interval <seconds>` | Time between saves when the database has no `$server_options.dump_interval` (default 3600; 0 turns them off whatever the database says) |
 | `-O`, `--no-outbound` | Stop MOO code from opening outbound connections |
 | `--log-dir <dir>` | Where JSON logs go (default `logs`) |
 | `--operator-addr <addr>` | Prometheus `/metrics`, `/livez` and `/readyz`; picks a free local port unless you set it |
