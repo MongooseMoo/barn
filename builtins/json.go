@@ -339,6 +339,13 @@ func builtinParseJson(ctx *Execution, args []types.Value) types.Result {
 	if result.Error == types.E_QUOTA {
 		return ctx.spaceResult()
 	}
+	if result.Error == types.E_INVARG && ctx.RuntimeOptions.JSONDiagnostics {
+		message := parser.reason
+		if message == "" {
+			message = jsonDiagnostic(&in.dec, text, strVal.Str())
+		}
+		return types.Raise(types.NewErr(types.E_INVARG), message, types.NewInt(0))
+	}
 	return result
 }
 
@@ -360,6 +367,7 @@ func (in *jsonInput) release(size int) {
 }
 
 type jsonParser struct {
+	reason                           string
 	decoder                          *jsontext.Decoder
 	embeddedTypes                    bool
 	maxDepth                         int
@@ -387,12 +395,14 @@ func (p *jsonParser) read() types.Result {
 	case '0':
 		value, ok := jsonNumberToMOO(token.String())
 		if !ok {
+			p.reason = "Number out of representable range"
 			return types.Err(types.E_INVARG)
 		}
 		return types.Ok(value)
 
 	case '[':
 		if decoder.StackDepth() > p.maxDepth {
+			p.reason = "JSON nesting depth exceeded"
 			return types.Err(types.E_INVARG)
 		}
 		// JSON array becomes MOO list
@@ -419,6 +429,7 @@ func (p *jsonParser) read() types.Result {
 
 	case '{':
 		if decoder.StackDepth() > p.maxDepth {
+			p.reason = "JSON nesting depth exceeded"
 			return types.Err(types.E_INVARG)
 		}
 		// JSON object becomes MOO map; names take the same conversion as strings.
@@ -658,6 +669,89 @@ func hexDigit(c byte) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// YAJL resets bytesConsumed when parse_complete feeds a final space.
+// Earlier syntax errors use offset zero, unfinished input uses one.
+func jsonDiagnostic(d *jsontext.Decoder, text, original string) string {
+	tail := strings.TrimLeft(text[d.InputOffset():], " \t\r\n")
+	reason := jsonFailureReason(d, tail)
+	offset := 0
+	if reason == "" {
+		reason, offset = "unknown error", 1
+	}
+	sample := original[:min(len(original), 30+offset)]
+	sample = strings.ReplaceAll(strings.ReplaceAll(sample, "\n", " "), "\r", " ")
+	return reason + strings.Repeat(" ", 41-offset) + sample + strings.Repeat(" ", 22) + "(right here) ------^ "
+}
+
+func jsonFailureReason(d *jsontext.Decoder, tail string) string {
+	if tail == "" {
+		return ""
+	}
+	kind, count := d.StackIndex(d.StackDepth())
+	if kind == '{' && count%2 == 1 {
+		if tail[0] != ':' {
+			return "parse error: object key and value must be separated by a colon (':')"
+		}
+		tail = tail[1:]
+	} else if count != 0 {
+		if tail[0] != ',' {
+			if kind == '[' {
+				return "parse error: after array element, I expect ',' or ']'"
+			}
+			return "parse error: after key and value, inside map, I expect ',' or '}'"
+		}
+		tail = tail[1:]
+	}
+	tail = strings.TrimLeft(tail, " \t\r\n")
+	if tail == "" {
+		return ""
+	}
+	if kind == '{' && count%2 == 0 && tail[0] != '"' {
+		return "parse error: invalid object key (must be a string)"
+	}
+	switch tail[0] {
+	case ']', '}', ',', ':':
+		return "parse error: unallowed token at this point in JSON text"
+	case 't', 'f', 'n':
+		return "lexical error: invalid string in json text."
+	case '"':
+		for i := 1; i < len(tail); i++ {
+			if tail[i] < ' ' {
+				return "lexical error: invalid character inside string."
+			}
+			if tail[i] != '\\' {
+				continue
+			}
+			i++
+			if i == len(tail) {
+				break
+			}
+			if tail[i] == 'u' {
+				for j := 0; j < 4 && i+1 < len(tail); j++ {
+					i++
+					if _, ok := hexDigit(tail[i]); !ok {
+						return "lexical error: invalid (non-hex) character occurs after '\\u' inside string."
+					}
+				}
+			} else if !strings.ContainsRune("\"\\/bfnrt", rune(tail[i])) {
+				return "lexical error: inside a string, '\\' occurs before a character which it may not."
+			}
+		}
+		return ""
+	}
+	if strings.ContainsRune("-0123456789", rune(tail[0])) {
+		part := "minus sign"
+		token, _, _ := strings.Cut(tail, ",")
+		if strings.ContainsAny(token, "eE") {
+			part = "exponent"
+		} else if strings.Contains(token, ".") {
+			part = "decimal point"
+		}
+		return "lexical error: malformed number, a digit is required after the " + part + "."
+	}
+	return "lexical error: invalid char in json text."
 }
 
 func jsonDescriptors() []Descriptor {
