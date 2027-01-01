@@ -373,6 +373,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		p.EnqueueInput(command.InputEvent{
 			ConnID: conn.ID, Player: input.Player, Line: input.Line, IsOutOfBand: input.OutOfBand, IsBinary: input.IsBinary,
 			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
+			OnRemoved: func() { buffer.dequeued(size) },
 		})
 		return true
 	}
@@ -1223,9 +1224,11 @@ func (p *InputProcessor) deliverToReadingTask(player types.ObjID, line string) b
 
 func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront bool, onProcessed func()) {
 	connID := int64(0)
+	var onRemoved func()
 	if p.connManager != nil {
-		if conn := p.connManager.GetConnection(player); conn != nil {
+		if conn, ok := p.connManager.GetConnection(player).(*Connection); ok && conn.inputBuffer != nil {
 			connID = conn.ConnectionID()
+			onRemoved = conn.inputBuffer.enqueued(len(line))
 		}
 	}
 	// Toast's bf_force_input calls enqueue_input_task: the line joins the
@@ -1235,7 +1238,6 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	// task inline inside the calling task's builtin; once the caller held the
 	// commit gate (its irreversible-effect boundary) and the resumed slice took
 	// the gate too, the server deadlocked and no connection could log in again.
-	var onRemoved func()
 	if connID == 0 {
 		onRemoved = p.addOfflineLine(player)
 	}
