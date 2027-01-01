@@ -2,11 +2,10 @@
 
 ## Overview
 
-String manipulation functions. All string indices are 1-based.
+String positions are 1-based.
 
-**Strings are bytes.** A Toast string is a sequence of bytes ending at the first
-NUL. Lengths, positions and character sets count bytes, so a character that
-UTF-8 encodes in three bytes has length 3. A string never contains byte 0.
+**Strings are bytes.** Lengths, positions and character sets count bytes, so a
+character that UTF-8 encodes in three bytes has length 3. Byte 0 ends a string.
 
 **Case folding.** Functions that ignore case fold only the ASCII letters.
 
@@ -16,15 +15,15 @@ numbers, non-empty strings, lists and maps, and `true` are true; everything else
 (including every object and error value) is false.
 
 **Argument checks.** A wrong number of arguments raises `E_ARGS` and a wrong
-argument type raises `E_TYPE`, before the function does anything else.
+argument type raises `E_TYPE`, before any other error.
 
 **String size limit.** Functions listed as raising `E_QUOTA` refuse a result
-longer than `$server_options.max_string_concat` bytes (default 64537861,
-`DEFAULT_MAX_STRING_CONCAT` in `options.h`; a positive value below 1021 acts as
-1021). They raise `E_QUOTA` only when `$server_options.max_concat_catchable` is
-true. It is false by default, and then the task is aborted as if it had run out
-of seconds ("Task ran out of seconds"): no `except`, `finally` or catch expression
-in it runs.
+longer than `$server_options.max_string_concat` bytes, and return one of exactly
+that length. The default is 64537861 (`DEFAULT_MAX_STRING_CONCAT` in `options.h`),
+and a positive value below 1021 acts as 1021. They raise `E_QUOTA` only when
+`$server_options.max_concat_catchable` is true. It is false by default, and then
+the task is aborted with "Task ran out of seconds": no `except`, `finally` or catch
+expression in it runs.
 
 Other files document related functions:
 
@@ -83,10 +82,7 @@ strsub("aaaa", "aa", "b")            => "bb"
 **Errors:**
 - E_TYPE: `subject`, `old` or `new` is not a string
 - E_INVARG: Empty `old` string, even when `subject` is empty
-- E_QUOTA: The result would exceed the string size limit (see Overview).
-  The result is built incrementally and refused as soon as it passes the limit,
-  so an over-limit result is never materialized; a result exactly at the limit
-  is returned.
+- E_QUOTA: The result would exceed the string size limit (see Overview)
 
 ---
 
@@ -104,7 +100,7 @@ strsub("aaaa", "aa", "b")            => "bb"
 - `offset`: Number of characters to skip at the start of `haystack` (INT, default 0)
 
 The returned position is counted from the first character after the skipped ones,
-not from the start of `haystack`. Add `offset` to get a position in `haystack`.
+not from the start of `haystack`.
 
 An empty `needle` is found at position 1, provided `offset` is not greater than
 the length of `haystack`. An `offset` past the end returns 0.
@@ -213,11 +209,11 @@ strtr("Hello World", "lo", "XY", 1)   => "HeXXY WYrXd"
 
 ### 2.1 Substrings by indexing
 
-There is no `substr` builtin. MOO uses indexing syntax for substrings:
+There is no `substr` builtin. Indexing gives substrings:
 
 ```moo
 str[i]            // One character, as a string
-str[start..end]   // 1-based, inclusive
+str[start..end]   // Both ends included
 str[start..$]     // To end of string
 ```
 
@@ -354,7 +350,7 @@ decode_binary("")           => {}
 **Errors:**
 - E_TYPE: `string` is not a string
 - E_INVARG: Not a valid binary string
-- E_QUOTA: The result would take more than `$server_options.max_list_value_bytes` bytes (default 64537861). As with the string size limit, this is raised only when `$server_options.max_concat_catchable` is true; otherwise the task is aborted.
+- E_QUOTA: The result would take more than `$server_options.max_list_value_bytes` bytes, as `value_bytes()` counts them (default 64537861). As with the string size limit, this is raised only when `$server_options.max_concat_catchable` is true; otherwise the task is aborted.
 
 ---
 
@@ -385,7 +381,7 @@ case-insensitive. Unknown tags are left unchanged.
 | `[random]` | a random color | | |
 
 **Notes:**
-- Each `[random]` is chosen independently from red, green, yellow, blue and purple. Purple is twice as likely as each of the others.
+- Each `[random]` is chosen separately: red, green, yellow and blue one time in six each, and purple one time in three.
 - `[null]` is removed last, so it can be used to break up a tag: `parse_ansi("[r[null]ed]")` returns `"[red]"`.
 
 **Errors:**
@@ -413,9 +409,9 @@ remove_ansi("[RED]a[normal]b[foo]")   => "ab[foo]"
 ## 6. URL Encoding
 
 Both functions need a server built with libcurl and raise `E_PERM` when outbound
-network connections are disabled. They are enabled by default
-(`OUTBOUND_NETWORK` in `options.h`), and the `--outbound` (`-o`) and
-`--no-outbound` (`-O`) command line options override the default.
+network connections are disabled. They are enabled by default, and disabled by
+default in a server built with `OUTBOUND_NETWORK` 0 in `options.h`. The `--outbound`
+(`-o`) and `--no-outbound` (`-O`) command line options override the default.
 
 ### 6.1 url_encode (ToastStunt)
 
@@ -433,7 +429,7 @@ url_encode("a b&c=d/e")   => "a%20b%26c%3Dd%2Fe"
 **Errors:**
 - E_TYPE: Not a string
 - E_PERM: Outbound network connections are disabled
-- E_INVARG: libcurl could not encode the string. libcurl 7.88.1, which the reference build links, refuses a result of 24000000 bytes or more
+- E_INVARG: libcurl could not encode the string. libcurl 7.88.1 refuses a result of 24000000 bytes or more
 
 ---
 
@@ -469,8 +465,7 @@ url_decode("%zz")         => "%zz"
 only when the server was built with Aspell.
 
 **Returns:** 1 if the word is spelled correctly, otherwise a list of suggested
-spellings in Aspell's order. The suggestions depend on the installed Aspell
-version and dictionary.
+spellings. The suggestions come from the installed `en_US` dictionary.
 
 **Examples:**
 ```moo
@@ -480,4 +475,4 @@ spellcheck("helo")    => {"hello", "helot", "help", ...}
 
 **Errors:**
 - E_TYPE: Not a string
-- E_INVARG: Aspell could not be initialized, for example because the dictionary is not installed
+- E_INVARG: Aspell could not be initialized, for example because the dictionary is not installed. The server logs `SPELLCHECK: Failed to initialize aspell:` and Aspell's reason

@@ -2,19 +2,18 @@
 
 ## Overview
 
-Functions for hashing, message authentication, password hashing, random bytes, and
-base64 encoding.
-
 Several functions take or return **binary strings**, in which `~XX` stands for one
-byte. [strings.md](strings.md) section 4 defines them. A `~` that is not followed
-by two hexadecimal digits makes a binary string invalid.
+byte. [strings.md](strings.md) section 4 defines them.
 
 A wrong number of arguments raises `E_ARGS` and a wrong argument type raises
-`E_TYPE`, before the function does anything else.
+`E_TYPE`, before any other error.
 
 Where `E_QUOTA` is listed, the limit is `$server_options.max_string_concat`, and
 the error is raised only when `$server_options.max_concat_catchable` is true.
-Otherwise the task is aborted. See [strings.md](strings.md), Overview.
+Otherwise the task is aborted. See [strings.md](strings.md), Overview. `binary_hash()`,
+`string_hmac()` and `binary_hmac()` apply the limit to the decoded bytes, and accept a
+string over the limit once a function without this limit, such as `decode_binary()`,
+has decoded one as long.
 
 ---
 
@@ -84,7 +83,7 @@ string_hash("~00", "MD5")   => "C62DB10C9F594C6A8F6B467A6048D18F"
 **Errors:**
 - E_TYPE: `string` or `algorithm` is not a string
 - E_INVARG: Invalid binary string or unknown algorithm
-- E_QUOTA: The decoded bytes exceed the string size limit
+- E_QUOTA: The decoded bytes exceed the string size limit (see Overview)
 
 ---
 
@@ -168,8 +167,8 @@ All three functions raise:
 
 **Signature:** `crypt(plaintext [, salt]) → STR`
 
-**Description:** One-way password hash. The salt selects the algorithm and its
-settings, which the result repeats at its start.
+**Description:** Hashes a password. The salt selects the algorithm and its settings,
+which the result repeats at its start.
 
 If `salt` is omitted or shorter than two characters, a random two-character salt is
 used, which selects traditional DES.
@@ -186,11 +185,13 @@ used, which selects traditional DES.
 | Anything else | Passed to the system `crypt()` |
 
 `rounds` must be from 1000 to 999999999. Without it the system default of 5000
-applies.
+applies. A salt with `rounds=` and no later `$`, such as `$6$rounds=1000`, goes to the
+system's `crypt()`, and libxcrypt rejects it.
 
 Toast computes `$2a$`, `$2x$` and `$2y$` itself. Every other format goes to the
 system's `crypt()` function, so the formats available depend on the system C
-library. With libxcrypt on Linux, `$2b$` (bcrypt) and `$y$` (yescrypt) also work.
+library. With libxcrypt on Linux, `$2b$` (bcrypt) and `$y$` (yescrypt) also work. On
+macOS, `$1$`, `$5$`, `$6$`, `$2b$` and `$y$` salts all give a traditional DES hash.
 When the system function rejects a salt, `crypt()` returns what that function
 returned: libxcrypt returns the string `"*0"`, or `"*1"` if the salt begins with
 `*0`, neither of which is a valid hash. libxcrypt also returns these for a
@@ -199,8 +200,8 @@ If that function returns a null pointer, `crypt()` raises `E_INVARG`.
 
 **Strength restriction:** When the task permissions are not a wizard's, the
 strength of the formats Toast parses cannot be changed:
-- bcrypt (`$2a$`, `$2x$`, `$2y$`) must have cost 05
-- SHA-256 and SHA-512 must not have `rounds=`, not even `rounds=5000`
+- bcrypt (`$2a$`, `$2x$`, `$2y$`) must have cost 05 (`E_PERM` also for a salt with no cost)
+- SHA-256 and SHA-512 must not have `rounds=N$`, not even `rounds=5000$`
 
 Formats that Toast passes through unparsed, such as `$2b$` and `$y$`, are not
 restricted.
@@ -222,16 +223,15 @@ crypt("password", "$2a$05$YUHhW1PlX0HjYEjiaETqZu")
 // => "$2a$05$YUHhW1PlX0HjYEjiaETqZulWupFcTNlsRE9KQ7a//YUrWL4K6JZxS"
 
 // Verify a password against a stored bcrypt hash
-if (!strcmp(crypt("password", stored_hash), stored_hash))
-    notify(player, "Correct!");
-endif
+stored_hash = crypt("password", "$2a$05$YUHhW1PlX0HjYEjiaETqZu");
+strcmp(crypt("password", stored_hash), stored_hash)   => 0
 ```
 
 **Errors,** in the order they are checked:
 - E_TYPE: An argument is not a string
 - E_INVARG (message "Invalid salt"): Malformed cost or rounds, or one of the refused salts described above
 - E_PERM (message "Cannot specify non-default strength"): See the strength restriction
-- E_INVARG: bcrypt salt that is too short or has invalid characters, or a cost not written with exactly two digits
+- E_INVARG: bcrypt salt that is too short or has invalid characters, or a cost not written as exactly two digits and a `$`
 
 ---
 
@@ -241,7 +241,7 @@ endif
 
 **Description:** Builds a salt for `crypt()`. `prefix` selects the format, and
 `input` is a binary string that supplies the random bytes. The same arguments
-always give the same salt, so pass fresh bytes from `random_bytes()`.
+always give the same salt.
 
 | Prefix | Bytes needed | Result |
 |--------|--------------|--------|
@@ -260,7 +260,7 @@ build a salt that only a wizard can use with `crypt()`.
 salt("", "~00~01")                 => "./"
 salt("$1$", "abcdef")              => "$1$V7qMYJaN"
 salt("$2a$", "abcdefghijklmnop")   => "$2a$05$WUHhXETkX0fnYkrqZU3ta."
-crypt("password", salt("$2a$", random_bytes(16)))
+length(crypt("password", salt("$2a$", random_bytes(16))))   => 60
 ```
 
 **Errors:**
@@ -283,7 +283,7 @@ crypt("password", salt("$2a$", random_bytes(16)))
 - `salt`: Salt string, at least 8 bytes, used exactly as it is (`~XX` is not decoded)
 - `iterations`: Time cost (INT, default 3, at least 1)
 - `memory`: Memory cost in KiB (INT, default 4096, at least 8 times `parallelism`)
-- `parallelism`: Number of threads (INT, default 1, at least 1)
+- `parallelism`: Degree of parallelism (INT, default 1, at least 1)
 
 **Returns:** The encoded hash. If libargon2 refuses the parameters, `argon2()` does
 **not** raise an error: it returns a map with the keys `"error"` and `"message"`.
@@ -298,9 +298,9 @@ argon2("password", "short")
 ```
 
 **Notes:**
-- The three numbers are reduced to unsigned 32-bit values before use. A negative `iterations` therefore becomes a huge one and can block the server.
+- The three numbers are reduced to unsigned 32-bit values before use, so an `iterations` of -1 acts as 4294967295.
+- No other task runs while `argon2()` or `argon2_verify()` computes a hash, except in a server built with the `THREAD_ARGON2` option in `options.h`, which is off by default. There the two functions suspend the task, and other tasks run until the hash is ready.
 - The returned string carries a trailing NUL byte that counts toward its length: `length()` is one more than the number of visible characters, and comparing the value with `==` to the same text from another source gives 0. `tostr()` returns a copy without it. `argon2_verify()` accepts either form.
-- The `THREAD_ARGON2` option in `options.h` makes `argon2()` and `argon2_verify()` run in a background thread, suspending the task. It is off by default.
 
 **Errors:**
 - E_TYPE: `plaintext` or `salt` is not a string, or a number is not an integer
@@ -321,9 +321,8 @@ hash is the first argument.
 
 **Examples:**
 ```moo
-if (argon2_verify(stored_hash, "password"))
-    notify(player, "Login successful!");
-endif
+argon2_verify(argon2("password", "randomsalt"), "password")   => 1
+argon2_verify(argon2("password", "randomsalt"), "Password")   => 0
 ```
 
 **Errors:**
@@ -338,16 +337,14 @@ endif
 
 **Signature:** `random_bytes(count) → STR`
 
-**Description:** Returns `count` random bytes as a binary string. The bytes come
-from a Sosemanuk stream cipher keyed from `/dev/urandom`.
+**Description:** Returns `count` random bytes as a binary string. The server seeds its
+random number generator from `/dev/urandom` when it starts.
 
-The result is usually longer than `count` characters, because bytes outside the
-printable range are written as `~XX`. Use `decode_binary(s, 1)` for the byte
-values.
+`~` and bytes outside the printable range are written as `~XX`, so the result is usually
+longer than `count` characters.
 
 **Examples:**
 ```moo
-key = random_bytes(32);                  // 256-bit key
 length(decode_binary(random_bytes(32), 1))   => 32
 random_bytes(0)                              => ""
 ```
@@ -361,7 +358,7 @@ random_bytes(0)                              => ""
 
 ### 4.2 random
 
-See [math.md](math.md) - not cryptographically secure.
+See [math.md](math.md).
 
 ---
 
@@ -393,7 +390,7 @@ first.
 **Errors:**
 - E_TYPE: `string` is not a string
 - E_INVARG: Invalid binary string
-- E_QUOTA: The result exceeds the string size limit. Only whole groups of three input bytes are counted, each as 4 characters, against the limit plus one, so a result can be up to 5 characters over the limit
+- E_QUOTA: 4 characters for every whole group of three bytes, which leaves out a last partial group, exceed the string size limit plus one, so a result can be up to 5 characters over the limit
 
 ---
 
@@ -405,7 +402,8 @@ first.
 
 **Semantics:**
 - If `url_safe` is false, the length must be a multiple of 4.
-- If `url_safe` is true, padding is optional. A single character left over after the last full group of four is ignored.
+- If `url_safe` is true, padding is optional. Without padding, a single character left over after the last full group of four is ignored. With padding, the length is not checked, and a wrong length can add a byte: `decode_base64("YWJjY=", 1)` returns `"abce"`.
+- A string with exactly one character that is not `=` is always an invalid length.
 - Only characters of the selected alphabet and `=` are accepted. Spaces and newlines are not.
 
 **Examples:**
@@ -418,11 +416,4 @@ decode_base64("AAE=")         => "~00~01"
 **Errors:**
 - E_TYPE: `string` is not a string
 - E_INVARG: Invalid character, a character after a `=`, more than two `=`, or an invalid length
-- E_QUOTA: The result exceeds the string size limit, or 3 bytes for every four characters of `string`, padding included, exceed the limit plus one
-
----
-
-## 6. Security Considerations
-
-1. Use `argon2()`, or `crypt()` with a bcrypt salt, for passwords. Do not use the hash functions or DES.
-2. Use `random_bytes()` for salts and keys, not `random()`.
+- E_QUOTA: 3 bytes for every four characters of `string`, padding included, exceed the string size limit plus one. The length of the result itself is not limited: 1336 characters that decode to 1000 zero bytes give a result of 3000 characters under a limit of 1021

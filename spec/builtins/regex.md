@@ -7,14 +7,9 @@ Toast has two regular expression engines:
 | Functions | Pattern language |
 |-----------|------------------|
 | `pcre_match()`, `pcre_replace()` | PCRE2 (Perl-compatible), sections 1 to 3 |
-| `match()`, `rmatch()` | MOO patterns, which use `%` where other languages use `\`, sections 4 to 6 |
+| `match()`, `rmatch()` | MOO patterns, in which `%` is the escape character, sections 4 to 6 |
 
 `substitute()` fills a template from the result of `match()` or `rmatch()`.
-
-The `pcre_` functions are registered only when the server was built with the
-PCRE2 library (CMake finds it with `find_package(PCRE2)`). Without it, code that
-names them does not compile ("Unknown built-in function"), and
-`function_info("pcre_match")` raises `E_INVARG`.
 
 Strings are bytes, so every position is a byte position.
 
@@ -33,7 +28,7 @@ pcre_match(subject, pattern [, case_matters [, find_all]]) → LIST
 | Argument | Type | Description |
 |----------|------|-------------|
 | subject | STR | String to search |
-| pattern | STR | PCRE regular expression |
+| pattern | STR | PCRE2 regular expression |
 | case_matters | INT or BOOL | Optional: false = case insensitive (default), true = case sensitive |
 | find_all | INT or BOOL | Optional: true = find all matches (default), false = find first only |
 
@@ -61,11 +56,11 @@ can still raise an error.
 
 ### Pattern Syntax
 
-Patterns are compiled by PCRE2 with no options other than caseless matching, so
-the full PCRE syntax is available, including lookahead `(?=...)`/`(?!...)`,
-lookbehind `(?<=...)`/`(?<!...)` and backreferences `\1`. `.` does not match a
-newline, and `^` matches only at the start of the subject, unless the pattern sets
-`(?s)` or `(?m)`.
+The PCRE2 syntax includes lookahead `(?=...)`/`(?!...)`, lookbehind
+`(?<=...)`/`(?<!...)` and backreferences `\1`. `.` does not match a newline, and `^`
+matches only at the start of the subject, unless the pattern sets `(?s)` or `(?m)`.
+`.` matches one byte, so a character that UTF-8 encodes in several bytes needs
+several, unless the pattern starts with `(*UTF)`.
 
 ```moo
 pcre_match("price: $42 or $7", "(?<=\\$)\\d+", 0, 1)   // two matches: "42", "7"
@@ -75,12 +70,11 @@ pcre_match("abcabc xyzxy", "(\\w{3})\\1", 0, 1)[1]["1"]["match"]
 => "abc"
 ```
 
-Compile-time rules that make a pattern invalid (`E_INVARG`, from both
-`pcre_match()` and `pcre_replace()`). These are the rules of PCRE2 10.42, which
-the reference build links; they belong to the library, not to Toast:
+With PCRE2 10.42, these patterns are invalid, and raise `E_INVARG` from both
+`pcre_match()` and `pcre_replace()`:
 
 - **Lookbehind width:** each top-level branch of a lookbehind must match a
-  fixed number of characters; branches may differ from one another.
+  fixed number of characters. Branches may differ from one another.
   `(?<=ab|c)d` and `(?<=(?:ab){2})c` compile, as does a fixed-width
   backreference `(a)(?<=\1)b` and a variable-width lookahead nested inside a
   lookbehind `(?<=a(?=b+))b`. `(?<=a+)b`, `(?<=a?)b`, `(?<=a{1,3})b`,
@@ -99,28 +93,28 @@ the empty string before the end of the subject finds the same empty match again
 until the limit below stops it: `pcre_match("abc", "x*")` raises `E_MAXREC`. Pass
 a false `find_all`, or use a pattern that cannot match the empty string.
 
-Each pass of the match loop (one `pcre2_match` call) counts one iteration.
-When a pass finds a match and the count has reached the limit, the call raises
-`E_MAXREC` with message `"Too many iterations of matching loop: N"` (value 0)
-before adding that match, so at most `limit - 1` matches are returned. A pass
-that finds no match ends the loop without error, and with `find_all = 0` the
-loop runs once.
+Each search counts as one iteration. A match found by the iteration that reaches the
+limit raises `E_MAXREC` with the message `"Too many iterations of matching loop: N"`,
+where N is the limit, and value 0, so at most `limit - 1` matches are returned. A
+search that finds nothing does not raise `E_MAXREC`, and neither does a call with a
+false `find_all`.
 
 The limit is `$server_options.pcre_match_max_iterations`, read on every call
-(no `load_server_options()` needed). Default 1000. A value below 100 acts as
-100 and a value at or above 100000000 acts as 100000000; the value is read as
-unsigned, so a negative value acts as the maximum. A non-integer value is
-ignored and the default applies.
+(no `load_server_options()` needed). The default is 1000. A value from 0 to 99 acts as
+100, and a value above 100000000 or below 0 acts as 100000000. A value that is not an
+integer acts as the default.
 
 ### Backtracking Limit
 
-Each pass is also limited in three ways. None of the limits can be changed from
-MOO code, and a pattern that exceeds one raises `E_INVARG` with the message
+Each search is also limited in three ways. A pattern that exceeds a limit raises `E_INVARG` with the message
 `"pcre2_match returned error: <text> (<code>)"`:
 
 - **Match limit** of 10000000, `match limit exceeded (-47)`: for example `^(a+)+$` against a long run of `a` followed by `!`.
-- **JIT stack**, `JIT stack limit reached (-46)`: patterns are JIT-compiled where PCRE2 supports it, and a repeated group can use up the JIT stack on a long subject. `^(a|b)*c` fails this way on 524288 `a` characters and returns `{}` on 262144.
-- **Depth limit** of 10000, `matching depth limit exceeded (-53)`: applies only to a pattern that runs without JIT, for example one that starts with `(*NO_JIT)`. `(*NO_JIT)^(a|b)*` fails this way on 32768 `a` characters.
+- **JIT stack**, `JIT stack limit reached (-46)`: applies when PCRE2 was built with JIT support (the server then logs `(JIT)` after the PCRE2 version when it starts). `^(a|b)*` fails this way on 1024 `a` characters and matches 512.
+- **Depth limit** of 10000, `matching depth limit exceeded (-53)`: applies only to a pattern that runs without JIT, for example one that starts with `(*NO_JIT)`. `(*NO_JIT)^(a|b)*` fails this way on 8192 `a` characters and matches 4096.
+
+A pattern that starts with `(*LIMIT_MATCH=N)` or `(*LIMIT_DEPTH=N)` lowers the match or
+depth limit for itself. A larger N does not raise it.
 
 ### Examples
 
@@ -217,9 +211,8 @@ be any character:
 - `s|pattern|replacement|` - alternate
 
 The command must contain exactly three unescaped delimiters, so the last one is
-required even when there are no flags: `s/a/b` is an error. It must be at least
-four characters long. The first character is normally `s`, but it is not checked;
-any character other than the delimiter works.
+required even when there are no flags: `s/a/b` is an error. The first character is
+normally `s`, but any character other than the delimiter or a backslash works.
 
 A backslash before the delimiter puts a literal delimiter in the pattern or
 replacement. The backslash is removed before the pattern is compiled, so a
@@ -236,11 +229,11 @@ in `s|\||x|` the pattern is `|`, an empty alternation.
 | x | Ignore whitespace and comments in the pattern |
 | U | Quantifiers are ungreedy by default |
 | T | Trivial: the replacement is used exactly as written, with no references or escapes |
-| D | Do not JIT-compile the pattern. The result is the same, except that the JIT stack limit does not apply |
+| D | Do not JIT-compile the pattern, so that the JIT stack limit does not apply |
 
 Any other flag character is ignored.
 
-**Template references in replacement** (expanded by pcrs):
+**References in the replacement:**
 - `$N` - Capture group N, reading every digit (`$10` is group 10, not group 1 then `0`). `$0` is the whole match. A group number above the pattern's capture count is a compile error (`E_INVARG`). A group that took no part in the match is empty.
 - `$&` - The whole match
 - `$+` - The highest-numbered capture group
@@ -314,12 +307,19 @@ pcre_replace("path/to/file", "s#/#-#g")
 => "path-to-file"
 ```
 
-**Empty matches** are replaced too, and do not stop a global replacement:
+**Empty matches** are replaced too, and do not stop a global replacement. After an empty
+match at the place where its search started, the next search starts one character
+later. After any other match, the next search starts where the match ended, so an empty
+match further on is found and replaced twice:
 ```moo
 pcre_replace("abc", "s//x/g")
 => "xaxbxcx"
 pcre_replace("aaa", "s/a*/x/g")
 => "xx"  // "aaa", then the empty match at the end
+pcre_replace("abc", "s/(?=c)/x/g")
+=> "abxxc"
+pcre_replace("ab", "s/$/x/g")
+=> "abxx"
 ```
 
 ### Errors
@@ -328,13 +328,10 @@ pcre_replace("aaa", "s/a*/x/g")
 |-------|-----------|
 | E_ARGS | Wrong argument count |
 | E_TYPE | Non-string arguments |
-| E_INVARG | Invalid command syntax, pattern, or template (raised with message `"Compile error:  <text> (<code>)"`); execution failure, such as exceeding PCRE2's default match limit or the JIT stack (`"Exec error:  <text> (<code>)"`) |
+| E_INVARG | Invalid command syntax, pattern, or template (raised with message `"Compile error:  <text> (<code>)"`); execution failure, such as exceeding the match limit or the JIT stack (`"Exec error:  <text> (<code>)"`) |
 
-### Notes
-
-- Uses the pcrs library (included with Toast) on top of PCRE2
-- Pattern is compiled on each call (no caching for pcre_replace)
-- `pcre_match_max_iterations` does not apply, and the result is not checked against `max_string_concat`
+`pcre_match_max_iterations` does not apply, and the result is not checked against
+`max_string_concat`.
 
 ---
 
@@ -348,9 +345,9 @@ pcre_cache_stats() → LIST
 
 ### Description
 
-Returns statistics about compiled PCRE pattern cache. **Wizard-only.**
+Returns the patterns in the cache of compiled PCRE patterns. **Wizard-only.**
 
-The cache is process-wide and starts empty when the server starts. Only
+All tasks share the cache, and it is empty when the server starts. Only
 `pcre_match()` and SQLite `REGEXP` use it; `pcre_replace()` does not. An entry
 is keyed by the pattern and its case option, so the case-sensitive and
 case-insensitive compiles of one pattern are separate entries (both reported
@@ -367,8 +364,7 @@ List of lists, each containing:
 - [1] Pattern string (STR)
 - [2] Number of cache hits (INT)
 
-Entry order is the iteration order of Toast's `unordered_map` and is
-unspecified.
+The entries are not in the order in which the patterns were added.
 
 ### Example
 
@@ -478,22 +474,18 @@ match("abc", "x*")[1..2]        => {1, 0}
 | E_ARGS | Wrong argument count |
 | E_TYPE | `subject` or `pattern` is not a string |
 | E_INVARG | Invalid pattern |
-| E_QUOTA | The matcher gave up: it needed more than 65536 saved backtracking points |
+| E_QUOTA | The matcher gave up, as described below |
 
-`E_QUOTA` always occurs when a repetition applies to something that can match the
-empty string and the matcher reaches it, because the repetition never advances:
-`match("b", "%(a*%)*b")` and `match("abc", "a**")`. It can also occur on a long
-subject: a repetition that could need to back up saves at least one point per
-repetition, so `a*a` fails on a run of 131072 `a` characters.
+`E_QUOTA` is raised when the matcher reaches a `*` or `+` applied to something that
+can match the empty string, as in `match("b", "%(a*%)*b")` and `match("abc", "a**")`.
+It is also raised when a long subject needs too much backtracking: `a*a` matches a run
+of 65535 `a` characters and raises `E_QUOTA` on a run of 65536.
 
 A pattern with several repetitions, such as `a*a*a*a*a*b` against 80 `a`
-characters, can use up the task's seconds. The matcher then stops and the task is
-aborted with "Task ran out of seconds"; no `except` or catch expression in it
-runs. The matcher does not check the time at every step, so it can run for many
-seconds past the limit, and the server does nothing else meanwhile.
-
-Toast keeps the 20 most recently used compiled patterns (`PATTERN_CACHE_SIZE` in
-`options.h`), shared by `match()` and `rmatch()`.
+characters, can use up the task's seconds. The task is then aborted with "Task ran
+out of seconds"; no `except`, `finally` or catch expression in it runs. The matcher
+can run for more than a second past the limit before that, and no other task runs
+meanwhile.
 
 ---
 
@@ -508,8 +500,8 @@ rmatch(subject, pattern [, case_matters]) → LIST
 ### Description
 
 Like `match()`, with the same arguments, result and errors, but returns the match
-with the greatest starting position. Starting positions are tried from the end of
-the subject backwards, so a leading repetition usually matches only once:
+with the greatest starting position. A leading repetition therefore matches as little
+as it can:
 
 ```moo
 rmatch("foo bar foo", "foo")[1..2]   => {9, 11}
@@ -575,8 +567,8 @@ least `start - 1`, and `end` is not past the end of the subject.
 | `(?P<name>...)` | Named capture group |
 | `(?=...)` | Lookahead assertion |
 | `(?!...)` | Negative lookahead |
-| `(?<=...)` | Lookbehind assertion (fixed-width branches only) |
-| `(?<!...)` | Negative lookbehind (fixed-width branches only) |
+| `(?<=...)` | Lookbehind assertion |
+| `(?<!...)` | Negative lookbehind |
 | `\1` | Backreference to group 1 |
 | `.` | Any character except newline |
 
@@ -584,9 +576,7 @@ least `start - 1`, and `end` is not past the end of the subject.
 
 ## Escaping in MOO Strings
 
-MOO string literals use `\` for escaping, and PCRE also uses `\` in patterns.
-
-**PCRE patterns need double backslashes in MOO code:**
+A string literal needs two backslashes for each backslash of a PCRE pattern:
 
 | Pattern Meaning | MOO String Literal |
 |-----------------|-------------------|
@@ -612,14 +602,3 @@ MOO patterns use `%` and need no doubling.
 | `%.` | `\.` |
 | `%%` | `%` |
 | A literal `(`, `)`, `{`, `}` or vertical bar, written plainly | The same character after a `\` |
-
----
-
-## Version History
-
-| Version | Changes |
-|---------|---------|
-| 2.8.0 (Nov 2026) | Moved from PCRE to PCRE2; `pcre_match()` flags accept booleans; empty subjects allowed in `pcre_match()` |
-| 2.6.1 (Mar 2020) | Added pattern caching, `pcre_cache_stats()` |
-| 2.3.14 (Jun 2018) | **Breaking change:** Rewrote `pcre_match()` to return list of maps |
-| 1.8.3+toastsoft_2 (Sep 2017) | Initial PCRE support |
