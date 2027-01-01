@@ -104,7 +104,7 @@ func TestParseHTTPMessageHeaderStatesAndConsumption(t *testing.T) {
 				{name: "incomplete header", suffix: "X: a\r"},
 				{name: "incomplete body", suffix: "Content-Length: 4\r\n\r\nabc"},
 				{name: "invalid header", suffix: "Bad Name: a\r\nREST", consumed: 13, complete: true, errorCode: "INVALID_HEADER_TOKEN"},
-				{name: "no body leaves suffix", suffix: "Content-Length: 0\r\n\r\nREST", consumed: 21, complete: true},
+				{name: "no body leaves suffix", suffix: "X: a\r\n\r\nREST", consumed: 8, complete: true},
 				{name: "length body leaves suffix", suffix: "Content-Length: 4\r\n\r\nDATAREST", consumed: 25, complete: true, body: "DATA", hasBody: true},
 				{name: "chunked body takes priority", suffix: "Content-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\nREST", consumed: 61, complete: true, body: "x", hasBody: true},
 			} {
