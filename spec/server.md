@@ -293,7 +293,7 @@ are read when used:
 | `json_max_parse_depth` | INT | 1000 | Nesting limit for parsed JSON |
 | `file_io_max_files` | INT | 256 | Most files open at once |
 | `sqlite_max_handles` | INT | 20 | Most SQLite databases open at once |
-| `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (below 100 acts as 100) |
+| `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (0 to 99 acts as 100; below 0 or above 100000000 acts as 100000000) |
 
 `max_string_concat`, `max_list_value_bytes` and `max_map_value_bytes` have a
 minimum of 1021 and a maximum of 2147482626. A positive value below the minimum

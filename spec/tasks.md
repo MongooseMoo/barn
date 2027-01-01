@@ -95,7 +95,7 @@ Command path:
 4. Otherwise the line is matched against verbs on the player, the player's
    location, the direct object and the indirect object, in that order.
 5. With no match, `huh` is called on the player's location, or on the player
-   when `$server_options.player_huh` is true. With no `huh` the player is sent
+   when `$server_options.player_huh` is a nonzero INT. With no `huh` the player is sent
    `I couldn't understand that.`
 
 `do_command` and the verb or `huh` that follows it share one task ID and one
