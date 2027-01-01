@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -289,18 +288,21 @@ const defaultFileIOMaxFiles = 256
 // one, refused once $server_options.file_io_max_files files are open. The
 // number stays reserved until the open finishes or releaseFileHandle frees it.
 func reserveFileHandle(ctx *Execution) (int64, bool) {
-	limit := int(serverIntOption(ctx, "file_io_max_files", defaultFileIOMaxFiles))
+	limit := serverIntOption(ctx, "file_io_max_files", defaultFileIOMaxFiles)
 	files := &ctx.Session.runtime.files
 	files.mu.Lock()
 	defer files.mu.Unlock()
 	for files.handles[files.nextID] != nil {
 		files.nextID++
 	}
-	if len(files.handles) >= limit {
+	// Toast compares the size_t count with the int option, so a negative option
+	// never refuses.
+	if limit >= 0 && int64(len(files.handles)) >= int64(limit) {
 		return 0, false
 	}
 	id := files.nextID
 	files.handles[id] = &mooFileHandle{id: id}
+	files.order.insert(id)
 	files.nextID++
 	return id, true
 }
@@ -317,6 +319,7 @@ func releaseFileHandle(ctx *Execution, id int64) {
 func releaseFileHandleLocked(ctx *Execution, id int64) {
 	files := &ctx.Session.runtime.files
 	delete(files.handles, id)
+	files.order.erase(id)
 	if len(files.handles) == 0 {
 		files.nextID = 1
 	}
@@ -1185,22 +1188,15 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	ctx.Session.runtime.files.mu.Lock()
-	if len(ctx.Session.runtime.files.handles) == 0 {
-		ctx.Session.runtime.files.mu.Unlock()
-		return types.Ok(types.NewEmptyList())
-	}
-	ids := make([]int64, 0, len(ctx.Session.runtime.files.handles))
-	for id, h := range ctx.Session.runtime.files.handles {
-		if h.file != nil {
-			ids = append(ids, id)
+	// Toast's unordered_map order (handle_order.go).
+	files := &ctx.Session.runtime.files
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	out := make([]types.Value, 0, len(files.order.list))
+	for _, id := range files.order.list {
+		if files.handles[id].file != nil {
+			out = append(out, types.NewInt(id))
 		}
-	}
-	ctx.Session.runtime.files.mu.Unlock()
-	slices.Sort(ids)
-	out := make([]types.Value, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, types.NewInt(id))
 	}
 	return types.Ok(types.NewList(out))
 }

@@ -735,7 +735,7 @@ func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	// Toast's unordered_map order (sqlite_handle_order.go).
+	// Toast's unordered_map order (handle_order.go).
 	rt := &ctx.Session.runtime.sqlite
 	rt.mu.Lock()
 	out := make([]types.Value, 0, len(rt.handles))

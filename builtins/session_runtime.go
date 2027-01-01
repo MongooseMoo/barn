@@ -20,6 +20,7 @@ type sessionRuntime struct {
 		mu      sync.Mutex
 		nextID  int64
 		handles map[int64]*mooFileHandle
+		order   handleOrder
 	}
 	sqlite  sqliteSession
 	recycle struct {
@@ -93,6 +94,7 @@ func (s *Session) Close() error {
 	r.runtime.files.mu.Lock()
 	files := r.runtime.files.handles
 	r.runtime.files.handles = make(map[int64]*mooFileHandle)
+	r.runtime.files.order.list = nil
 	r.runtime.files.mu.Unlock()
 	for _, h := range files {
 		if h.file == nil {
