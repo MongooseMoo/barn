@@ -29,8 +29,8 @@ between tokens.
 **Parameters:**
 - `value`: Value to convert
 - `mode`: `"common-subset"` (default) or `"embedded-types"`
-- `disable_binary_escapes`: Any type, read by truth value (default: false). When
-  true, `~XX` sequences in strings are copied unchanged. See section 1.4.
+- `disable_binary_escapes`: Any type, read by truth value (default: false). See
+  section 1.4.
 
 **Type mapping:**
 
@@ -64,14 +64,12 @@ generate_json(["name" -> "Alice", "age" -> 30])
 ```
 
 **Nesting:** At most 127 levels of lists and maps are written correctly. Deeper
-values raise no error but produce malformed JSON, because `generate()` (json.cc)
-ignores the depth error of the JSON writer.
+values give malformed JSON or raise `E_INVARG`.
 
 **Errors:**
-- E_TYPE: `mode` is not a string
-- E_INVARG: Unknown `mode`
 - E_INVARG: The value is, or contains at any depth, an anonymous object, a waif,
-  or a FLOAT that is infinite or NaN
+  or a FLOAT that is infinite or NaN. As a map key such a FLOAT is written as a
+  name instead, such as `"inf.0"`.
 
 ---
 
@@ -108,8 +106,8 @@ for another type. They are lower case and matched exactly:
 
 | Suffix | Decoded as |
 |--------|------------|
-| `\|int` | INT, by `strtol` in base 10 |
-| `\|float` | FLOAT, by `strtod` (so `inf` and `nan` are accepted) |
+| `\|int` | INT, in decimal |
+| `\|float` | FLOAT; `inf`, `nan` and hexadecimal are accepted |
 | `\|obj` | OBJ, with or without the leading `#` |
 | `\|err` | ERR, by name without regard to case; an unknown name gives `E_NONE` |
 | `\|bool` | `true` if the text is exactly `true`, otherwise `false` |
@@ -139,7 +137,7 @@ When generating a string:
 - Unless `disable_binary_escapes` is true, a MOO binary escape for a control
   character, `~00` to `~1F`, is converted too: `~08`, `~0A`, `~0C` and `~0D`
   become `\b`, `\n`, `\f` and `\r`, and the others, `~09` included, become
-  `\u00XX`. Binary escapes from `~20` up are ordinary text.
+  `\u00XX` with the digits as written. Binary escapes from `~20` up are ordinary text.
 - `\~` protects a tilde: the backslash is dropped and the tilde is copied as it
   is, in either setting of `disable_binary_escapes`.
 - Every other byte, including those above `~7F`, is copied unchanged.
@@ -188,8 +186,7 @@ parse_json("{\"1|int\":1,\"1\":2}", "embedded-types")  => [1 -> 1, "1" -> 2]
 ```
 
 **Errors:**
-- E_TYPE: `string` or `mode` is not a string
-- E_INVARG: Unknown `mode`
+- E_TYPE: `string` is not a string
 - E_INVARG: Invalid JSON syntax (see section 5)
 - E_INVARG: Two names in one object that are the same MOO key. Keys compare
   without regard to case, so `{"a":1,"A":2}` is rejected as `{"a":1,"a":2}` is.
@@ -274,9 +271,6 @@ Not all MOO values survive round-trip:
 | #0 | "#0" (string!) | #0 ✓ |
 | E_TYPE | "E_TYPE" (string!) | E_TYPE ✓ |
 
-**In the default mode, object numbers, errors and non-string map keys become
-strings and don't round-trip to their original types.**
-
 In both modes:
 - A FLOAT keeps only 15 significant digits, so `0.1 + 0.2` comes back as `0.3`.
 - A raw newline, or any raw control character except a tab, comes back in `~XX`
@@ -284,15 +278,9 @@ In both modes:
 
 ---
 
-## 5. Error Handling
+## 5. Rejected and Accepted Text
 
-| Error | Condition |
-|-------|-----------|
-| E_INVARG | Invalid JSON syntax, unknown mode, unsupported value, duplicate name, nesting too deep |
-| E_TYPE | `parse_json` of a non-string, or a mode that is not a string |
-| E_ARGS | Wrong argument count |
-
-Common parse errors:
+Text that raises `E_INVARG`:
 - Empty or blank text, or text that ends before the value is complete
 - Trailing comma
 - Single quotes (must use double)

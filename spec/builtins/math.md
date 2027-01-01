@@ -2,16 +2,15 @@
 
 ## Overview
 
-Mathematical functions for arithmetic, trigonometry, and numeric operations.
-
-None of these functions converts between INT and FLOAT. A parameter described
+A parameter described
 as a float accepts only a FLOAT, so `sqrt(4)` raises `E_TYPE`. Calling any
-function with the wrong number of arguments raises `E_ARGS`. `toint()` and
-`tofloat()` are documented in [types.md](types.md), `random_bytes()` in
+function with the wrong number of arguments raises `E_ARGS`.
+
+`toint()` and `tofloat()` are documented in [types.md](types.md), `random_bytes()` in
 [crypto.md](crypto.md), and the arithmetic operators in
 [operators.md](../operators.md).
 
-FLOAT results are shown as the server prints them, with 15 significant digits.
+FLOAT results are shown as the server prints them, with up to 15 significant digits.
 
 ---
 
@@ -42,7 +41,7 @@ unchanged: `abs(-9223372036854775807 - 1)` is `-9223372036854775808`.
 
 **Signature:** `min(num1 [, num2, ...]) → INT|FLOAT`
 
-**Description:** Returns smallest value. All arguments must have the same type.
+**Description:** Returns smallest value.
 
 **Examples:**
 ```moo
@@ -54,7 +53,6 @@ min(1, 2.0)         => E_TYPE
 ```
 
 **Errors:**
-- E_ARGS: No arguments
 - E_TYPE: Non-numeric argument, or a mixture of INT and FLOAT
 
 ---
@@ -63,7 +61,7 @@ min(1, 2.0)         => E_TYPE
 
 **Signature:** `max(num1 [, num2, ...]) → INT|FLOAT`
 
-**Description:** Returns largest value. All arguments must have the same type.
+**Description:** Returns largest value.
 
 **Examples:**
 ```moo
@@ -74,7 +72,6 @@ max(1.0, 2)         => E_TYPE
 ```
 
 **Errors:**
-- E_ARGS: No arguments
 - E_TYPE: Non-numeric argument, or a mixture of INT and FLOAT
 
 ---
@@ -104,8 +101,8 @@ random(5, 5)     => 5
 - E_INVARG: min > max
 - E_TYPE: Non-integer argument
 
-`random()` and `frandom()` draw from one generator (a 64-bit Mersenne Twister),
-which the server seeds when it starts. It is not suitable for secrets.
+The server seeds the generator behind `random()` and `frandom()` when it starts,
+so the numbers differ from one run of the server to the next.
 
 ---
 
@@ -139,7 +136,6 @@ frandom(0.11, 0.14, 1) => 0.11      (0.1 is below the lower bound)
 **Errors:**
 - E_TYPE: `min` or `max` is not a FLOAT, or `precision` is not an INT
 - E_INVARG: `precision` is below 0 or above 15
-- E_ARGS: No arguments (zero-arg form does not exist)
 
 ---
 
@@ -148,7 +144,7 @@ frandom(0.11, 0.14, 1) => 0.11      (0.1 is below the lower bound)
 **Signature:** `reseed_random() → INT`
 
 **Description:** Seeds the generator behind `random()` and `frandom()` again
-from the system's entropy source. Returns 0. There is no way to choose the seed.
+from the system's entropy source and the clock. Returns 0.
 
 **Errors:**
 - E_PERM: Programmer is not a wizard
@@ -166,8 +162,8 @@ C's `%f` format, or `%e` when `scientific` is given and true.
 
 **Parameters:**
 - `float`: Number to format
-- `precision`: Decimal places. Values above 21 (`__DECIMAL_DIG__` on x86-64)
-  are treated as 21.
+- `precision`: Decimal places. Values above 21 on x86-64 Linux, or above 17 on
+  ARM macOS, are treated as that number.
 - `scientific`: If true, use scientific notation. Any type is accepted and read
   by truth value.
 
@@ -262,7 +258,7 @@ round(-0.4)  => -0.0
 
 ## 3. Trigonometric Functions
 
-All angles in radians. All functions require FLOAT arguments (integers not accepted).
+All angles are in radians.
 
 ### 3.1 sin
 
@@ -304,9 +300,8 @@ tan(0.0)                 => 0.0
 tan(3.14159265359/4.0)   => 1.0000000000001
 ```
 
-No FLOAT is exactly an odd multiple of π/2, so `tan()` never raises an error at
-an asymptote. It returns a large number: `tan(3.14159265358979/2.0)` is
-`618986325617924.0`.
+Next to an asymptote `tan()` raises no error but returns a large number:
+`tan(3.14159265358979/2.0)` is `618986325617924.0`.
 
 **Errors:**
 - E_TYPE: Non-float argument
@@ -427,10 +422,10 @@ atan2(0.0, 0.0)    => 0.0
 
 **Errors:**
 - E_TYPE: Non-float argument
-- E_INVARG: Never caused by the arguments. `bf_atan2` (numbers.cc) tests the C
-  `errno` without clearing it first, so a domain error left by an earlier call
-  raises `E_INVARG` here: `atan2(1.0, 1.0)` directly after a caught
-  `sqrt(-1.0)`. `atan(y, x)` does not have this fault.
+- E_INVARG: An earlier call to a function of section 3 or 4 raised `E_INVARG`
+  for a value outside its domain, as in `atan2(1.0, 1.0)` directly after a
+  caught `sqrt(-1.0)`. The arguments of `atan2()` never cause it, and
+  `atan(y, x)` does not have this fault.
 
 ---
 
@@ -493,8 +488,6 @@ atanh(0.5)  => 0.549306144334055
 ---
 
 ## 4. Exponential and Logarithmic
-
-All functions require FLOAT arguments (integers not accepted).
 
 ### 4.1 sqrt
 
@@ -604,9 +597,9 @@ coordinates always give the same result.
 **Parameters:**
 - `coords`: LIST of 1 to 4 FLOAT values
 
-**Returns:** FLOAT in approximately the range [-1.0, 1.0]. Each coordinate is
-converted to a 32-bit C integer on the way, so one-dimensional coordinates
-beyond that range can give results far outside it.
+**Returns:** FLOAT in approximately the range [-1.0, 1.0]. A one-dimensional
+coordinate beyond the range of a signed 32-bit integer can give a result far
+outside it.
 
 **Examples:**
 ```moo
@@ -617,8 +610,8 @@ simplex_noise({0.5, 0.5})  => -0.526554027795399
 **Errors:**
 - E_TYPE raised: `coords` is not a list, or an element is not a FLOAT
 - E_TYPE **returned as the value**, not raised: a list of floats (or an empty
-  list) whose length is not 1 to 4. `bf_simplex_noise` (simplexnoise.cc) packs
-  the error as an ordinary result, so a `try` or catch expression does not see it.
+  list) whose length is not 1 to 4. A `try` statement or catch expression does
+  not see it.
 
 ---
 
@@ -663,12 +656,11 @@ three-dimensional point to another in whole degrees.
   measured from the positive x axis towards the positive y axis.
 - `elevation`: The angle above (positive) or below (negative) the x-y plane.
 
-Nothing is checked for overflow: once the squared x or y displacement exceeds
+Overflow raises no error: once the squared x or y displacement exceeds
 the largest FLOAT, `elevation` is 0.
 
-Both angles are truncated toward zero. The radian-to-degree factor in
-`bf_relative_heading` (numbers.cc) is 57.2957795130823, slightly below 180/π, so
-many exact angles come out one degree short.
+Both angles are truncated toward zero, and many exact angles come out one degree
+short, such as 44 for 45 degrees.
 
 **Examples:**
 ```moo
@@ -687,37 +679,14 @@ relative_heading({0.0, 0.0, 0.0}, {0.0, 0.0, 0.0})   => {0, 0}
 
 ---
 
-## 6. Error Handling
-
-**Type Errors (E_TYPE):**
-- All functions in sections 3 and 4, plus `cbrt`, `ceil`, `floor`, `trunc`,
-  `round`, `frandom` and `floatstr`, require a FLOAT; passing an integer raises
-  `E_TYPE`
-- `abs()`, `min()` and `max()` accept INT or FLOAT, but `min()` and `max()` do
-  not accept both in one call
-- `random()` accepts only INT
-
-**Domain Errors (E_INVARG):** the C library reports a domain error
-- sqrt(x), log(x) and log10(x) where x < 0
-- asin(x) and acos(x) where |x| > 1
-- acosh(x) where x < 1
-- atanh(x) where |x| > 1
-
-**Range Errors (E_FLOAT):** the C library reports a range error, or the result
-is not finite
-- log(x) and log10(x) where x is zero
-- atanh(x) where x is 1.0 or -1.0
-- exp(x), sinh(x) and cosh(x) on overflow, and exp(x) on underflow to zero
-
-**Argument Count Errors (E_ARGS):**
-- min() and max() with no arguments
-- Any function called with wrong number of arguments
+## 6. Special Arguments
 
 ### 6.1 Infinite and NaN Arguments
 
-FLOAT literals, `tofloat()` and the arithmetic operators raise an error instead
-of producing an infinity. Infinities come from `distance()` overflow and from
-`parse_json("\"inf|float\"", "embedded-types")`, which also accepts `nan`. The
+A FLOAT literal that is too large does not compile, and `tofloat()` and the
+arithmetic operators raise an error instead of producing an infinity. Infinities
+come from `distance()` overflow and from `parse_json("\"inf|float\"",
+"embedded-types")`, which also accepts `nan`. The
 `%` operator does not check its result and can give NaN when its operands are
 near the largest FLOAT, as in `1e308 % 1.7e308`. Given such an argument:
 

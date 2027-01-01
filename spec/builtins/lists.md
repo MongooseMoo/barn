@@ -2,9 +2,8 @@
 
 ## Overview
 
-List manipulation functions. All list indices are 1-based. Lists are values:
-every function returns a new list and leaves its argument unchanged. Calling
-any function with the wrong number of arguments raises `E_ARGS`.
+All list indices are 1-based. No function here changes the list it is given.
+Calling any of them with the wrong number of arguments raises `E_ARGS`.
 
 Functions that compare elements use one of two comparisons (`equal()` itself is
 documented in [types.md](types.md)):
@@ -58,7 +57,6 @@ length(["a" -> 1])         => 1
 - Index length(list): append to end
 - Indices > length(list) are **clamped** to length(list) (appends)
 - Indices < 0 are **clamped** to 0 (inserts at beginning)
-- Omit index: append to end (same as index = length(list))
 
 **Examples:**
 ```moo
@@ -73,7 +71,6 @@ listappend({1, 2}, 5, -3)    => {5, 1, 2}     // Clamped to 0
 **Errors:**
 - E_TYPE: First arg not a list, or index not an INT
 - E_QUOTA: Result too large (see 1.8)
-- Note: **No E_RANGE** - out of bounds indices are clamped
 
 ---
 
@@ -94,7 +91,6 @@ listappend({1, 2}, 5, -3)    => {5, 1, 2}     // Clamped to 0
 - Index length(list)+1: append to end
 - Indices > length(list)+1 are **clamped** to length(list)+1 (appends)
 - Indices <= 0 are **clamped** to 1 (inserts at beginning)
-- Omit index: insert at beginning (same as index = 1)
 
 **Examples:**
 ```moo
@@ -108,11 +104,11 @@ listinsert({1, 2}, 0, 0)     => {0, 1, 2}     // Index 0 clamped to 1
 **Errors:**
 - E_TYPE: First arg not a list, or index not an INT
 - E_QUOTA: Result too large (see 1.8)
-- Note: **No E_RANGE** - out of bounds indices are clamped
 
-`listappend`, `listinsert` and `listset` hold the position in a 32-bit C
-integer, so an index outside that range loses its upper bits before it is
-clamped or checked.
+In `listinsert` and `listset` an index outside the range of a signed 32-bit
+integer is first reduced to its low 32 bits, read as a signed number:
+`listset({1, 2, 3}, 9, 4294967297)` is `{9, 2, 3}`. In `listappend` the same
+happens to the index plus 1, so index 2147483647 inserts at the beginning.
 
 ---
 
@@ -121,10 +117,6 @@ clamped or checked.
 **Signature:** `listdelete(list, index) → LIST`
 
 **Description:** Returns new list with element removed.
-
-**Index semantics:**
-- Valid range: **1 to length(list)**
-- Index must be valid 1-based index
 
 **Examples:**
 ```moo
@@ -204,7 +196,7 @@ setremove({"Foo", "foo"}, "FOO")  => {"foo"}  (strings ignore case)
 ### 1.8 Value Size Limits
 
 `setadd`, `setremove`, `listappend`, `listinsert`, `listdelete` and `listset`
-check the size (`value_bytes`) of the list they return against the cached
+check the size (`value_bytes`) of the list they return against
 `$server_options.max_list_value_bytes`. The check applies to the result
 whether or not it changed: `setremove` and `listdelete` of a list that is
 already over the limit fail. The limit in force is the one most recently
@@ -234,7 +226,7 @@ seconds, and `try` does not catch it.
 
 ### 2.1 Indexing
 
-Lists use 1-based indexing:
+A list is indexed in four forms:
 
 ```moo
 list[index]                 // Get element
@@ -286,8 +278,8 @@ x = {1, 2, 3}; x[1..0] = {7};         // x is {7, 1, 2, 3}
 
 **Description:** Returns the 1-based position of the first element equal to
 value, 0 if there is none. In a map the **values** are searched, not the keys,
-and the result is the position in key order. Use `maphaskey()` (maps.md) to
-look for a key.
+and the result is the position in key order. `maphaskey()` (maps.md) looks
+for a key.
 
 **Parameters:**
 - `value`: Value to search for
@@ -365,23 +357,17 @@ all_members("X", {"a", "x", "b", "x"})    => {2, 4}
 - `natural`: Natural string ordering (default: false). Runs of digits compare as numbers, except that when either run starts with `0` they compare digit by digit from the left, and whitespace is skipped. Comparisons are case-insensitive in both modes.
 - `reverse`: Reverse order (default: false)
 
-**Threading:** While the calling activation's thread mode is on (the
-default), every call, even on an empty list, suspends the task and runs the
-work in a background thread. Other tasks can run meanwhile: a zero-delay fork
-made just before the call has usually, but not always, run when the call
-returns. The task resumes as a background task with a fresh
-`bg_ticks`/`bg_seconds` budget. With `set_thread_mode(0)` the call runs inline:
-the task does not suspend and its tick budget carries on.
+**Threading:** As for `all_members()` (section 2.3).
 
 **Type constraints:**
 - The list used for comparisons (`keys` if non-empty, otherwise `list`) must contain only one scalar type: INT, FLOAT, OBJ, ERR, or STR.
 - Lists, maps, waifs, and anonymous objects are not sortable and give E_TYPE.
-- BOOL values are accepted but not ordered: every comparison treats them as
-  equal and writes a line to the server log.
+- BOOL values are accepted but not ordered, and sorting them writes `Unknown type
+  in sort compare` lines to the server log.
 
-**Order of equal keys:** Unspecified. The sort (`std::sort`) is not stable, so
-elements with equal keys, including strings that differ only in case, can
-change places in longer lists.
+**Order of equal keys:** The sort is not stable. Elements with equal keys,
+including strings that differ only in case, can change places in a list of more
+than 16 elements.
 
 **Examples:**
 ```moo
@@ -402,9 +388,9 @@ sort(data, keys)                   => {{"Bob", 25}, {"Alice", 30}, {"Carol", 35}
 - E_TYPE: Mixed element types, or unsupported element type
 - E_QUOTA: No background thread can be started (see `set_thread_mode` in tasks.md)
 
-The length and element errors are found by the sorting work itself. They are
-raised when it ran in a background thread. With `set_thread_mode(0)` the error
-code is **returned as the value** of the call instead.
+After `set_thread_mode(0)` the errors for the length of `keys` and for the
+element types are not raised: the error code is **returned as the value** of the
+call.
 
 ---
 
@@ -439,13 +425,9 @@ reverse("abc")           => "cba"
 - `default_value`: Only used when `index` is STR and a map key is missing
 
 **Semantics:**
-- If `index` is INT: for each element, return the item at that index (1-based). Strings yield 1-character strings.
-- If `index` is LIST of INT: for each element, return a list of those positions (1-character strings for string elements). Positions may repeat.
+- If `index` is INT: each element must be a LIST or STR. For each element, return the item at that index (1-based). Strings yield 1-character strings.
+- If `index` is LIST of INT: each element must be a LIST or STR. For each element, return a list of those positions (1-character strings for string elements). Positions may repeat.
 - If `index` is STR: each element must be a MAP. For each map, return the value for that key, ignoring case. If the key is missing and `default_value` is provided, append `default_value`. If the key is missing and no default is provided, nothing is appended for that map.
-
-**Type requirements:**
-- When `index` is INT or LIST, each element must be a LIST or STR.
-- When `index` is STR, each element must be a MAP.
 
 **Index validation:** The index is checked first, even when `list` is empty.
 - Empty index list raises E_RANGE
@@ -468,8 +450,6 @@ slice({["a" -> 1], ["b" -> 2]}, "a", 0) => {1, 0}
 
 **Errors:**
 - E_TYPE: First arg not a list
-- E_INVARG: Bad index type, element types do not match index type, or non-int in index list
-- E_RANGE: Empty index list, zero/negative indices, or out-of-range index
 
 ---
 
@@ -496,14 +476,3 @@ Splicing anything but a list, including a string or a map, raises `E_TYPE`.
 `+` also builds lists: with a list on the left, a list on the right is
 concatenated and any other value is appended. `{1, 2} + {3, 4}` is
 `{1, 2, 3, 4}` and `{1, 2} + 3` is `{1, 2, 3}`.
-
----
-
-## 6. Error Handling
-
-| Error | Condition |
-|-------|-----------|
-| E_TYPE | Argument of the wrong type; unsortable elements in `sort` |
-| E_RANGE | Index out of bounds (`listdelete`, `listset`, `slice`, indexing) |
-| E_INVARG | `is_member` or `reverse` of an unsupported type; `slice` type mismatch; `sort` key count |
-| E_QUOTA | Result over `max_list_value_bytes` (see 1.8) |
