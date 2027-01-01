@@ -51,7 +51,7 @@ done
 ref=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["implementation_ref"])' "$repo/profiles/toast/stock-wsl-testdb.json")
 ref=${TOAST_REF:-$ref}
 cache=${TOAST_RUN_CACHE:-$HOME/.cache/toast-run}
-key=$(printf '%s\n' "$ref" "${edits[@]}" -- "${cmake[@]}" | sha256sum | cut -c1-16)
+key=$(printf '%s\n' "checked options" "$ref" "${edits[@]}" -- "${cmake[@]}" | sha256sum | cut -c1-16)
 build=$cache/$key
 mkdir -p "$cache"
 exec 9> "$build.lock"
@@ -67,14 +67,43 @@ path, text = sys.argv[1], open(sys.argv[1]).read()
 for edit in sys.argv[2:]:
     verb, _, rest = edit.partition(" ")
     name, _, value = rest.partition("=")
-    line = re.compile(r"^[ \t]*(?:/\*[ \t]*)?#[ \t]*define[ \t]+%s\b[^\n]*$" % re.escape(name), re.M)
-    if not line.search(text):
+    define = r"#[ \t]*define[ \t]+%s\b[^\n]*$" % re.escape(name)
+    # A #define in force comes before one that is only a commented example.
+    for start in (r"^[ \t]*", r"^[ \t]*/\*[ \t]*"):
+        line = re.compile(start + define, re.M)
+        if line.search(text):
+            break
+    else:
         sys.exit(f"options.h has no #define {name}; use --cmake for it")
     text = line.sub(f"#define {name} {value}".rstrip() if verb == "set" else "", text, count=1)
 open(path, "w").write(text)
 PY
   mkdir "$build/build"
-  if ! (cd "$build/build" && cmake -DCMAKE_BUILD_TYPE=Release "${cmake[@]}" .. && cmake --build . -j4) > "$build/build.log" 2>&1; then
+  if ! (cd "$build/build" && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "${cmake[@]}" ..) > "$build/build.log" 2>&1; then
+    tail -30 "$build/build.log" >&2
+    exit 1
+  fi
+  # Ask the compiler what each option is now, so that no run uses a build in
+  # which the requested change had no effect.
+  python3 - "$build" "${edits[@]}" <<'PY'
+import json, re, shlex, subprocess, sys
+build = sys.argv[1]
+entry = next(e for e in json.load(open(f"{build}/build/compile_commands.json")) if e["file"].endswith("/server.cc"))
+args = shlex.split(entry["command"])
+del args[args.index("-o"):args.index("-o") + 2]
+args = [a for a in args if a != "-c" and a != entry["file"]]
+out = subprocess.run(args + ["-E", "-dM", "-x", "c++", f"{build}/src/include/options.h"], cwd=entry["directory"],
+                     check=True, capture_output=True, text=True).stdout
+real = dict(re.findall(r"^#define (\w+) ?(.*)$", out, re.M))
+for edit in sys.argv[2:]:
+    verb, _, rest = edit.partition(" ")
+    name, _, value = rest.partition("=")
+    if verb == "unset" and name in real:
+        sys.exit(f"{name} is still defined as {real[name]!r}")
+    if verb == "set" and (name not in real or value and real[name].split() != value.split()):
+        sys.exit(f"{name} is {real.get(name)!r}, not {value!r}")
+PY
+  if ! cmake --build "$build/build" -j4 >> "$build/build.log" 2>&1; then
     tail -30 "$build/build.log" >&2
     exit 1
   fi
