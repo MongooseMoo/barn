@@ -49,8 +49,15 @@ type NativeControlOrigin struct {
 	HandlerPCs []int
 }
 
+// NativeContinuation is one place Toast can hold an activation paused in a verb
+// or builtin it called: a call, or an index operation, which calls a WAIF's
+// :_index or :_set_index (execute.cc OP_REF, OP_PUSH_REF and OP_INDEXSET).
 type NativeContinuation struct {
-	Node     ir.Node
+	Node ir.Node
+	// Assigned is set at the OP_INDEXSET of Node, an index target, to the
+	// expression whose value the assignment stores. Toast holds that value as
+	// the activation's temporary (OP_PUT_TEMP) until the assignment is done.
+	Assigned ir.Expr
 	Vector   int
 	PC       int
 	Stack    []NativeValueOrigin
@@ -60,6 +67,17 @@ type NativeContinuation struct {
 	// ClearUnknown is set when that depends on the path into the block.
 	Cleared      []string
 	ClearUnknown bool
+}
+
+// nativeSiteKey names a continuation within its source. An index target of a
+// nested assignment has two: the read of its collection and the store into it.
+type nativeSiteKey struct {
+	node  ir.Node
+	store bool
+}
+
+func (site *NativeContinuation) key() nativeSiteKey {
+	return nativeSiteKey{node: site.Node, store: site.Assigned != nil}
 }
 
 type NativeVectorLayout struct {

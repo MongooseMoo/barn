@@ -39,11 +39,20 @@ var barnFrameTaskShapes = []struct {
 	{"call_function recreate", `call_function("recreate", #0.gone2, #0.p);`, ""},
 	{"recycle", "recycle(#0.rc);", ""},
 	{"call_function recycle", `call_function("recycle", #0.rc2);`, ""},
-	{"create anonymous", "create(#0.p, 1);", ":initialize): create: no Toast form"},
-	{"call_function create anonymous", `call_function("create", #0.p, 1);`, ":initialize): call_function: no Toast form"},
-	{"recycle anonymous", "recycle(create(#0.rcp, 1));", ":recycle): recycle: no Toast form"},
-	{"WAIF index set", "w = #0.wv; w[1] = 2;", "is not paused at a call"},
+	{"create anonymous", "create(#0.p, 1);", ""},
+	{"call_function create anonymous", `call_function("create", #0.p, 1);`, ""},
+	{"recycle anonymous", "recycle(create(#0.rcp, 1));", ""},
+	{"collected anonymous", "create(#0.rcp, 1);", ""},
+	{"WAIF index set", "w = #0.wv; w[1] = 2;", ""},
+	{"WAIF index", "w = #0.wv; w[1];", ""},
+	{keptResultLocal, "#0.thing:pp(1);", "does not match its caller's indexed assignment"},
 }
+
+// keptResultLocal is a shape no MOO source makes: every task Barn can suspend
+// from source has a Toast form here. Its innermost frame is saved as storing its
+// result in its caller's local, as a WAIF's :_set_index does, though its caller
+// is not at an indexed assignment. Barn loads it, and refuses to export it.
+const keptResultLocal = "result kept in a local"
 
 // The objects and verbs the shapes use. Property names avoid the builtin
 // properties (r, w, f, ...).
@@ -81,6 +90,8 @@ var barnFrameTaskWorld = []string{
 	`set_verb_code(wc, "new", {"return new_waif();"});`,
 	`add_verb(wc, {#3, "xd", ":_set_index"}, {"this", "none", "this"});`,
 	`set_verb_code(wc, ":_set_index", {"suspend();"});`,
+	`add_verb(wc, {#3, "xd", ":_index"}, {"this", "none", "this"});`,
+	`set_verb_code(wc, ":_index", {"suspend();"});`,
 	`add_property(#0, "wv", wc:new(), {#3, "rw"});`,
 }
 
@@ -119,6 +130,7 @@ func writeBarnFrameTaskCheckpoint(t *testing.T) string {
 			settled = settled && snapshot.State == task.TaskSuspended
 		}
 		if settled {
+			keepResultInLocal(t, session, suspended)
 			source := filepath.Join(t.TempDir(), "barn-frame-tasks.db")
 			if err := dbformat.WriteCheckpoint(source, store, queued, suspended, nil); err != nil {
 				t.Fatalf("write source checkpoint: %v", err)
@@ -130,6 +142,23 @@ func writeBarnFrameTaskCheckpoint(t *testing.T) string {
 		}
 		session.runtime.ProcessReadyTasks()
 	}
+}
+
+// keepResultInLocal gives the one task called pp with an argument the
+// keptResultLocal shape.
+func keepResultInLocal(t *testing.T, session *EvalSession, suspended []task.Snapshot) {
+	t.Helper()
+	for index := range suspended {
+		saved := session.runtime.GetTask(suspended[index].ID).PersistenceSnapshot()
+		frames := saved.VM.Frames
+		if len(frames) < 2 || frames[1].Verb != "pp" || len(frames[1].Args) != 1 {
+			continue
+		}
+		frames[len(frames)-1].ReturnLocal = 1
+		suspended[index] = saved
+		return
+	}
+	t.Fatal("no task has the shape to change")
 }
 
 var omittedLine = regexp.MustCompile(`(?m)^omitted task (\d+): #-?\d+:\S*, this #-?\d+: (.+)$`)

@@ -457,6 +457,25 @@ func InstructionLength(code []byte, ip int) int {
 	return 1 + instructionOperandCount(OpCode(code[ip]), code[ip+1:])
 }
 
+// IndexSetLocal returns the local slot that the OP_INDEX_SET ending at ip
+// stores into, or false when the instruction ending there is another one.
+func (program *Program) IndexSetLocal(ip int) (int, bool) {
+	code := program.Code
+	for at := 0; at < ip && at < len(code); {
+		end := at + InstructionLength(code, at)
+		if end == ip {
+			switch {
+			case OpCode(code[at]) == OP_INDEX_SET:
+				return int(code[at+1]), true
+			case OpCode(code[at]) == OP_WIDE_LOCALS && OpCode(code[at+1]) == OP_INDEX_SET:
+				return int(code[at+2])<<8 | int(code[at+3]), true
+			}
+		}
+		at = end
+	}
+	return 0, false
+}
+
 // IsImmediateInt checks if an opcode is an immediate integer
 func IsImmediateInt(op OpCode) bool {
 	return int(op) >= int(OP_IMM_BASE) && int(op) < int(OP_IMM_BASE)+OP_IMM_RANGE

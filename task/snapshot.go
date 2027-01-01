@@ -115,7 +115,11 @@ type NativeFrameSnapshot struct {
 type NativeBuiltinSnapshot struct {
 	Name  string
 	State string
-	Inner *NativeBuiltinSnapshot
+	// Anonymous is the object of a create, recreate or recycle continuation
+	// when it is an anonymous one. The number in State then names it in one
+	// file only, and the writer puts in the number the object has in its file.
+	Anonymous types.Value
+	Inner     *NativeBuiltinSnapshot
 }
 
 // MoveContinuationSnapshot is the persistent native state retained while a
@@ -280,6 +284,11 @@ func (s *Snapshot) TransformPersistenceValues(transform func(types.Value) types.
 		if frame.Native != nil {
 			frame.Native.Sentinel = transform(frame.Native.Sentinel)
 			frame.Native.Temporary = transform(frame.Native.Temporary)
+			for builtin := frame.Native.Builtin; builtin != nil; builtin = builtin.Inner {
+				if builtin.Anonymous.IsAnonymous() {
+					builtin.Anonymous = transform(builtin.Anonymous)
+				}
+			}
 		}
 		for index, value := range frame.Program.Constants {
 			frame.Program.Constants[index] = transform(value)

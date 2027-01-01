@@ -120,7 +120,12 @@ func nativeDisassemblyVectors(t *testing.T, rows []string) map[int]*nativeOracle
 			if previousCall {
 				current.PCs = append(current.PCs, pc)
 			}
-			previousCall = opcode == 10 || opcode == 12
+			switch opcode {
+			case 7, 10, 12, 14, 137: // INDEXSET, CALL_VERB, CALL_FUNC, INDEX, PUSHINDEX
+				previousCall = true
+			default:
+				previousCall = false
+			}
 		}
 	}
 	if len(result) == 0 {

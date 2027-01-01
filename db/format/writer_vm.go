@@ -239,7 +239,16 @@ func (w *Writer) writeNativeBuiltinData(saved *task.NativeBuiltinSnapshot, depth
 		return fmt.Errorf("checkpoint builtin nesting exceeds %d", maxCheckpointNesting)
 	}
 	switch saved.Name {
-	case "create", "recreate", "recycle", "move":
+	case "create", "recreate", "recycle":
+		if saved.Anonymous.IsAnonymous() {
+			id := saved.Anonymous.Obj()
+			if w.log != nil {
+				id = logAnonymousNumber(id)
+			}
+			return w.writeString(withAnonymousState(saved.State, id))
+		}
+		return w.writeString(saved.State)
+	case "move":
 		return w.writeString(saved.State)
 	case "call_function":
 		if saved.Inner == nil {

@@ -51,7 +51,7 @@ type barnImportLayout struct {
 	stack       []barnImportValue
 	locals      map[int]barnImportValue
 	localOwners map[int]ir.Node
-	calls       map[ir.Node]barnImportCall
+	calls       map[nativeSiteKey]barnImportCall
 	// forkDepths holds, per fork statement in code order, the operands the
 	// enclosing code holds while its body runs; a forked task starts without them.
 	forkDepths []int
@@ -68,7 +68,7 @@ type barnImportLayout struct {
 func newBarnImportLayout() *barnImportLayout {
 	return &barnImportLayout{
 		locals: make(map[int]barnImportValue), localOwners: make(map[int]ir.Node),
-		calls: make(map[ir.Node]barnImportCall), pending: -1,
+		calls: make(map[nativeSiteKey]barnImportCall), pending: -1,
 		finallys: make(map[ir.Node]int), exits: make(map[ir.Node]int),
 	}
 }
@@ -199,26 +199,55 @@ func (s *barnImportLayout) enter(c *lowerer, node ir.Node) func() {
 			}
 		}
 		switch node.(type) {
-		case *ir.VerbCallExpr, *ir.BuiltinCallExpr:
-			locals := make(map[int]barnImportValue)
-			for slot, value := range s.locals {
-				// A call's own argument/name helpers have already been consumed.
-				// Ancestor expression helpers remain live across this call.
-				if s.localOwners[slot] == node {
-					continue
-				}
-				for _, active := range s.nodes {
-					if s.localOwners[slot] == active.node {
-						locals[slot] = value
-						break
-					}
-				}
-			}
-			s.calls[node] = barnImportCall{IP: len(c.program.Code), Stack: append([]barnImportValue(nil), s.stack...), Locals: locals, Handlers: append([]barnImportHandler(nil), s.handlers...)}
+		case *ir.VerbCallExpr, *ir.BuiltinCallExpr, *ir.IndexExpr:
+			// The node's own argument, name and context helpers have already
+			// been consumed.
+			s.record(c, nativeSiteKey{node: node}, s.enclosingLocals(node))
 		}
 		s.nodes = s.nodes[:len(s.nodes)-1]
 		s.handlers = entryHandlers
 	}
+}
+
+// enclosingLocals are the temporaries of the constructs around node, which
+// remain live across a call node makes.
+func (s *barnImportLayout) enclosingLocals(node ir.Node) map[int]barnImportValue {
+	locals := make(map[int]barnImportValue)
+	for slot, value := range s.locals {
+		if s.localOwners[slot] == node {
+			continue
+		}
+		for _, active := range s.nodes {
+			if s.localOwners[slot] == active.node {
+				locals[slot] = value
+				break
+			}
+		}
+	}
+	return locals
+}
+
+// record describes the call that the instruction just emitted makes.
+func (s *barnImportLayout) record(c *lowerer, site nativeSiteKey, locals map[int]barnImportValue) {
+	s.calls[site] = barnImportCall{IP: len(c.program.Code), Stack: append([]barnImportValue(nil), s.stack...), Locals: locals, Handlers: append([]barnImportHandler(nil), s.handlers...)}
+}
+
+// recordTarget describes the OP_PUSH_REF or, with store, the OP_INDEX_SET just
+// emitted for target, which calls a WAIF's :_index or :_set_index. live are the
+// assignment's own temporaries that it reads again after the call.
+func (s *barnImportLayout) recordTarget(c *lowerer, target *ir.IndexTarget, store bool, live map[int]barnImportValue) {
+	s.flush(c)
+	locals := s.enclosingLocals(s.currentNode())
+	for slot, value := range live {
+		locals[slot] = value
+	}
+	if store {
+		// The result goes to a local. Every other call pushes its result, so a
+		// call's Stack ends with the operand that stands for it.
+		s.stack = append(s.stack, barnImportValue{origin: NativeValueOrigin{Kind: NativeExpression, Node: target}})
+		defer func() { s.stack = s.stack[:len(s.stack)-1] }()
+	}
+	s.record(c, nativeSiteKey{node: target, store: store}, locals)
 }
 
 // resetBranch starts a separately compiled arm with its enclosing expression's

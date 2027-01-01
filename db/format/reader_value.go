@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -191,10 +190,7 @@ func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, de
 		if err != nil {
 			return types.None, err
 		}
-		if database.log != nil {
-			return database.log.anonymousValue(types.ObjID(objID)), nil
-		}
-		return types.NewAnon(store.LoadedAnonymousIdentity(types.ObjID(objID))), nil
+		return database.anonymousValue(types.ObjID(objID)), nil
 
 	case 13: // WAIF
 		if database.log != nil {

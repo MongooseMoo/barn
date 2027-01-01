@@ -21,6 +21,9 @@ const (
 	NativeResumeBuiltin
 	NativeResumeEval
 	NativeResumePass
+	// NativeResumeIndexSet is a WAIF's :_set_index, whose result replaces the
+	// collection in the caller's local (bytecode.Program.IndexSetLocal).
+	NativeResumeIndexSet
 )
 
 // Rebuild compiles source the way the compile named by origin did: the whole
@@ -150,7 +153,7 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 	if site == nil || len(site.Stack) != len(saved.Stack)+1 {
 		return saved, 0, fmt.Errorf("native continuation PC %d does not match its saved stack", saved.IP)
 	}
-	barn, found := importing.calls[site.Node]
+	barn, found := importing.calls[site.key()]
 	if !found {
 		return saved, 0, fmt.Errorf("native continuation has no Barn callsite")
 	}
@@ -183,6 +186,12 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 		if origin.Kind == NativeListPrefix {
 			addNativePrefixValues(values, origin, value)
 		}
+	}
+	if site.Assigned != nil {
+		if saved.Native.Temporary.IsUnbound() || saved.Native.Temporary.IsNone() {
+			return saved, 0, fmt.Errorf("native indexed assignment does not hold the value it assigns")
+		}
+		values[NativeValueOrigin{Kind: NativeExpression, Node: site.Assigned}] = saved.Native.Temporary
 	}
 	resolve := func(value barnImportValue) (types.Value, error) {
 		if value.isLiteral {
@@ -351,6 +360,9 @@ func (c *Compiler) ConvertNativeFrame(saved task.VMFrameSnapshot, vector int, to
 		}
 	}
 	kind := NativeResumeVerb
+	if site.Assigned != nil {
+		kind = NativeResumeIndexSet
+	}
 	if builtin, ok := site.Node.(*ir.BuiltinCallExpr); ok {
 		kind = NativeResumeBuiltin
 		switch strings.ToLower(builtin.Name) {

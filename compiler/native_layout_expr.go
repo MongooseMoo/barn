@@ -120,8 +120,7 @@ func (s *nativeVector) expr(expr ir.Expr) {
 		s.savedStack = len(s.stack) - 1
 		s.expr(e.Index)
 		s.savedStack = old
-		s.emit(1)
-		s.result(e, 2)
+		s.call(e, 2, 1)
 	case *ir.RangeExpr:
 		s.expr(e.Expr)
 		old := s.savedStack
@@ -232,8 +231,7 @@ func (s *nativeVector) target(t ir.Target, indexed bool) {
 		s.expr(t.Index)
 		s.savedStack = old
 		if indexed {
-			s.emit(1)
-			s.push(NativeValueOrigin{Kind: NativeExpression, Node: t})
+			s.call(t, 0, 1) // OP_PUSH_REF leaves the collection and index
 		}
 	case *ir.RangeTarget:
 		s.target(t.Collection, true)
@@ -265,8 +263,7 @@ func (s *nativeVector) assign(e *ir.AssignExpr) {
 	for {
 		switch t := target.(type) {
 		case *ir.IndexTarget:
-			s.emit(1)
-			s.result(t, 3)
+			s.storeIndex(t, e.Value)
 			target = t.Collection
 			indexed = true
 			continue
