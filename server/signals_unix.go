@@ -4,7 +4,6 @@ package server
 
 import (
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -53,7 +52,6 @@ func (s *Server) handleOSSignal(sig os.Signal) error {
 	case syscall.SIGHUP, syscall.SIGILL, syscall.SIGQUIT, syscall.SIGSEGV, syscall.SIGBUS:
 		s.connManager.CloseListeners()
 		s.connManager.CloseConnections("server panic")
-		slog.Info("PANIC-DUMPING")
 		return s.Panic(fmt.Sprintf("Caught signal %d", sig))
 	}
 	return nil

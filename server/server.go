@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -264,11 +265,7 @@ func (s *Server) LoadDatabase() error {
 		}
 		shutdownMessage := "Server shutdown"
 		if ctx != nil {
-			caller := fmt.Sprintf("#%d", ctx.Programmer)
-			if name, errCode := s.store.DirectTxn().ObjectName(ctx.Programmer); errCode == types.E_NONE && name != "" {
-				caller = name
-			}
-			shutdownMessage = "shutdown() called by " + caller
+			shutdownMessage = "shutdown() called by " + objectLabel(s.store, ctx.Programmer)
 			if message != "" {
 				shutdownMessage += ": " + message
 			}
@@ -312,6 +309,10 @@ func (s *Server) LoadDatabase() error {
 		return fmt.Errorf("configure builtin host: %w", err)
 	}
 
+	if s.predecessor == nil {
+		setSystemIntegerLimits(s.store)
+	}
+
 	// Prime the server-options and protected-builtin caches from the database
 	// before any verb runs, matching Toast's boot-time load_server_options() /
 	// load_server_protect_function_flags(). The MOO may refresh these later by
@@ -339,6 +340,31 @@ func (s *Server) LoadDatabase() error {
 		slog.Int("version", database.Version),
 		slog.Int("objects", len(database.Objects)))
 	return nil
+}
+
+// setSystemIntegerLimits gives #0.maxint and #0.minint, when the database has
+// them, the limits of this server's integers. Toast's least integer constant is
+// one above the least 64-bit value (set_system_object_integer_limits, server.cc).
+func setSystemIntegerLimits(store *dbstore.Store) {
+	tx := store.DirectTxn()
+	for name, limit := range map[string]int64{"maxint": math.MaxInt64, "minint": -math.MaxInt64} {
+		if _, errCode := tx.FindProperty(0, name); errCode != types.E_NONE {
+			continue
+		}
+		if errCode := tx.SetPropertyValue(0, name, types.NewInt(limit)); errCode != types.E_NONE {
+			slog.Error("integer limit not set", slog.String("property", "#0."+name), slog.String("error", types.NewErr(errCode).String()))
+		}
+	}
+}
+
+// objectLabel names an object in a server message: "Name (#N)", or "#N" when
+// the object is gone (object_name, server.cc).
+func objectLabel(store *dbstore.Store, id types.ObjID) string {
+	name, errCode := store.DirectTxn().ObjectName(id)
+	if errCode != types.E_NONE {
+		return fmt.Sprintf("#%d", id)
+	}
+	return fmt.Sprintf("%s (#%d)", name, id)
 }
 
 // GetStore returns the object store
@@ -853,6 +879,7 @@ func (s *Server) dumpPanic(message string, begin checkpointFactory) {
 		slog.String("go_stack", string(debug.Stack())))
 
 	// Attempt emergency database dump
+	slog.Info("PANIC-DUMPING")
 	if err := s.dumpCheckpoint(begin, false, checkpointTerminal); err != nil {
 		slog.Error("emergency dump failed", slog.Any("err", err))
 	} else {

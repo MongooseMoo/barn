@@ -250,9 +250,16 @@ func (p *InputProcessor) initializeConnectionOptions(connectionID int64) {
 		return
 	}
 	value, ok := getServerOption(p.store.DirectTxn(), 0, "default_flush_command")
-	if ok && value.Type() == types.TYPE_STR {
-		p.runtime.Session().InitializeConnectionFlushCommand(connectionID, value.Str())
+	if !ok {
+		return
 	}
+	// A value that is not a string leaves the connection without a flush
+	// command (default_flush_command, tasks.cc).
+	flush := ""
+	if value.Type() == types.TYPE_STR {
+		flush = value.Str()
+	}
+	p.runtime.Session().InitializeConnectionFlushCommand(connectionID, flush)
 }
 
 func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
