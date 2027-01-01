@@ -21,8 +21,8 @@ func TestMapInOrderedValues(t *testing.T) {
 		needle types.Value
 		want   int64
 	}{
-		{types.NewStr("a"), 3}, {types.NewStr("b"), 0},
-		{types.NewBool(true), 2}, {types.NewInt(15), 0},
+		{types.NewStr("a"), 4}, {types.NewStr("b"), 0},
+		{types.NewBool(true), 2}, {types.NewInt(15), 3},
 	} {
 		machine := &VM{}
 		machine.Push(tc.needle)

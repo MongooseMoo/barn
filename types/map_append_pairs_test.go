@@ -3,6 +3,7 @@ package types
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -46,14 +47,22 @@ func mapAppendPairsCases() map[string]func() Value {
 		"case-folded-strings": func() Value {
 			return NewMap([][2]Value{{NewStr("b"), NewInt(1)}, {NewStr("A"), NewInt(2)}, {NewStr("c"), NewInt(3)}, {NewStr("~"), NewInt(4)}, {NewStr("_"), NewInt(5)}})
 		},
-		// A NaN key compares equal to every float, so the tree keeps only
-		// one of the float keys; AppendPairs must reproduce that.
 		"nan-flat": func() Value {
 			return NewMap([][2]Value{{NewFloat(2), NewInt(1)}, {NewFloat(math.NaN()), NewInt(2)}, {NewFloat(1), NewInt(3)}, {NewStr("s"), NewInt(4)}})
 		},
 		"nan-bulk": func() Value {
 			pairs := mixed(100)
 			pairs = append(pairs, [2]Value{NewFloat(math.NaN()), NewInt(-1)})
+			return NewMap(pairs)
+		},
+		// The tree order does not separate two lists, so the tree keeps only
+		// one of these keys; AppendPairs must reproduce that.
+		"dropped-flat": func() Value {
+			return NewMap([][2]Value{{NewSingletonList(NewInt(2)), NewInt(1)}, {NewSingletonList(NewInt(1)), NewInt(3)}, {NewStr("s"), NewInt(4)}})
+		},
+		"dropped-bulk": func() Value {
+			pairs := mixed(100)
+			pairs = append(pairs, [2]Value{NewSingletonList(NewInt(2)), NewInt(1)}, [2]Value{NewSingletonList(NewInt(1)), NewInt(3)})
 			return NewMap(pairs)
 		},
 		"nan-only-float": func() Value {
@@ -76,8 +85,8 @@ func TestAppendPairsMatchesPairsWithoutCachingTree(t *testing.T) {
 				t.Fatal("AppendPairs changed dst's existing elements")
 			}
 			got = got[1:]
-			if (name == "nan-flat" || name == "nan-bulk") && len(want) >= subject.Len() {
-				t.Fatalf("case does not exercise a dropped key: Pairs has %d of %d", len(want), subject.Len())
+			if dropped := strings.HasPrefix(name, "dropped-"); dropped != (len(want) < subject.Len()) {
+				t.Fatalf("Pairs has %d of %d entries", len(want), subject.Len())
 			}
 			if len(got) != len(want) {
 				t.Fatalf("got %d pairs, want %d", len(got), len(want))
@@ -132,8 +141,8 @@ func TestCollectAnonymousRefsReadsMapsWithoutCachingTree(t *testing.T) {
 
 func TestCollectAnonymousRefsIgnoresUnwrittenMapPairs(t *testing.T) {
 	value := NewMap([][2]Value{
-		{NewFloat(1), NewAnon(5)},
-		{NewFloat(math.NaN()), NewAnon(7)},
+		{NewSingletonList(NewInt(1)), NewAnon(5)},
+		{NewSingletonList(NewInt(2)), NewAnon(7)},
 	})
 	pairs := value.AppendPairs(nil)
 	if len(pairs) != 1 || pairs[0][1].ID() != 5 {

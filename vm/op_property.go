@@ -293,9 +293,9 @@ func (vm *VM) executeMaphaskeyKeyed() error {
 // does, whatever else the map holds. maphaskey walks the map's Toast-ordered
 // tree (types.Value.GetWithCase); its comparator orders integers, objects,
 // errors, strings, booleans, WAIFs and non-NaN floats totally (booleans and
-// WAIFs since Toast 2.8), but NaN against any float is unordered, so for that
-// key the walk's answer depends on the other keys. Anonymous-object keys are
-// E_TYPE here and keep the conservative whole-slot read.
+// WAIFs since Toast 2.8), but it never finds a NaN key that MapGet returns.
+// Anonymous-object keys are E_TYPE here and keep the conservative whole-slot
+// read.
 func orderedLookupKey(key types.Value) bool {
 	switch key.Type() {
 	case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_STR, types.TYPE_BOOL, types.TYPE_WAIF:
