@@ -522,9 +522,14 @@ func serverVersion(ctx *Execution, args []types.Value, build buildinfo.Info) typ
 		saveFinishedTasks = types.NewInt(DefaultFinishedTasksLimit)
 	}
 	optionInfo := types.NewList([]types.Value{
+		versionPair("NETWORK_PROTOCOL", types.NewStr("NP_TCP")),
 		versionPair("OUTBOUND_NETWORK", types.NewStr(boolOptionState(options.OutboundNetwork))),
 		versionPair("PROMOTE_NUMBERS", types.NewStr(boolOptionState(options.PromoteNumbers))),
 		versionPair("MAX_QUEUED_OUTPUT", types.NewInt(defaultMaxQueuedOutput)),
+		versionPair("MAX_QUEUED_INPUT", types.NewInt(MaxQueuedInput)),
+		versionPair("MAX_LINE_BYTES", types.NewInt(MaxLineBytes)),
+		// Toast gives a macro defined as 0 this shape.
+		versionPair("PLAYER_HUH", types.NewList([]types.Value{types.NewInt(0)})),
 		// Barn integers are always 64-bit; Toast reports an undefined option as #-1.
 		versionPair("ONLY_32_BITS", types.NewObj(-1)),
 		versionPair("SAVE_FINISHED_TASKS", saveFinishedTasks),

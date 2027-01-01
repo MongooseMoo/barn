@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"sync"
+
+	"github.com/MongooseMoo/barn/builtins"
 )
 
 const maxPendingTransportInputs = 16
@@ -11,7 +13,7 @@ const maxPendingTransportInputs = 16
 // MAX_QUEUED_INPUT (options.h) until they are below half of it, whether the
 // lines wait for a command, for read() or behind hold-input.
 const (
-	maxQueuedInput    = 65536
+	maxQueuedInput    = builtins.MaxQueuedInput
 	resumeQueuedInput = maxQueuedInput / 2
 )
 
