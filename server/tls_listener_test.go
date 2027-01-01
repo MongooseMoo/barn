@@ -128,15 +128,31 @@ func TestRuntimeTLSListenerZeroLifecycle(t *testing.T) {
 	}
 }
 
-func TestAddTLSListenerRequiresCertificateAndKey(t *testing.T) {
+func TestStartupTLSListenerRequiresCertificateAndKey(t *testing.T) {
 	cm := NewConnectionManager(0)
-	_, err := cm.AddListener(listenercfg.Spec{
+	_, err := cm.addListener(listenercfg.Spec{
 		Protocol:  listenercfg.ProtocolTLS,
 		Port:      0,
 		Interface: "127.0.0.1",
-	})
+	}, true)
 	if err == nil {
 		t.Fatalf("added tls listener without certificate and key")
+	}
+}
+
+func TestRuntimeTLSListenerDefersMissingPaths(t *testing.T) {
+	for _, paths := range [][2]string{{"c.pem", ""}, {"", "k.pem"}, {"", ""}} {
+		cm := NewConnectionManager(0)
+		t.Cleanup(cm.CloseListeners)
+		_, err := cm.AddListener(listenercfg.Spec{
+			Protocol:           listenercfg.ProtocolTLS,
+			Interface:          "127.0.0.1",
+			TLSCertificatePath: paths[0],
+			TLSKeyPath:         paths[1],
+		})
+		if err != nil {
+			t.Fatalf("listen with %q: %v", paths, err)
+		}
 	}
 }
 

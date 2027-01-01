@@ -813,7 +813,11 @@ func (cm *ConnectionManager) addListener(spec listener.Spec, primary bool) (list
 	if spec.Protocol == listener.ProtocolSecureWebSocket {
 		return listener.Descriptor{}, fmt.Errorf("unsupported listener protocol %q", spec.Protocol)
 	}
-	if err := spec.Validate(); err != nil {
+	validate := spec.ValidateRuntime
+	if primary {
+		validate = spec.Validate
+	}
+	if err := validate(); err != nil {
 		return listener.Descriptor{}, err
 	}
 	if spec.Protocol == listener.ProtocolWebSocket && spec.Path == "" {
