@@ -702,7 +702,7 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	// Capture the activation now. The VM can reuse args and unwind this frame
 	// before the slice commits.
 	logger, message := ctx.Logger(), args[0].Str()
-	return publishOnCommit(ctx, "server_log", func() {
+	return publishOnCommit(ctx, "server_log", nil, func() {
 		logger.LogAttrs(context.Background(), level, message,
 			slog.String("src", "server_log"), slog.Int64("toast_level", severity))
 	})
@@ -847,7 +847,7 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	store, logger := ctx.Store, ctx.Logger()
-	return publishOnCommit(ctx, "log_cache_stats", func() { store.LogVerbCacheStats(logger) })
+	return publishOnCommit(ctx, "log_cache_stats", nil, func() { store.LogVerbCacheStats(logger) })
 }
 
 func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {
