@@ -1,0 +1,58 @@
+name: json_diagnostics
+description: The Mongoose fork reports parse errors and the position of the offending text.
+requires:
+  builtins: [parse_json]
+tests:
+  - name: json_diagnostics
+    permission: wizard
+    statement: |
+      errors = {};
+      for source in ({"abc", "[1 2]", "{\"a\" 1}", "{\"a\": 1,}", "[1,]", "tru", "[1.]", "{", "[1, 2", "\"abc", "", "[1e999]"})
+        try
+          parse_json(source);
+        except e (E_INVARG)
+          errors = {@errors, {e[2], e[3]}};
+        endtry
+      endfor
+      return errors;
+    expect:
+      value:
+        - ["lexical error: invalid char in json text.                                         abc                      (right here) ------^ ", 0]
+        - ["parse error: after array element, I expect ',' or ']'                                         [1 2]                      (right here) ------^ ", 0]
+        - ["parse error: object key and value must be separated by a colon (':')                                         {\"a\" 1}                      (right here) ------^ ", 0]
+        - ["parse error: invalid object key (must be a string)                                         {\"a\": 1,}                      (right here) ------^ ", 0]
+        - ["parse error: unallowed token at this point in JSON text                                         [1,]                      (right here) ------^ ", 0]
+        - ["lexical error: invalid string in json text.                                         tru                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the decimal point.                                         [1.]                      (right here) ------^ ", 0]
+        - ["unknown error                                        {                      (right here) ------^ ", 0]
+        - ["unknown error                                        [1, 2                      (right here) ------^ ", 0]
+        - ["unknown error                                        \"abc                      (right here) ------^ ", 0]
+        - ["unknown error                                                              (right here) ------^ ", 0]
+        - ["Number out of representable range", 0]
+  - name: json_diagnostics_more
+    permission: wizard
+    statement: |
+      errors = {};
+      for source in ({"{\"a\":1,\"a\":2}", "{\"a\":1,\"A\":2}", "[1 x]", "{\"a\" x}", "{x:1}", "[1e]", "[-]", "[\"\\q\"]", "[1e", "-", "1.", "{\"a\":1 \"b\":2}", "[1,   false, 3, 4, 5, 6, 7, 8 x]"})
+        try
+          parse_json(source);
+        except e (E_INVARG)
+          errors = {@errors, {e[2], e[3]}};
+        endtry
+      endfor
+      return errors;
+    expect:
+      value:
+        - ["parse error: client cancelled parse via callback return value                                         {\"a\":1,\"a\":2}                      (right here) ------^ ", 0]
+        - ["parse error: client cancelled parse via callback return value                                         {\"a\":1,\"A\":2}                      (right here) ------^ ", 0]
+        - ["lexical error: invalid char in json text.                                         [1 x]                      (right here) ------^ ", 0]
+        - ["lexical error: invalid char in json text.                                         {\"a\" x}                      (right here) ------^ ", 0]
+        - ["lexical error: invalid char in json text.                                         {x:1}                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the exponent.                                         [1e]                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the minus sign.                                         [-]                      (right here) ------^ ", 0]
+        - ["lexical error: inside a string, '\\' occurs before a character which it may not.                                         [\"\\q\"]                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the exponent.                                         [1e                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the minus sign.                                         -                      (right here) ------^ ", 0]
+        - ["lexical error: malformed number, a digit is required after the decimal point.                                         1.                      (right here) ------^ ", 0]
+        - ["parse error: after key and value, inside map, I expect ',' or '}'                                         {\"a\":1 \"b\":2}                      (right here) ------^ ", 0]
+        - ["lexical error: invalid char in json text.                                         [1,   false, 3, 4, 5, 6, 7, 8                       (right here) ------^ ", 0]

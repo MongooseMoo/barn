@@ -10,6 +10,7 @@ const (
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
 	FeatureSQLiteInt64           = "option.SQLITE_INT64"
 	FeatureRespondToWaifs        = "option.RESPOND_TO_WAIFS"
+	FeatureJSONDiagnostics       = "option.JSON_DIAGNOSTICS"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -30,6 +31,8 @@ type Options struct {
 	// always name the definer, as Mongoose's ToastStunt does. Stock Toast raises
 	// E_INVARG for a waif and answers 1 when the object is not readable.
 	RespondToWaifs bool
+	// JSONDiagnostics includes the Mongoose fork's parser detail in E_INVARG.
+	JSONDiagnostics bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -124,6 +127,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
 		FeatureSQLiteInt64:      o.SQLiteInt64,
 		FeatureRespondToWaifs:   o.RespondToWaifs,
+		FeatureJSONDiagnostics:  o.JSONDiagnostics,
 	}
 }
 

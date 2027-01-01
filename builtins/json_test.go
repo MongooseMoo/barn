@@ -207,6 +207,22 @@ func TestGenerateJsonWritesRepeatedMemberNames(t *testing.T) {
 // Toast's parse_json accepts only "common-subset" and "embedded-types", in any
 // case, and raises E_INVARG for any other mode string, even before a valid
 // document (issue #1173: parse_json("1", "\t") returned 1).
+func TestParseJsonDiagnosticProfile(t *testing.T) {
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr("abc")}
+	for _, detailed := range []bool{false, true} {
+		ctx.RuntimeOptions.JSONDiagnostics = detailed
+		got := admitTestBuiltin("parse_json", ctx, args)
+		want := "Invalid argument"
+		if detailed {
+			want = "lexical error: invalid char in json text.                                         abc                      (right here) ------^ "
+		}
+		if got.Error != types.E_INVARG || got.ErrorMessage() != want {
+			t.Fatalf("diagnostics=%v: got %v %q, want E_INVARG %q", detailed, got.Error, got.ErrorMessage(), want)
+		}
+	}
+}
+
 func TestParseJsonMode(t *testing.T) {
 	ctx := newTestExecution()
 	doc := types.NewStr(`"#1|obj"`)
