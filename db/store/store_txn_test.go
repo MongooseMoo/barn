@@ -441,6 +441,10 @@ func TestTransactionAdoptLiveRelationshipsSeesMove(t *testing.T) {
 	if location != newLocation {
 		t.Fatalf("tx Location after adopt = #%d, want #%d", location, newLocation)
 	}
+	lastMove, _ := tx.LastMove(obj)
+	if source, _ := lastMove.MapGet(types.NewStr("source")); source.ID() != oldLocation {
+		t.Fatalf("tx LastMove after adopt = %v, want source #%d", lastMove, oldLocation)
+	}
 	if errCode := tx.SetPropertyValue(0, "a", types.NewInt(2)); errCode != types.E_NONE {
 		t.Fatalf("SetPropertyValue failed: %v", errCode)
 	}
