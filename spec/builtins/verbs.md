@@ -6,7 +6,10 @@ Functions for managing object verbs (methods/code).
 
 A wrong number of arguments is `E_ARGS`. An `info`, `args` or `code` argument
 that is not a list is `E_TYPE`. Both are checked before anything in the error
-lists below (Toast `verbs.cc` `register_verbs()`).
+lists below.
+
+Source: Toast `verbs.cc`, `db_verbs.cc`, `execute.cc`, `unparse.cc` and
+`disassemble.cc`.
 
 ---
 
@@ -26,12 +29,16 @@ verb = "tell";
 player:(verb)("Hello");
 ```
 
-**Errors (in the order checked; Toast `execute.cc`, `OP_CALL_VERB`):**
+A call on an INT, FLOAT, STR, ERR, LIST or MAP calls the verb on the object in
+`#0.int_proto`, `#0.float_proto`, `#0.str_proto`, `#0.err_proto`,
+`#0.list_proto` or `#0.map_proto`, with the value as `this`. A call on an invalid
+numbered object uses `#0.obj_proto` the same way.
+
+**Errors (in the order checked):**
 - E_TYPE: The verb name is not a string
-- E_INVIND: Invalid object
-- E_TYPE: The value called on is not an object, and `#0` has no valid handler
-  object for its type (`#0.int_proto`, `obj_proto`, `float_proto`,
-  `str_proto`, `err_proto`, `list_proto` or `map_proto`)
+- E_INVIND: Invalid object, and `#0.obj_proto` is not a valid object
+- E_TYPE: The value called on is not an object, and the `#0` property for its
+  type is not a valid object
 - E_VERBNF: No verb of that name with the `x` flag on the object or its
   ancestors (§9.1)
 - E_MAXREC: Too many nested verb calls
@@ -47,10 +54,10 @@ player:(verb)("Hello");
 **Semantics:**
 - Looks up the verb on the parent(s) of the object that *defines* the
   running verb (not on the parents of `this`). With several parents, the
-  first parent (in order) on which a callable verb is found wins.
+  first parent (in order) on which a callable verb is found is used.
 - The name looked up is the name the running verb was called by (`verb`),
-  matched the same way an ordinary verb call matches: case-insensitively and
-  with `*` wildcards in the parent verb's names. A parent verb named
+  matched case-insensitively and with `*` wildcards in the parent verb's
+  names. A parent verb named
   `gr*eet` or `GREET` answers `pass()` from a verb called as `greet`, and
   `verb` in the parent verb is still `"greet"`.
 - Assigning to the variable `verb` or `this` does not change what `pass()`
@@ -58,18 +65,17 @@ player:(verb)("Hello");
 - `this` is unchanged, `caller` in the parent verb is `this`, and the task
   permissions are those of the parent verb's owner, as for any verb call.
 - The arguments are exactly those given to `pass()`; `pass()` passes an empty
-  list. Use `pass(@args)` to forward the caller's arguments.
-- Common for inheritance chains
+  list.
 
-(Toast `execute.cc` `call_verb2()` with `do_pass`, `bf_pass()`; conformance
-`builtins/pass_parent_verb_matching.yaml`, `language/pass_no_parent.yaml`.)
+Conformance: `builtins/pass_parent_verb_matching.yaml`,
+`language/pass_no_parent.yaml`.
 
 **Examples:**
 ```moo
-// In child:describe()
-result = pass();              // Call parent:describe()
-result = pass("detailed");    // Call with different args
-return result + " (extended)";
+// In child:describe(), called as child:describe("brief")
+pass();              // parent:describe()
+pass("detailed");    // parent:describe("detailed")
+pass(@args);         // parent:describe("brief")
 ```
 
 **Errors:**
@@ -90,19 +96,19 @@ return result + " (extended)";
 
 **Description:** Returns the names strings of the verbs defined on the object
 itself (not inherited), in definition order. Each element is the verb's whole
-names string, e.g. `"th*row g*et t*ake"` for a verb with three names.
+names string, such as `"th*row g*et t*ake"`.
 Anonymous objects are accepted.
 
 **Examples:**
 ```moo
-verbs($thing)   => {"tell", "look", "describe", ...}
+verbs($thing)   => {"tell", "look l*"}
 ```
 
 **Errors:**
 - E_TYPE: Argument is not an object
 - E_INVARG: Invalid object, or a WAIF
-- E_PERM: Object not readable (caller is not the object's owner, not a wizard,
-  and the object lacks `r`)
+- E_PERM: Object not readable (the caller is not the object's owner, not a
+  wizard, and the object lacks `r`)
 
 ---
 
@@ -112,54 +118,43 @@ The verb builtins other than `verbs()`, `add_verb()` and `respond_to()` name a
 verb on an object with a *descriptor*:
 
 - A STR is a verb name. It is matched against the verbs **defined on the
-  object itself**; inherited verbs are never found, so a verb that the
-  object only inherits is `E_VERBNF` (including for `set_verb_info`,
-  `set_verb_args`, `set_verb_code`, `delete_verb` and `disassemble`, which
-  leave the ancestor's verb unchanged).
-- Matching is the ordinary verb-name match: the names string is split on
-  **spaces only** (a tab is part of a name, so a names string of one tab is
-  one name), each name is compared case-insensitively, and `*` in a name
-  marks the abbreviation point. A leading `:` is part of the name, so a verb
-  named `":greet"` is not found by `"greet"`. The first verb in definition
-  order whose names match wins; verbs whose first names are equal (`"foo"`
-  and `"foo bar"`) stay separate verbs.
-- `*` works as follows. `"gr*eet"` is matched by `gr`, `gre`, `gree` and
+  object itself**. A verb that the object only inherits is `E_VERBNF`, and the
+  ancestor's verb is unchanged.
+- The names string is split on **spaces only** (a tab is part of a name), and
+  each name is compared case-insensitively. A leading `:` is part of the name,
+  so a verb named `":greet"` is not found by `"greet"`. The first verb in
+  definition order whose names match is used.
+- A `*` in a name marks the shortest abbreviation. `"gr*eet"` is matched by `gr`, `gre`, `gree` and
   `greet`, and by nothing shorter or longer. A `*` at the end of a name
   matches any continuation: `"foo*"` is matched by `foo` and by every string
   that starts with it, and `"*"` by every string. `"*foo"` is matched by `""`,
   `f`, `fo` and `foo`. With several `*`, the first one marks the shortest
-  abbreviation (`"a*b*c"`: `a`, `ab`, `abc`).
+  abbreviation: `"a*b*c"` is matched by `a`, `ab` and `abc`.
 - The names string itself, as `verbs()` or `verb_info()` returns it, also
-  finds its own verb when passed back, because Toast compares the descriptor
-  to the stored names string by identity before matching. A typed literal
-  with the same text is not that string: `verb_info(o, "s es")` is
-  `E_VERBNF` unless `"s es"` matches as a name. Neither is a copy made by
-  `tostr()` or string concatenation. (Toast `utils.cc`
-  `verbcasecmp()`; conformance `builtins/verb_descriptor_full_names.yaml`.)
+  finds its own verb when passed back. A literal with the same text does not:
+  `verb_info(o, "s es")` is `E_VERBNF` for a verb named `"s es"`. Neither does
+  a copy made by `tostr()` or string concatenation.
 - An INT is a 1-based index into the object's own verbs in definition order.
   An index of 0 or less raises `E_INVARG`; an index past the last verb
   raises `E_VERBNF`. Only the low 32 bits of a positive index are used, so
   4294967297 finds the first verb.
 - Any other type raises `E_TYPE`.
 - When `$server_options.support_numeric_verbname_strings` is true (default
-  false; read on every call, so no `load_server_options()` is needed), a STR
+  false; a change takes effect without `load_server_options()`), a STR
   that is entirely a decimal number is also a **0-based** index: `"0"` is the
   first verb. A sign and leading zeros are accepted (`"+1"`, `"01"`), leading
   and trailing spaces are not, and `""` counts as 0. The first verb in
   definition order that either has that index or matches the string as a name
-  wins. While the option is false, `"1"` is only ever a name.
+  is used. While the option is false, such a string is only a name.
 
-(Toast `verbs.cc` `validate_verb_descriptor()`, `find_described_verb()`;
-`db_verbs.cc` `db_find_defined_verb()`, `db_find_indexed_verb()`.)
+Conformance: `builtins/verb_descriptor_full_names.yaml`.
 
 **Object argument:** `verbs`, `verb_info`, `verb_code` and `disassemble`
 accept any object, anonymous included. `add_verb`, `delete_verb`,
 `set_verb_info`, `set_verb_args`, `set_verb_code` and `verb_args` require a
 numbered object: an anonymous object (or a WAIF, or a non-object) is
-`E_TYPE`, raised at the same point a non-object would be. An invalid
-numbered object is `E_INVARG`, never `E_INVIND`. A WAIF given to `verbs`,
-`verb_info`, `verb_code`, `disassemble` or `respond_to` is also `E_INVARG`, at
-the point where an invalid object would be.
+`E_TYPE`. An invalid numbered object is `E_INVARG`. A WAIF given to `verbs`,
+`verb_info`, `verb_code`, `disassemble` or `respond_to` is also `E_INVARG`.
 
 ---
 
@@ -169,22 +164,14 @@ the point where an invalid object would be.
 
 **Signature:** `verb_info(object, name_or_index) → LIST`
 
-**Description:** Returns verb metadata.
-
 **Parameters:**
-- `name_or_index`: Either a verb name (STR) or 1-based integer index (INT)
+- `name_or_index`: Verb descriptor (§2.2)
 
 **Returns:** `{owner, perms, names}`
 - `owner`: Object that owns the verb
 - `perms`: Permission string
-- `names`: Verb name(s) as space-separated string
-
-**Verb aliases:**
-- The `names` field contains all verb aliases separated by spaces
-- Example: `"get take grab"` defines three aliases for the same verb
-- All aliases invoke the same verb code
-- Names need not be unique: an object may define several verbs with the same
-  or overlapping names, and lookup takes the first in definition order
+- `names`: The verb's names, separated by spaces. A call by any of them runs the
+  same code: `"get take grab"` is one verb with three names.
 
 **Permission characters:**
 | Char | Meaning |
@@ -192,7 +179,7 @@ the point where an invalid object would be.
 | r | Anyone may use `verb_info()`, `verb_args()`, `verb_code()` and `disassemble()` on it |
 | w | Anyone may change it (§9.3) |
 | x | Can be called from code (§9.1) |
-| d | Errors are raised |
+| d | Errors are raised (below) |
 
 Without `d`, an error raised by an operator or a builtin in the verb's own
 code is not raised: the expression's value is the error code and execution
@@ -213,8 +200,7 @@ verb_info($thing, "tell")   => {#3, "rxd", "tell"}
 - E_TYPE / E_INVARG: Bad descriptor (§2.2)
 - E_INVARG: Invalid object, or a WAIF
 - E_VERBNF: Verb not found
-- E_PERM: Verb not readable (caller is not the verb owner, not a wizard, and
-  the verb lacks `r`)
+- E_PERM: Verb not readable (§9.2)
 
 ---
 
@@ -222,7 +208,7 @@ verb_info($thing, "tell")   => {#3, "rxd", "tell"}
 
 **Signature:** `set_verb_info(object, desc, info) → 0`
 
-**Description:** Changes verb metadata. Returns 0.
+**Description:** Changes the owner, perms and names of a verb. Returns 0.
 
 **Parameters:**
 - `desc`: Verb descriptor (§2.2)
@@ -239,8 +225,7 @@ set_verb_info(obj, "secret", {player, "x", "secret"});
 - E_INVARG: Invalid object
 - E_TYPE / E_INVARG: Bad `info` (§3.3), checked before the verb is looked up
 - E_VERBNF: Verb not defined on `object`
-- E_PERM: Verb not writable (caller is not the verb owner, not a wizard, and
-  the verb lacks `w`), or a non-wizard names an owner different from the
+- E_PERM: Verb not writable (§9.3), or a non-wizard names an owner different from the
   verb's current owner. The `w` flag lets a non-owner change perms and
   names, but never the owner.
 
@@ -248,8 +233,7 @@ set_verb_info(obj, "secret", {player, "x", "secret"});
 
 ### 3.3 Verb Info Validation
 
-`add_verb()` and `set_verb_info()` validate `info` the same way (Toast
-`verbs.cc` `validate_verb_info()`):
+`add_verb()` and `set_verb_info()` validate `info` the same way:
 
 1. It must be a list of exactly three elements `{OBJ, STR, STR}`; any other
    shape or element type is `E_TYPE`. An anonymous object as owner is
@@ -261,9 +245,9 @@ set_verb_info(obj, "secret", {player, "x", "secret"});
    inner spaces are kept); if nothing remains
    (`""` or only spaces) it is `E_INVARG` and nothing changes.
 
-(Conformance `builtins/verb_info_empty_names.yaml`,
+Conformance: `builtins/verb_info_empty_names.yaml`,
 `builtins/verb_setter_error_precedence.yaml`,
-`builtins/verb_flags_descriptors_write_flag.yaml`.)
+`builtins/verb_flags_descriptors_write_flag.yaml`.
 
 ---
 
@@ -273,27 +257,26 @@ set_verb_info(obj, "secret", {player, "x", "secret"});
 
 **Signature:** `verb_args(object, name_or_index) → LIST`
 
-**Description:** Returns verb argument specification.
+**Description:** Returns the verb's argument specification, which decides the
+commands the verb answers.
 
 **Parameters:**
-- `name_or_index`: Either a verb name (STR) or 1-based integer index (INT)
+- `name_or_index`: Verb descriptor (§2.2)
 
-**Returns:** `{dobj, prep, iobj}`
-- `dobj`: Direct object spec
-- `prep`: Preposition spec
-- `iobj`: Indirect object spec
+**Returns:** `{dobj, prep, iobj}`, the specs of the direct object, the
+preposition and the indirect object.
 
 **Object specs:**
-| Value | Meaning |
+| Value | The command's object must be |
 |-------|---------|
-| "this" | This object |
-| "none" | No object |
-| "any" | Any object |
+| "this" | The object the verb is on |
+| "none" | Absent |
+| "any" | Anything, or absent |
 
 **Preposition specs:**
 
-The preposition field in `verb_args()` returns the full slash-separated spec
-(e.g., `"with/using"`). Toast's fifteen prepositions, by number:
+`verb_args()` returns the full spec of one of fifteen prepositions, which have
+these numbers:
 
 | # | Spec returned by `verb_args()` |
 |---|-------------------------------|
@@ -313,19 +296,20 @@ The preposition field in `verb_args()` returns the full slash-separated spec
 | 13 | "as" |
 | 14 | "off/off of" |
 
-Plus `"none"` (no preposition) and `"any"` (any preposition).
+The spec can also be `"none"` (the command must have no preposition) or `"any"`
+(any preposition, or none).
 
-**Args validation** (`add_verb()` and `set_verb_args()`, Toast `verbs.cc`
-`validate_verb_args()`, `db_verbs.cc` `db_match_prep()`):
-- `args` must be a list of exactly three strings, else `E_TYPE` (an object
-  or integer element is `E_TYPE`).
+**Args validation** (`add_verb()` and `set_verb_args()`):
+- `args` must be a list of exactly three strings, else `E_TYPE`.
 - `dobj` and `iobj` must be `"none"`, `"any"` or `"this"`, compared
   case-insensitively, else `E_INVARG`.
 - `prep` may be `"none"` or `"any"` (case-insensitive), or a preposition
   given as:
   - any one of its alternatives, e.g. `"with"`, `"using"`, `"on top of"`,
     compared case-insensitively and with any number of spaces around the
-    words; a leading `#` is ignored;
+    words; a leading `#` is ignored. The string is split into words as a command
+    is, so `"\"with\""` and `"w\\ith"` are `with`, and `"\"on top\" of"` is
+    `E_INVARG`;
   - a full spec such as `"with/using"` (only the text before the first `/`
     is matched);
   - its number as decimal digits, optionally after `#`: a string whose first
@@ -333,26 +317,23 @@ Plus `"none"` (no preposition) and `"any"` (any preposition).
     number from 0 to 14, so `"01"` is preposition 1. `"15"`, `"00015"`,
     `"-1"`, `"+1"`, `" 1"`, `"1 "` and `""` are `E_INVARG`. Only the low 32
     bits of the number are used, so `"4294967297"` is preposition 1.
-  Anything else is `E_INVARG`.
-- The stored preposition is the number; `verb_args()` always returns the
-  full spec from the table above.
+- Any other `prep` string is `E_INVARG`.
 
-(Conformance `builtins/numeric_preposition_range.yaml`,
-`builtins/numeric_preposition_lexical.yaml`.)
+Conformance: `builtins/numeric_preposition_range.yaml`,
+`builtins/numeric_preposition_lexical.yaml`.
 
 **Examples:**
 ```moo
 verb_args($thing, "put")   => {"this", "in/inside/into", "any"}
-// Matches: "put thing in box"
+// The command "put thing in box" calls it
 ```
 
 **Errors (in the order checked):**
-- E_TYPE: `object` is not a numbered object (checked before the descriptor;
-  an anonymous object is `E_TYPE` even with a descriptor of 0)
+- E_TYPE: `object` is not a numbered object
 - E_TYPE / E_INVARG: Bad descriptor (§2.2)
 - E_INVARG: Invalid object
 - E_VERBNF: Verb not found
-- E_PERM: Verb not readable
+- E_PERM: Verb not readable (§9.2)
 
 ---
 
@@ -360,7 +341,7 @@ verb_args($thing, "put")   => {"this", "in/inside/into", "any"}
 
 **Signature:** `set_verb_args(object, desc, args) → 0`
 
-**Description:** Changes verb argument specification. Returns 0.
+**Description:** Changes the verb's argument specification. Returns 0.
 
 **Examples:**
 ```moo
@@ -373,8 +354,7 @@ set_verb_args(obj, "put", {"this", "in", "any"});
 - E_INVARG: Invalid object
 - E_TYPE / E_INVARG: Bad `args` (§4.1), checked before the verb is looked up
 - E_VERBNF: Verb not defined on `object`
-- E_PERM: Verb not writable (not the verb owner, not a wizard, and no `w`
-  flag)
+- E_PERM: Verb not writable (§9.3)
 
 ---
 
@@ -384,26 +364,27 @@ set_verb_args(obj, "put", {"this", "in", "any"});
 
 **Signature:** `verb_code(object, name_or_index [, fully_paren [, indent]]) → LIST`
 
-**Description:** Returns verb source code as list of lines. A verb that has
+**Description:** Returns the verb's source code as a list of lines. A verb that has
 never been programmed has no lines (`{}`).
 
 **Parameters:**
 - `name_or_index`: Verb descriptor (§2.2)
 - `fully_paren`: If true, put parentheses around every operator expression that
   is an operand of another operator, except the right side of an assignment
-  and the part of `a ? b | c` between `?` and `|` (default: false). If false,
-  only the parentheses the grammar needs are written.
+  and the part of `a ? b | c` between `?` and `|` (default: false). Property
+  references, calls, index expressions and list constructors get no
+  parentheses; a map constructor does. If false, only
+  the parentheses the grammar needs are written.
 - `indent`: If true, indent nested blocks by two spaces per level (default:
-  **true**; Toast `verbs.cc` `bf_verb_code()`)
+  **true**)
 
 Both flags may be of any type and are tested for truth. Anonymous objects are
 accepted.
 
-**Layout:** The lines are generated from the compiled program (Toast
-`unparse.cc` `unparse_program()`), one statement to a line with standard
-spacing. Comments, blank lines, redundant parentheses and the original line
-breaks are not kept, and `#0.foo` and `#0:foo()` are shown as `$foo` and
-`$foo()`:
+**Layout:** `verb_code()` does not return the text given to `set_verb_code()`:
+each statement is on its own line, with standard spacing. Comments, blank lines,
+redundant parentheses and the original line breaks are not kept, and `#0.foo`
+and `#0:foo()` are shown as `$foo` and `$foo()`:
 
 ```moo
 set_verb_code(o, "x", {"/* hi */ if (a+b*c) x=(1+2)+3; else return; endif"});
@@ -413,15 +394,12 @@ verb_code(o, "x", 1, 0)
   => {"if (a + (b * c))", "x = (1 + 2) + 3;", "else", "return;", "endif"}
 ```
 
-**Float literals:** `verb_code()` decompiles the stored program; it does not
-return the source text given to `set_verb_code()`. A float literal is
-printed with `%.15g` (15 significant digits), with `.0` appended when the
-result has neither `.` nor `e` (Toast `list.cc` `unparse_value()`, called
-from `unparse.cc` for `EXPR_VAR`). So after
+**Float literals:** A float literal is printed with 15 significant digits
+(`%.15g`), with `.0` appended when the result has neither `.` nor `e`. After
 `set_verb_code(o, "fv", {"return {18.46744073709553614, 1.0000000000000002};"})`,
-`verb_code(o, "fv")` is `{"return {18.4674407370955, 1.0};"}` (conformance
-`builtins/set_verb_code_float_literal_precision.yaml`). The program itself
-keeps the exact doubles (see §5.2).
+`verb_code(o, "fv")` is `{"return {18.4674407370955, 1.0};"}`.
+
+Conformance: `builtins/set_verb_code_float_literal_precision.yaml`.
 
 **Examples:**
 ```moo
@@ -434,7 +412,7 @@ verb_code($thing, "tell")
 - E_TYPE / E_INVARG: Bad descriptor (§2.2)
 - E_INVARG: Invalid object, or a WAIF
 - E_VERBNF: Verb not found
-- E_PERM: Verb not readable
+- E_PERM: Verb not readable (§9.2)
 
 ---
 
@@ -448,7 +426,8 @@ verb_code($thing, "tell")
 - `desc`: Verb descriptor (§2.2)
 - `code`: List of source lines. `{}` is an empty program.
 
-**Returns:** Empty list `{}` on success, or list of error strings on compile failure.
+**Returns:** `{}` on success, or a list of error strings when `code` does not
+compile.
 
 **Error format:** Each string is `"Line N:  message"` (two spaces after the
 colon), where `N` counts from 1 through `code`. Compilation stops at the first
@@ -478,17 +457,12 @@ With the compile-time option `LOG_CODE_CHANGES` (`options.h`, defined by
 default), each successful change is logged as
 `CODE_CHANGE: <programmer name> (#<programmer>) set verb #<object>:<names>`.
 
-**Float literals:** A float literal is compiled to the full double its
-spelling denotes, and the running verb sees that exact value: after the
-`set_verb_code()` call in §5.1, `o:fv()` returns
+**Float literals:** The running verb sees the full double a float literal
+denotes: after the `set_verb_code()` call in §5.1, `o:fv()` returns
 `{18.46744073709553614, 1.0000000000000002}`, which is not equal to
-`{18.4674407370955, 1.0}`, even though `verb_code()` shows 15 digits
-(conformance `builtins/set_verb_code_float_literal_precision.yaml`). In
-Toast this lasts as long as the program stays in memory: the database stores
-verb programs as their decompiled text (`db_io.cc` `dbio_write_program()`
-calls `unparse_program()`), so after a restart such a literal is the 15-digit
-value. (Float *values* in properties are written with `%.19g`, `db_io.cc`
-`dbio_write_float()`.)
+`{18.4674407370955, 1.0}`. After the database is saved and loaded again, `o:fv()`
+returns the 15-digit values that `verb_code()` shows. Float values in
+properties are the same after loading as before saving.
 
 **Errors (in the order checked):**
 - E_TYPE: Any element of `code` is not a string (checked before anything
@@ -498,9 +472,7 @@ value. (Float *values* in properties are written with `%.19g`, `db_io.cc`
 - E_INVARG: Invalid object
 - E_VERBNF: Verb not defined on `object`
 - E_PERM: The task's permissions lack the programmer flag (a wizard without it
-  is refused too), or the verb is not
-  writable (not the verb owner, not a wizard, and no `w` flag). A verb with
-  `w` can be reprogrammed by any programmer.
+  is refused too), or the verb is not writable (§9.3)
 
 ---
 
@@ -511,8 +483,7 @@ value. (Float *values* in properties are written with `%.19g`, `db_io.cc`
 **Signature:** `add_verb(object, info, args) → INT`
 
 **Description:** Adds a new verb to the end of the object's verb list and
-returns its 1-based index (Toast `verbs.cc` `bf_add_verb()` returns
-`db_add_verb()`'s result). Names are not checked for uniqueness: adding
+returns its 1-based index. Names are not checked for uniqueness: adding
 `"foo bar"` to an object that already has `"foo"` succeeds and creates a
 second, separate verb. The new verb has no program: `verb_code()` returns
 `{}`, and calling it returns 0. The caller does not need the programmer flag
@@ -586,17 +557,15 @@ call_function("max", 1, 2, 3)      => 3
   `name`)
 - Any error of the called function
 
-(Toast `execute.cc` `bf_call_function()`.)
-
 ---
 
 ### 7.2 respond_to
 
 **Signature:** `respond_to(object, name) → LIST or INT`
 
-**Description:** Tells whether `object:name()` would find a verb. The lookup is
-that of a verb call: the object and its ancestors, matching names as in §2.2,
-and only verbs with the `x` flag.
+**Description:** Tells whether `object:name()` would find a verb. The object and
+its ancestors are searched, names match as in §2.2, and only verbs with the `x`
+flag are found.
 
 **Returns:**
 - `{definer, names}` if a verb is found and the object is readable by the
@@ -617,8 +586,6 @@ respond_to(#11, "nope")   => 0
 **Errors (in the order checked):**
 - E_TYPE: `name` is not a string, or `object` is not an object
 - E_INVARG: Invalid object, or a WAIF
-
-(Toast `verbs.cc` `bf_respond_to()`.)
 
 ---
 
@@ -644,8 +611,7 @@ A verb call gives the called verb copies of the caller's current `argstr`,
 `dobj`, `dobjstr`, `prepstr`, `iobj` and `iobjstr`. `player` is the caller's
 `player` variable if the calling verb runs with wizard permissions; otherwise
 it is the player the calling verb was itself given, whatever that verb has
-assigned to the variable since. (Toast
-`execute.cc` `call_verb2()`.)
+assigned to the variable since.
 
 ---
 
@@ -655,8 +621,7 @@ assigned to the variable since. (Toast
 
 A verb is found by a programmed call (`obj:verb()`, `pass()`) only if it has
 the `x` flag; there is no owner or wizard bypass, and a verb without `x` is
-skipped as if absent (Toast `db_verbs.cc` `find_verbdef_by_name()` with
-`check_x_bit`). Command dispatch ignores `x` (see `spec/objects.md` §5.4).
+skipped as if absent. Commands call verbs without `x` too (see `spec/objects.md` §5.4).
 
 ### 9.2 Read
 
@@ -672,10 +637,8 @@ skipped as if absent (Toast `db_verbs.cc` `find_verbdef_by_name()` with
 - Caller is wizard
 - Verb has 'w' permission
 
-`set_verb_info()` by a non-wizard must also keep the verb's owner (§3.2), and
-`set_verb_code()` also needs the programmer flag (§5.2). Adding and deleting
-verbs depends on the object, not the verb (§6). In every check the caller is
-the task's permissions, `task_perms()`.
+In every permission check in this file the caller is the task's permissions, as
+`set_task_perms()` sets them.
 
 ---
 
@@ -721,11 +684,9 @@ eval("return undefined;")          // raises E_VARNF
 - E_TYPE: Another argument is not a string
 - E_MAXREC: Too many nested verb calls
 
-(Toast `verbs.cc` `bf_eval()`, `execute.cc` `setup_activ_for_eval()`.)
-
 ---
 
-## 11. Disassembly (ToastStunt)
+## 11. Disassembly
 
 ### 11.1 disassemble
 
@@ -735,7 +696,7 @@ eval("return undefined;")          // raises E_VARNF
 of strings.
 
 **Parameters:**
-- `name_or_index`: Either a verb name (STR) or 1-based integer index (INT)
+- `name_or_index`: Verb descriptor (§2.2)
 
 **Format:** A verb whose code is `return length("hi");` gives:
 
@@ -754,8 +715,9 @@ Main code vector:
   6: 143                   DONE
 ```
 
-- The first two lines give the database format version the program was compiled
-  for and the number of its first line.
+- The first line gives the database format version the program was compiled
+  with: 17 for `set_verb_code()`, and the version of the database file for a
+  verb loaded from one. The second line is `First line number: 1`.
 - Each code vector follows, after an empty string: the main one, then one per
   `fork` statement, headed `Forked code vector N:` with `N` counting from 0. A
   `fork` nested in another is numbered before the one that contains it.
@@ -766,23 +728,23 @@ Main code vector:
   indented by four spaces, with the mnemonic on the last), `*` if the
   instruction costs a tick, the mnemonic, and its operands. Byte 145 introduces
   an extended opcode, whose number is the next byte.
-- Variables, builtins and literals are shown by name or value. Literals other
-  than INT, FLOAT, OBJ, STR and ERR are shown as `<literal type = N>`.
+- Variables, builtins and literals are shown by name or value. The
+  literal that starts a `for` loop over a list is shown as
+  `<literal type = 6>`.
 - A verb that has never been programmed lists the single instruction `DONE`.
 
-Byte values, builtin numbers and the choice of instructions depend on the
-server version.
+**Errors (in the order checked):**
+- E_TYPE: `object` is not an object
+- E_TYPE / E_INVARG: Bad descriptor (§2.2)
+- E_INVARG: Invalid object, or a WAIF
+- E_VERBNF: Verb not found
+- E_PERM: Verb not readable (§9.2)
 
-The verb is found as in §2.2 (defined on the object itself; an inherited verb
-is `E_VERBNF`). Anonymous objects are accepted. Not wizard-only: errors are,
-in order, E_TYPE (not an object), E_TYPE / E_INVARG (bad descriptor),
-E_INVARG (invalid object or WAIF), E_VERBNF, E_PERM (verb not readable). (Toast
-`disassemble.cc` `bf_disassemble()`; conformance
-`builtins/verb_prop_builtin_precedence.yaml`.)
+Conformance: `builtins/verb_prop_builtin_precedence.yaml`.
 
 ---
 
-## 12. Verb Cache (ToastStunt)
+## 12. Verb Cache
 
 ### 12.1 verb_cache_stats
 
@@ -797,22 +759,21 @@ E_INVARG (invalid object or WAIF), E_VERBNF, E_PERM (verb not readable). (Toast
 - `generation`: Number of times the cache has been emptied. Adding or deleting
   a verb, changing its names, flags or argument specification, recycling an
   object, and changing the parents of an object that has verbs or children
-  each empty it.
-- `histogram`: List of 17 counts of hash buckets by number of entries: element
-  1 counts the empty buckets, element 17 those with 16 or more entries. They
-  add up to the table size, 7507.
+  each empty it. Changes made before the first verb call after the server starts
+  are not counted.
+- `histogram`: List of 17 counts of the cache's buckets by number of entries:
+  element 1 counts the empty buckets, element 17 those with 16 or more entries.
+  They add up to the number of buckets, 7507, or 0 before the first verb call
+  after the server starts.
 
 **Errors:**
 - E_PERM: Caller is not a wizard
-
-(Toast `extensions.cc` `bf_verb_cache_stats()`, `db_verbs.cc`
-`db_verb_cache_stats()`.)
 
 ---
 
 ### 12.2 log_cache_stats
 
-**Signature:** `log_cache_stats() → INT`
+**Signature:** `log_cache_stats() → 0`
 
 **Description:** Writes the hit, miss and generation counts and the histogram of
 §12.1 to the server log, beginning with the line
