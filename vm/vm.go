@@ -1836,12 +1836,13 @@ func (vm *VM) syncTaskLineNumbers() {
 	}
 	lineNumbers := make([]int, len(vm.Frames))
 	for i, frame := range vm.Frames {
-		lineNumbers[i] = stackFrameLine(frame)
+		lineNumbers[i] = frame.SourceLine()
 	}
 	vm.Task.UpdateCallStackLineNumbers(lineNumbers)
 }
 
-func stackFrameLine(frame *StackFrame) int {
+// SourceLine reports the instruction that called or suspended this frame.
+func (frame *StackFrame) SourceLine() int {
 	if frame.Program == nil {
 		return 1
 	}

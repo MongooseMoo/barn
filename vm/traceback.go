@@ -43,7 +43,7 @@ func (vm *VM) exceptionTraceback(maxDepth int, details *types.Value) types.Value
 				display := *frame
 				if i < len(vm.Frames) {
 					live := vm.Frames[i]
-					display.LineNumber = stackFrameLine(live)
+					display.LineNumber = live.SourceLine()
 					if details != nil {
 						display.SourceLine = vm.sourceLineForFrame(live, display.LineNumber)
 						display.StoredVerb, display.StoredVerbNames = live.StoredVerb, live.StoredVerbNames
