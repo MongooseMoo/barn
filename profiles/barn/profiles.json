@@ -67,7 +67,6 @@
         "option.PROMOTE_NUMBERS": true,
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
-        "option.SQLITE_INT64": true,
         "option.RESPOND_TO_WAIFS": true,
         "option.JSON_DIAGNOSTICS": true,
         "builtin.open_network_connection": "present"
@@ -90,7 +89,6 @@
         "option.PROMOTE_NUMBERS": true,
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
-        "option.SQLITE_INT64": true,
         "option.RESPOND_TO_WAIFS": true,
         "option.JSON_DIAGNOSTICS": true,
         "builtin.open_network_connection": "present"
@@ -147,7 +145,6 @@
         "option.PROMOTE_NUMBERS": true,
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
-        "option.SQLITE_INT64": true,
         "option.RESPOND_TO_WAIFS": true,
         "option.JSON_DIAGNOSTICS": true,
         "builtin.open_network_connection": "present"
@@ -170,7 +167,6 @@
         "option.PROMOTE_NUMBERS": true,
         "option.VALID_INCARNATION": true,
         "option.PROTECT_WAIF_SLOTS": true,
-        "option.SQLITE_INT64": true,
         "option.RESPOND_TO_WAIFS": true,
         "option.JSON_DIAGNOSTICS": true,
         "builtin.open_network_connection": "present"
