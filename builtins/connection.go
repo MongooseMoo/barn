@@ -141,7 +141,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	report := conn != nil && len(args) == 2 && args[1].Truthy()
 	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
-	return publishOnCommit(ctx, "flush_input", func() {
+	return publishOnCommit(ctx, "flush_input", &task.PendingInput{Player: player, Flush: true}, func() {
 		defer touchInput(ctx, player, connectionID)()
 		session.FlushHTTPInput(player)
 		var lines []string
@@ -177,7 +177,8 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
 		// Create the receipt only for the winning attempt, so a discarded
 		// force_input cannot leave the task waiting on an undeliverable line.
-		return publishOnCommit(ctx, "force_input", func() {
+		input := &task.PendingInput{Player: target.ID(), Bytes: int64(len(line.Str()))}
+		return publishOnCommit(ctx, "force_input", input, func() {
 			var connectionID int64
 			if conn := resolveConnection(ctx, target.ID()); conn != nil {
 				connectionID = conn.ConnectionID()

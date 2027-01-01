@@ -190,6 +190,14 @@ type PendingConnectionOption struct {
 	Value types.Value
 }
 
+// PendingInput describes the queue length change visible to the task
+// before its deferred input operation is published.
+type PendingInput struct {
+	Player types.ObjID
+	Bytes  int64
+	Flush  bool
+}
+
 type PendingEffect struct {
 	Kind             PendingEffectKind
 	Notification     PendingNotification
@@ -198,6 +206,7 @@ type PendingEffect struct {
 	ServerOptions    *PendingServerOptions // shared with Context.ServerOptions until flushed
 	Start            func()                // PendingEffectAsyncStart: launches the operation
 	Option           *PendingConnectionOption
+	Input            *PendingInput
 }
 
 type PendingServerOptions struct {

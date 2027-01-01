@@ -12,7 +12,7 @@ func enqueuePendingEffect(ctx *Execution, effect task.PendingEffect) {
 
 // publishOnCommit preserves call order with notify and other pending effects.
 // Standalone calls have no transaction owner to drain the queue.
-func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Result {
+func publishOnCommit(ctx *Execution, builtin string, input *task.PendingInput, publish func()) types.Result {
 	if ctx.Context == nil || ctx.StoreTxn == nil || ctx.StoreTxn.IsDirect() {
 		if !beginIrreversible(ctx, builtin) {
 			return abortedAttempt()
@@ -29,7 +29,7 @@ func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Resul
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()
 	}
-	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish})
+	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish, Input: input})
 	return types.Ok(types.NewInt(0))
 }
 

@@ -741,9 +741,6 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		inputBytes, usage, lastInputTaskID = info.Bytes, info.Usage, info.LastInputTaskID
 		handler, holdInput, disableOOB = info.Handler, info.HoldInput, info.DisableOOB
 	}
-	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline {
-		return types.Ok(types.NewInt(0))
-	}
 	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			lastInputTaskID = inputConn.LastInputTaskID()
@@ -759,6 +756,23 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		if observer, ok := hostOf(ctx).InputForcer.(queueInputObserver); ok {
 			inputBytes, usage = observer.QueueInputInfo(target, connectionID)
 		}
+	}
+	// Replay only the length changes in call order. The effects themselves
+	// remain private until commit and disappear on retry or an input read.
+	pending := false
+	for i := range ctx.PendingEffects {
+		if input := ctx.PendingEffects[i].Input; input != nil && input.Player == target {
+			if input.Flush {
+				inputBytes = 0
+				pending = false
+			} else {
+				inputBytes += input.Bytes
+				pending = true
+			}
+		}
+	}
+	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline && !pending {
+		return types.Ok(types.NewInt(0))
 	}
 	if activeBackground {
 		usage = max(usage, backgroundUsage)
