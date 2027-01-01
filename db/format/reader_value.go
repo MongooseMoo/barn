@@ -3,7 +3,9 @@ package format
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -15,8 +17,17 @@ import (
 // Successfully decoded items may grow collections and record sections past it.
 const maxTrustedCount = 4096
 
-// Bound recursive checkpoint structures on both load and save.
-const maxCheckpointNesting = 1024
+// maxCheckpointNesting bounds the recursion over nested values. Go kills the
+// server when a stack passes 1 GB; past this limit only the save fails. A list
+// counts one level, a map two and a WAIF three, as their frames need, which
+// leaves room for the deepest value max_list_value_bytes and
+// max_map_value_bytes allow by default: about 2 million lists or 0.9 million
+// maps. ToastStunt's stack ends near 50000.
+const maxCheckpointNesting = 3_000_000
+
+// maxBuiltinNesting bounds the recursion over the builtins call_function()
+// was suspended in.
+const maxBuiltinNesting = 100_000
 
 // Every empty list and every empty map read from a database is one shared
 // value. List and map values are never modified, so sharing is not observable.
@@ -25,298 +36,345 @@ var (
 	loadedEmptyMap  = types.NewEmptyMap()
 )
 
-// readValue reads a MOO value from database format
-func (database *Database) readValue(r *bufio.Reader) (types.Value, error) {
-	return database.readNestedValue(r, 0)
+// openValue is a LIST, MAP or WAIF whose contents are still being read.
+type openValue struct {
+	typeCode int
+	// count is how many values a LIST or MAP holds (a pair is two), and read
+	// how many of them have been read. first is a list's first value or the
+	// key of the pair being read.
+	count, read int
+	first       types.Value
+	second      types.Value // of a list of two, which needs no slice
+	values      []types.Value
+	pairs       [][2]types.Value
+	// A WAIF's index in savedWaifs, its properties so far, and the index of
+	// the one being read.
+	waifIndex  int
+	properties map[int]types.Value
+	property   int
 }
 
-func (database *Database) readNestedValue(r *bufio.Reader, depth int) (types.Value, error) {
-	typeCode, err := readInt(r)
+// readValue reads a MOO value from database format
+func (database *Database) readValue(r *bufio.Reader) (types.Value, error) {
+	typeCode, err := readNum(r)
 	if err != nil {
 		return types.None, err
 	}
-	return database.readNestedValueAfterType(r, typeCode, depth)
+	return database.readValueAfterType(r, int(typeCode))
 }
 
+// readValueAfterType reads a value whose type code is already read. It keeps
+// the collections it is inside in database.open instead of recursing, so a
+// value may nest as deeply as the file says.
 func (database *Database) readValueAfterType(r *bufio.Reader, typeCode int) (types.Value, error) {
-	return database.readNestedValueAfterType(r, typeCode, 0)
+	outside := len(database.open)
+	value, opened, err := database.readValueStart(r, typeCode)
+	if err != nil || !opened {
+		return value, err
+	}
+	for {
+		top := &database.open[len(database.open)-1]
+		number, err := readNum(r)
+		if err != nil {
+			return types.None, top.wrap(err)
+		}
+		// In a WAIF the number is a property's index, or -1 after the last one.
+		finished := top.typeCode == TypeWaif && number < 0
+		if finished {
+			if value, err = database.closeWaif(r, top); err != nil {
+				return types.None, err
+			}
+		} else {
+			if top.typeCode == TypeWaif {
+				top.property = int(number)
+				if number, err = readNum(r); err != nil {
+					return types.None, err
+				}
+			}
+			if value, opened, err = database.readValueStart(r, int(number)); err != nil {
+				return types.None, top.wrap(err)
+			}
+			if opened {
+				continue
+			}
+			finished = top.add(value)
+			if finished {
+				value = top.collection()
+			}
+		}
+		// Give a finished collection to the one around it, which may finish
+		// that one too.
+		for finished {
+			*top = openValue{}
+			database.open = database.open[:len(database.open)-1]
+			if len(database.open) == outside {
+				return value, nil
+			}
+			top = &database.open[len(database.open)-1]
+			if finished = top.add(value); finished {
+				value = top.collection()
+			}
+		}
+	}
 }
 
-func (database *Database) readNestedValueAfterType(r *bufio.Reader, typeCode, depth int) (types.Value, error) {
-	if depth > maxCheckpointNesting {
-		return types.None, fmt.Errorf("checkpoint value nesting exceeds %d", maxCheckpointNesting)
-	}
-	version := database.Version
-	switch typeCode {
-	case 0: // INT
-		val, err := readInt(r)
-		if err != nil {
-			return types.None, err
-		}
-		return types.NewInt(int64(val)), nil
-
-	case 1: // OBJ
-		objID, err := readObjID(r)
-		if err != nil {
-			return types.None, err
-		}
-		return types.NewObj(objID), nil
-
-	case 2: // STR
-		line, err := readLineBytes(r)
-		if err != nil {
-			return types.None, err
-		}
-		return database.loadedStrBytes(bytes.TrimSuffix(line, []byte{'\n'})), nil
-
-	case 3: // ERR
-		errCode, err := readInt(r)
-		if err != nil {
-			return types.None, err
-		}
-		// Toast writes the whole 64-bit number of its value union but only
-		// ever assigns and reads the 32-bit error code in it, so the upper
-		// half of the stored number is leftover memory.
-		return types.NewErr(types.ErrorCode(int32(errCode))), nil
-
-	case 4: // LIST
-		count, err := readInt(r)
-		if err != nil {
-			return types.None, err
-		}
-		if count < 0 {
-			return types.None, fmt.Errorf("invalid list count %d", count)
-		}
-		if count == 0 {
-			return loadedEmptyList, nil
-		}
-		if count <= 2 {
-			first, err := database.readListElement(r, depth+1, 0, count)
-			if err != nil {
-				return types.None, err
-			}
-			if count == 1 {
-				return types.NewSingletonList(first), nil
-			}
-			second, err := database.readListElement(r, depth+1, 1, count)
-			if err != nil {
-				return types.None, err
-			}
-			return types.NewList2(first, second), nil
-		}
+// add adds the next value of o and reports whether it was the last one. Only
+// its terminator ends a WAIF.
+func (o *openValue) add(value types.Value) bool {
+	switch {
+	case o.typeCode == TypeWaif:
+		o.properties[o.property] = value
+		return false
+	case o.typeCode == TypeMap && o.read%2 == 0:
+		o.first = value
+	case o.typeCode == TypeMap:
+		o.pairs = append(o.pairs, [2]types.Value{o.first, value})
+	case o.values != nil:
+		o.values = append(o.values, value)
+	case o.read == 0:
+		o.first = value
+	case o.count == 2:
+		o.second = value
+	default:
 		// Do not trust the on-disk count as an allocation size beyond a small
 		// bound. Building a longer result incrementally lets truncated or
 		// corrupt input fail while reading an element instead of attempting an
 		// attacker-controlled allocation.
-		elements := make([]types.Value, 0, min(count, maxTrustedCount))
-		for i := 0; i < count; i++ {
-			element, err := database.readListElement(r, depth+1, i, count)
-			if err != nil {
-				return types.None, err
-			}
-			elements = append(elements, element)
-		}
-		// A loaded list is never appended to in place, so capacity left over
-		// from growing it would stay allocated and unused.
-		if len(elements) < cap(elements) {
-			elements = append(make([]types.Value, 0, len(elements)), elements...)
-		}
-		return types.NewList(elements), nil
+		o.values = append(make([]types.Value, 0, min(o.count, maxTrustedCount)), o.first, value)
+	}
+	o.read++
+	return o.read == o.count
+}
 
-	case 5: // CLEAR
-		return types.None, nil // Clear property marker
+// collection returns the finished LIST or MAP.
+func (o *openValue) collection() types.Value {
+	switch {
+	case o.typeCode == TypeMap:
+		return types.NewMap(o.pairs)
+	case o.count == 1:
+		return types.NewSingletonList(o.first)
+	case o.count == 2:
+		return types.NewList2(o.first, o.second)
+	}
+	// A loaded list is never appended to in place, so capacity left over
+	// from growing it would stay allocated and unused.
+	if len(o.values) < cap(o.values) {
+		return types.NewList(append(make([]types.Value, 0, len(o.values)), o.values...))
+	}
+	return types.NewList(o.values)
+}
 
-	case 6: // NONE
-		return types.Unbound, nil // Native uninitialized runtime variable; distinct from INT zero and CLEAR.
+// wrap says which value of o an error is about.
+func (o *openValue) wrap(err error) error {
+	switch {
+	case o.typeCode == TypeList:
+		return fmt.Errorf("read list element %d of %d: %w", o.read, o.count, err)
+	case o.typeCode == TypeMap && o.read%2 == 0:
+		return fmt.Errorf("read map pair %d of %d key: %w", o.read/2, o.count/2, err)
+	case o.typeCode == TypeMap:
+		return fmt.Errorf("read map pair %d of %d value: %w", o.read/2, o.count/2, err)
+	}
+	return err
+}
 
-	case 7: // CATCH (stack marker)
-		val, err := readInt(r)
+// readValueStart reads what follows a type code: a whole value, or the start
+// of a collection with contents, which it puts at the end of database.open.
+func (database *Database) readValueStart(r *bufio.Reader, typeCode int) (_ types.Value, opened bool, _ error) {
+	for typeCode == typeIter {
+		// Toast takes the value that follows in its place.
+		next, err := readNum(r)
 		if err != nil {
-			return types.None, err
+			return types.None, false, err
 		}
-		return types.NewInt(int64(val)), nil
+		typeCode = int(next)
+	}
+	switch typeCode {
+	case TypeInt:
+		n, err := readNum(r)
+		return types.NewInt(n), false, err
 
-	case 8: // FINALLY (stack marker)
-		val, err := readInt(r)
-		if err != nil {
-			return types.None, err
-		}
-		return types.NewInt(int64(val)), nil
+	case TypeObj:
+		objID, err := readObjID(r)
+		return types.NewObj(objID), false, err
 
-	case 9: // FLOAT
+	case TypeStr:
 		line, err := readLineBytes(r)
 		if err != nil {
-			return types.None, err
+			return types.None, false, err
 		}
-		val, err := parseCheckpointFloat(string(bytes.TrimSpace(line)))
-		if err != nil {
-			return types.None, err
-		}
-		return types.NewFloat(val), nil
+		return database.loadedStrBytes(bytes.TrimSuffix(line, []byte{'\n'})), false, nil
 
-	case 10: // MAP (v17)
-		if version < 17 {
-			return types.None, fmt.Errorf("MAP type requires version 17+")
-		}
+	case TypeErr:
+		// Toast writes the whole 64-bit number of its value union but only
+		// ever assigns and reads the 32-bit error code in it, so the upper
+		// half of the stored number is leftover memory.
+		code, err := readNum(r)
+		return types.NewErr(types.ErrorCode(int32(code))), false, err
+
+	case TypeList:
 		count, err := readInt(r)
 		if err != nil {
-			return types.None, err
+			return types.None, false, err
 		}
 		if count < 0 {
-			return types.None, fmt.Errorf("invalid map count %d", count)
+			return types.None, false, fmt.Errorf("invalid list count %d", count)
 		}
 		if count == 0 {
-			return loadedEmptyMap, nil
+			return loadedEmptyList, false, nil
+		}
+		database.open = append(database.open, openValue{typeCode: TypeList, count: count})
+		return types.None, true, nil
+
+	case TypeClear:
+		return types.None, false, nil // Clear property marker
+
+	case TypeNone:
+		return types.Unbound, false, nil // Native uninitialized runtime variable; distinct from INT zero and CLEAR.
+
+	case TypeCatch, TypeFinally: // stack markers
+		n, err := readNum(r)
+		return types.NewInt(n), false, err
+
+	case TypeFloat:
+		line, err := readLineBytes(r)
+		if err != nil {
+			return types.None, false, err
+		}
+		return types.NewFloat(parseCheckpointFloat(bytes.TrimSpace(line))), false, nil
+
+	case TypeMap:
+		count, err := readInt(r)
+		if err != nil {
+			return types.None, false, err
+		}
+		if count < 0 {
+			return types.None, false, fmt.Errorf("invalid map count %d", count)
+		}
+		if count == 0 {
+			return loadedEmptyMap, false, nil
 		}
 		// As with lists, trust the file's count only up to a small bound and
 		// grow past it as successfully decoded pairs arrive.
-		pairs := make([][2]types.Value, 0, min(count, maxTrustedCount))
-		for i := 0; i < count; i++ {
-			key, err := database.readNestedValue(r, depth+1)
-			if err != nil {
-				return types.None, fmt.Errorf("read map pair %d of %d key: %w", i, count, err)
-			}
-			val, err := database.readNestedValue(r, depth+1)
-			if err != nil {
-				return types.None, fmt.Errorf("read map pair %d of %d value: %w", i, count, err)
-			}
-			pairs = append(pairs, [2]types.Value{key, val})
-		}
-		return types.NewMap(pairs), nil
+		database.open = append(database.open, openValue{
+			typeCode: TypeMap,
+			count:    2 * min(count, math.MaxInt/2),
+			pairs:    make([][2]types.Value, 0, min(count, maxTrustedCount)),
+		})
+		return types.None, true, nil
 
-	case 12: // ANON (anonymous object)
+	case TypeAnon:
 		// The saved id is the object's serialization id in this file only.
-		objID, err := readInt(r)
+		objID, err := readNum(r)
 		if err != nil {
-			return types.None, err
+			return types.None, false, err
 		}
-		return database.anonymousValue(types.ObjID(objID)), nil
+		return database.anonymousValue(types.ObjID(objID)), false, nil
 
-	case 13: // WAIF
+	case TypeWaif:
 		if database.log != nil {
-			return database.log.readWaif(r)
+			waif, err := database.log.readWaif(r)
+			return waif, false, err
 		}
-		// WAIFs are saved as references ('r') or creations ('c').
-		// Format: "{marker} {index}\n" where marker is 'r' or 'c'.
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return types.None, err
-		}
-		line = strings.TrimSpace(line)
-		if len(line) < 1 {
-			return types.None, fmt.Errorf("empty WAIF marker")
-		}
-		marker := line[0]
+		return database.readWaifStart(r)
 
-		if marker == 'r' {
-			// Reference to previously saved WAIF.
-			// Read the "." terminator line.
-			if err := readWAIFTerminator(r); err != nil {
-				return types.None, err
-			}
-			// Parse index from marker line: "r {index}"
-			refIdx, err := strconv.Atoi(strings.TrimSpace(line[1:]))
-			if err != nil {
-				return types.None, fmt.Errorf("parse WAIF ref index: %w", err)
-			}
-			if have := database.waifBase + len(database.savedWaifs); refIdx < 0 || refIdx >= have {
-				return types.None, fmt.Errorf("WAIF ref index %d out of range (have %d)", refIdx, have)
-			}
-			if refIdx < len(database.scannedWaifs) {
-				return database.scannedWaifs[refIdx], nil
-			}
-			return database.savedWaifs[refIdx].waif, nil
-
-		} else if marker == 'c' {
-			indexText, ok := strings.CutPrefix(line, "c ")
-			if !ok {
-				return types.None, fmt.Errorf("invalid WAIF creation marker")
-			}
-			wIdx := len(database.savedWaifs)
-			index, err := strconv.Atoi(strings.TrimSpace(indexText))
-			if err != nil {
-				return types.None, fmt.Errorf("parse WAIF creation index: %w", err)
-			}
-			fileIdx := database.waifBase + wIdx
-			if index != fileIdx {
-				return types.None, fmt.Errorf("WAIF creation index %d, want %d", index, fileIdx)
-			}
-			// Creation — read full WAIF structure.
-			class, err := readObjID(r)
-			if err != nil {
-				return types.None, err
-			}
-			owner, err := readObjID(r)
-			if err != nil {
-				return types.None, err
-			}
-			// propdefs_length (needed for sparse property storage)
-			propdefsLen, err := readInt(r)
-			if err != nil {
-				return types.None, err
-			}
-			if propdefsLen < 0 {
-				return types.None, fmt.Errorf("negative WAIF property definition count %d", propdefsLen)
-			}
-
-			// Register the WAIF in savedWaifs BEFORE reading properties.
-			// Properties may contain references back to this WAIF (or to
-			// WAIFs nested inside it), so it must be findable by index.
-			// This matches Toast's order: saved_waifs[waif_count++] = w,
-			// then read properties.
-			var waif types.Value
-			if fileIdx < len(database.scannedWaifs) {
-				waif = database.scannedWaifs[fileIdx]
-			} else {
-				waif = types.NewWaif(class, owner)
-			}
-			database.savedWaifs = append(database.savedWaifs, waifLoadData{
-				waif: waif,
-			})
-
-			// Read property index→value pairs until -1 sentinel.
-			propsByIndex := make(map[int]types.Value)
-			for {
-				propIdx, err := readInt(r)
-				if err != nil {
-					return types.None, err
-				}
-				if propIdx < 0 {
-					break
-				}
-				val, err := database.readNestedValue(r, depth+1)
-				if err != nil {
-					return types.None, err
-				}
-				propsByIndex[propIdx] = val
-			}
-			// Read the "." terminator line.
-			if err := readWAIFTerminator(r); err != nil {
-				return types.None, err
-			}
-
-			// Update with the properties now that they're loaded.
-			database.savedWaifs[wIdx] = waifLoadData{
-				waif:         waif,
-				propsByIndex: propsByIndex,
-			}
-			return waif, nil
-		}
-		return types.None, fmt.Errorf("unknown WAIF marker: %c", marker)
-
-	case 14: // BOOL (v17)
-		if version < 17 {
-			return types.None, fmt.Errorf("BOOL type requires version 17+")
-		}
-		val, err := readInt(r)
-		if err != nil {
-			return types.None, err
-		}
-		return types.NewBool(val != 0), nil
-
-	default:
-		return types.None, fmt.Errorf("unsupported type code: %d", typeCode)
+	case TypeBool:
+		n, err := readNum(r)
+		return types.NewBool(n != 0), false, err
 	}
+	// Toast reads nothing more and takes the value for 0.
+	slog.Warn(fmt.Sprintf("DBIO_READ_VAR: Unknown type (%d)", typeCode), slog.String("src", "startup_repair"))
+	return types.NewInt(0), false, nil
+}
+
+// readWaifStart reads a WAIF reference, or a WAIF's creation up to its
+// properties. WAIFs are saved as references ('r') or creations ('c').
+// Format: "{marker} {index}\n" where marker is 'r' or 'c'.
+func (database *Database) readWaifStart(r *bufio.Reader) (_ types.Value, opened bool, _ error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return types.None, false, err
+	}
+	line = strings.TrimSpace(line)
+	if len(line) < 1 {
+		return types.None, false, fmt.Errorf("empty WAIF marker")
+	}
+	switch line[0] {
+	case 'r':
+		// Reference to previously saved WAIF.
+		// Read the "." terminator line.
+		if err := readWAIFTerminator(r); err != nil {
+			return types.None, false, err
+		}
+		// Parse index from marker line: "r {index}"
+		refIdx, err := strconv.Atoi(strings.TrimSpace(line[1:]))
+		if err != nil {
+			return types.None, false, fmt.Errorf("parse WAIF ref index: %w", err)
+		}
+		if have := database.waifBase + len(database.savedWaifs); refIdx < 0 || refIdx >= have {
+			return types.None, false, fmt.Errorf("WAIF ref index %d out of range (have %d)", refIdx, have)
+		}
+		if refIdx < len(database.scannedWaifs) {
+			return database.scannedWaifs[refIdx], false, nil
+		}
+		return database.savedWaifs[refIdx].waif, false, nil
+
+	case 'c':
+		indexText, ok := strings.CutPrefix(line, "c ")
+		if !ok {
+			return types.None, false, fmt.Errorf("invalid WAIF creation marker")
+		}
+		wIdx := len(database.savedWaifs)
+		index, err := strconv.Atoi(strings.TrimSpace(indexText))
+		if err != nil {
+			return types.None, false, fmt.Errorf("parse WAIF creation index: %w", err)
+		}
+		fileIdx := database.waifBase + wIdx
+		if index != fileIdx {
+			return types.None, false, fmt.Errorf("WAIF creation index %d, want %d", index, fileIdx)
+		}
+		class, err := readObjID(r)
+		if err != nil {
+			return types.None, false, err
+		}
+		owner, err := readObjID(r)
+		if err != nil {
+			return types.None, false, err
+		}
+		// propdefs_length (needed for sparse property storage)
+		propdefsLen, err := readInt(r)
+		if err != nil {
+			return types.None, false, err
+		}
+		if propdefsLen < 0 {
+			return types.None, false, fmt.Errorf("negative WAIF property definition count %d", propdefsLen)
+		}
+
+		// Register the WAIF in savedWaifs BEFORE reading properties.
+		// Properties may contain references back to this WAIF (or to
+		// WAIFs nested inside it), so it must be findable by index.
+		// This matches Toast's order: saved_waifs[waif_count++] = w,
+		// then read properties.
+		var waif types.Value
+		if fileIdx < len(database.scannedWaifs) {
+			waif = database.scannedWaifs[fileIdx]
+		} else {
+			waif = types.NewWaif(class, owner)
+		}
+		database.savedWaifs = append(database.savedWaifs, waifLoadData{waif: waif})
+		database.open = append(database.open, openValue{typeCode: TypeWaif, waifIndex: wIdx, properties: make(map[int]types.Value)})
+		return types.None, true, nil
+	}
+	return types.None, false, fmt.Errorf("unknown WAIF marker: %c", line[0])
+}
+
+// closeWaif reads the terminator of o and keeps the properties read for it.
+func (database *Database) closeWaif(r *bufio.Reader, o *openValue) (types.Value, error) {
+	if err := readWAIFTerminator(r); err != nil {
+		return types.None, err
+	}
+	saved := &database.savedWaifs[o.waifIndex]
+	saved.propsByIndex = o.properties
+	return saved.waif, nil
 }
 
 func readWAIFTerminator(r *bufio.Reader) error {
@@ -339,24 +397,28 @@ func (database *Database) skipValueAfterType(r *bufio.Reader, typeCode int) erro
 	return err
 }
 
-func (database *Database) readListElement(r *bufio.Reader, depth, index, count int) (types.Value, error) {
-	element, err := database.readNestedValue(r, depth)
-	if err != nil {
-		return types.None, fmt.Errorf("read list element %d of %d: %w", index, count, err)
-	}
-	return element, nil
-}
-
 // parseCheckpointFloat reads a float as Toast's dbio_read_float does with
 // strtod, which also accepts the inf, -inf, nan and -nan that glibc prints
-// for a non-finite value. ParseFloat accepts all of those except a signed nan.
-func parseCheckpointFloat(s string) (float64, error) {
-	if len(s) == 4 && (s[0] == '-' || s[0] == '+') && strings.EqualFold(s[1:], "nan") {
-		nan := math.NaN()
-		if s[0] == '-' {
-			nan = math.Copysign(nan, -1)
-		}
-		return nan, nil
+// for a non-finite value, and a number out of range. ParseFloat accepts all
+// of those except a signed nan.
+func parseCheckpointFloat(line []byte) float64 {
+	f, err := strconv.ParseFloat(string(line), 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		return f
 	}
-	return strconv.ParseFloat(s, 64)
+	if len(line) == 4 && (line[0] == '-' || line[0] == '+') && bytes.EqualFold(line[1:], []byte("nan")) {
+		if line[0] == '-' {
+			return math.Copysign(math.NaN(), -1)
+		}
+		return math.NaN()
+	}
+	warnBadNumber("DBIO_READ_FLOAT", line)
+	// Toast takes the longest number a damaged line starts with, or 0, and
+	// reads no more than 39 bytes of it.
+	for end := min(len(line), 39); end > 0; end-- {
+		if f, err := strconv.ParseFloat(string(line[:end]), 64); err == nil || errors.Is(err, strconv.ErrRange) {
+			return f
+		}
+	}
+	return 0
 }

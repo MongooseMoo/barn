@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
@@ -314,50 +315,41 @@ func (s *objectScanner) object() error {
 	return nil
 }
 
-func (s *objectScanner) values(n, depth int) error {
-	for range n {
-		if err := s.value(depth); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+// value scans one value. depth counts the WAIFs it is inside, as maxCheckpointNesting does.
 func (s *objectScanner) value(depth int) error {
 	if depth > maxCheckpointNesting {
 		return errUnscanned
 	}
-	code, err := s.number()
-	if err != nil {
-		return err
-	}
-	switch code {
-	case TypeInt, TypeObj, TypeStr, TypeErr, TypeCatch, TypeFinally, TypeFloat, TypeAnon, TypeBool:
-		_, err := s.line()
-		return err
-	case TypeClear, TypeNone:
-		return nil
-	case TypeList:
-		n, err := s.count()
+	// Values come one after another whatever collection they are in.
+	for left := 1; left > 0; left-- {
+		code, err := s.number()
 		if err != nil {
 			return err
 		}
-		return s.values(n, depth+1)
-	case TypeMap:
-		n, err := s.count()
-		if err != nil {
-			return err
-		}
-		for range n {
-			if err := s.values(2, depth+1); err != nil {
-				return err
+		switch code {
+		case TypeInt, TypeObj, TypeStr, TypeErr, TypeCatch, TypeFinally, TypeFloat, TypeAnon, TypeBool:
+			_, err = s.line()
+		case TypeClear, TypeNone:
+		case TypeList, TypeMap:
+			var n int
+			n, err = s.count()
+			if n > math.MaxInt/4-left {
+				return errUnscanned
 			}
+			if code == TypeMap {
+				n *= 2
+			}
+			left += n
+		case TypeWaif:
+			err = s.waif(depth)
+		default:
+			return errUnscanned
 		}
-		return nil
-	case TypeWaif:
-		return s.waif(depth)
+		if err != nil {
+			return err
+		}
 	}
-	return errUnscanned
+	return nil
 }
 
 func (s *objectScanner) waif(depth int) error {
@@ -394,7 +386,7 @@ func (s *objectScanner) waif(depth int) error {
 		if index < 0 {
 			return s.lines(1) // terminator
 		}
-		if err := s.value(depth + 1); err != nil {
+		if err := s.value(depth + 3); err != nil {
 			return err
 		}
 	}
@@ -405,5 +397,6 @@ func (s *objectScanner) objID() (types.ObjID, error) {
 	if err != nil {
 		return 0, err
 	}
-	return parseObjID(line)
+	id, err := strconv.ParseInt(string(bytes.TrimPrefix(bytes.TrimSpace(line), []byte("#"))), 10, 64)
+	return types.ObjID(id), err
 }
