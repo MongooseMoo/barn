@@ -32,16 +32,40 @@ func TestBackgroundQueueUsageTracksReadyOwnersAndCompletedSlices(t *testing.T) {
 	requireUsage(7, 0, true)
 	requireUsage(8, 0, false)
 	s.beginBackgroundQueueSlice(7)
-	s.finishBackgroundQueueSlice(7, 3)
+	s.finishBackgroundQueueSlice(7, 3, nil)
 	requireUsage(7, 3, true)
 	s.ReadyBatch(now.Add(time.Second), nil)
 	requireUsage(8, 3, true)
 	s.beginBackgroundQueueSlice(7)
-	s.finishBackgroundQueueSlice(7, 2)
+	s.finishBackgroundQueueSlice(7, 2, nil)
 	requireUsage(7, 0, false)
 	second.SetState(task.TaskCompleted)
 	s.ReadyBatch(now.Add(time.Second), nil)
 	s.beginBackgroundQueueSlice(8)
-	s.finishBackgroundQueueSlice(8, 1)
+	s.finishBackgroundQueueSlice(8, 1, nil)
 	requireUsage(8, 0, false)
+
+	// A queue keeps its usage while a task of it is due: the one that just ran
+	// and yielded, or one it forked.
+	now = time.Now()
+	s.beginBackgroundQueueSlice(9)
+	yielded := testTask(4, now)
+	yielded.Kind, yielded.Programmer = task.TaskForked, 9
+	s.finishBackgroundQueueSlice(9, 2, yielded)
+	requireUsage(9, 2, true)
+	s.beginBackgroundQueueSlice(9)
+	fork(5, 9, now)
+	s.finishBackgroundQueueSlice(9, 1, nil)
+	requireUsage(9, 3, true)
+	// One that moves to another programmer's queue takes the usage along.
+	s.ReadyBatch(now, nil)
+	s.beginBackgroundQueueSlice(9)
+	yielded.Programmer = 11
+	s.finishBackgroundQueueSlice(9, 1, yielded)
+	requireUsage(9, 0, false)
+	requireUsage(11, 4, true)
+	s.beginBackgroundQueueSlice(10)
+	fork(6, 10, now.Add(time.Hour))
+	s.finishBackgroundQueueSlice(10, 1, nil)
+	requireUsage(10, 0, false)
 }

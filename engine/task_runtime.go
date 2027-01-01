@@ -89,7 +89,7 @@ func (s *Runtime) runTaskWithGrant(t *Task, cpu *task.CPUWorker, scope *admissio
 	var elapsed int64
 	if background {
 		s.scheduler.beginBackgroundQueueSlice(owner)
-		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
+		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed, t) }()
 	}
 	var taskCtx context.Context
 	var cancel context.CancelFunc
