@@ -899,7 +899,13 @@ func builtinDumpDatabase(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
-	delay := args[1].Int()
+	result, delay := types.NewStr("Hello, world."), int64(5)
+	if len(args) > 0 {
+		result = args[0]
+	}
+	if len(args) > 1 {
+		delay = args[1].Int()
+	}
 	if delay < 0 {
 		return types.Err(types.E_INVARG)
 	}
@@ -907,7 +913,7 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 	if delay == 0 || !threadedCall(ctx) {
-		return types.Ok(args[0])
+		return types.Ok(result)
 	}
 	if delay > math.MaxInt64/int64(time.Second) {
 		return types.Err(types.E_INVARG)
@@ -918,7 +924,6 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		runtimeContext = context.Background()
 	}
 	duration := time.Duration(delay) * time.Second
-	result := args[0]
 	return runInBackground(ctx, func() types.Result {
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
@@ -988,7 +993,7 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 
 func systemDescriptors() []Descriptor {
 	return []Descriptor{
-		function("background_test", Ambient, builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
+		function("background_test", Ambient, builtinBackgroundTest, 0, 2, 2, 0).withCapability(config.BackgroundTasks),
 		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
 		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
 		function("getenv", Ambient, builtinGetenv, 1, 1, 2).repeatable(),

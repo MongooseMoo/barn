@@ -362,3 +362,27 @@ func TestBackgroundHandlesAreListedNewestFirst(t *testing.T) {
 		t.Errorf("handles = %v, want newest first", got)
 	}
 }
+
+// background_test() takes its text and its seconds as options (background.cc
+// background_test_callback).
+func TestBackgroundTestDefaults(t *testing.T) {
+	ctx, tk := threadedCtx()
+	t.Cleanup(tk.Kill)
+	ctx.ThreadMode = false
+	for _, args := range [][]types.Value{nil, {types.NewStr("text")}} {
+		want := "Hello, world."
+		if len(args) > 0 {
+			want = args[0].Str()
+		}
+		if result := admitTestBuiltin("background_test", ctx, args); !result.IsNormal() || result.Val.Str() != want {
+			t.Errorf("background_test(%v) = %+v, want %q", args, result, want)
+		}
+	}
+	ctx.ThreadMode = true
+	if result := admitTestBuiltin("background_test", ctx, nil); result.Flow != types.FlowSuspend {
+		t.Errorf("background_test() = %+v, want a five second wait", result)
+	}
+	if info := builtinFunctionInfo(ctx, []types.Value{types.NewStr("background_test")}); !info.IsNormal() || info.Val.String() != `{"background_test", 0, 2, {2, 0}}` {
+		t.Errorf("function_info(\"background_test\") = %v", info.Val)
+	}
+}
