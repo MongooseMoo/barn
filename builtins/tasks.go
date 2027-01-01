@@ -99,7 +99,8 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(count))
 	}
 	// Toast lists connection readers ahead of the waiting queue, which
-	// enqueue_waiting keeps in ascending start-time order.
+	// enqueue_waiting keeps in ascending start-time order, and the tasks in
+	// exec() or on a background thread last.
 	slices.SortFunc(snapshots, func(a, b *task.QueuedTaskEntry) int {
 		if a.Reading != b.Reading {
 			if a.Reading {
@@ -107,7 +108,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 			}
 			return 1
 		}
-		return cmp.Or(a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.External, b.External), a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
 	})
 
 	result := make([]types.Value, len(snapshots))

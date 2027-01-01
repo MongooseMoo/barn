@@ -1549,6 +1549,20 @@ func (t *State) execLabelLocked() string {
 	return t.ExecCommandName
 }
 
+// externalPlaceLocked orders the tasks in Toast's external queues, which
+// queued_tasks() lists after every other task: background threads, newest
+// first, and then exec() (tasks.cc bf_queued_tasks).
+func (t *State) externalPlaceLocked() int64 {
+	const execPlace = 1 << 62
+	switch {
+	case !t.IsExecSuspended || t.ExecCommandName == "":
+		return 0
+	case t.ExecCommandName == ThreadWaitLabel:
+		return execPlace - 1 - t.threadHandle
+	}
+	return execPlace
+}
+
 // SuspendExec installs the cancellation hook and the wait in one transition.
 func (t *State) SuspendExec(command string, cancel context.CancelFunc) bool {
 	t.Mu.Lock()
@@ -1949,6 +1963,7 @@ type QueuedTaskEntry struct {
 	Programmer types.ObjID
 	This       types.Value
 	Info       types.Value
+	External   int64 // place among the waits Toast lists after its own queues; zero for any other task
 }
 
 // Resumed returns the entry as it is once a resume() at readyAt is applied to
@@ -1998,6 +2013,7 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	if !countOnly {
 		entry.StartTime, entry.Reading, entry.QueueSeq, entry.ID = start, reading, t.QueueSeq, t.ID
 		entry.Info = t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
+		entry.External = t.externalPlaceLocked()
 		if !includeVariables && t.Status == TaskQueued && t.Kind == TaskForked && !t.started {
 			t.forkRow.Store(entry)
 		}

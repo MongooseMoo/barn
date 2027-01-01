@@ -52,7 +52,7 @@ func (backgroundHandles *backgroundHandleTable) acquireBackgroundHandle() (handl
 }
 
 // activeBackgroundHandles returns the handles of background work still
-// running, in ascending order.
+// running, newest first as Toast's process table lists them.
 func (backgroundHandles *backgroundHandleTable) activeBackgroundHandles() []int64 {
 	backgroundHandles.Lock()
 	if len(backgroundHandles.active) == 0 {
@@ -65,6 +65,7 @@ func (backgroundHandles *backgroundHandleTable) activeBackgroundHandles() []int6
 	}
 	backgroundHandles.Unlock()
 	slices.Sort(handles)
+	slices.Reverse(handles)
 	return handles
 }
 
@@ -85,13 +86,25 @@ func threadedCall(ctx *Execution) bool {
 	return ctx.Task != nil && ctx.CanSuspend && ctx.ThreadMode
 }
 
-// threadedCallAllowed reports whether queued_task_limit lets a threaded builtin
-// suspend its task; the call raises E_QUOTA otherwise. Toast's
-// background_suspender (background.cc) charges the programmer of the task's
-// first activation, not of the verb making the call as suspend() does.
+// threadedCallAllowed reports whether max_background_threads and
+// queued_task_limit let a threaded builtin run off its task; the call raises
+// E_QUOTA otherwise. Work counts against the first from when its slice commits,
+// so calls of slices running at the same time can pass it together. For the
+// second, Toast's background_suspender (background.cc) charges the programmer
+// of the task's first activation, not of the verb making the call as suspend()
+// does.
 func threadedCallAllowed(ctx *Execution) bool {
+	if ctx.Task == nil || ctx.Context == nil || !ctx.ThreadMode {
+		return true
+	}
+	// can_create_thread (background.cc) compares a size_t with the option's int,
+	// so a negative option sets no limit.
+	limit := serverIntOption(ctx, "max_background_threads", 20)
+	if limit >= 0 && len(ctx.Session.runtime.background.activeBackgroundHandles()) >= int(limit) {
+		return false
+	}
 	withQueueSlot := hostOf(ctx).WithQueueSlot
-	if withQueueSlot == nil || ctx.Task == nil || ctx.Context == nil || !ctx.ThreadMode {
+	if withQueueSlot == nil {
 		return true
 	}
 	programmer := ctx.Programmer
