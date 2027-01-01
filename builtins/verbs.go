@@ -29,11 +29,17 @@ func canonicalVerbPrepSpec(s string) (string, bool) {
 	s = strings.TrimPrefix(s, "#")
 	// Numbers must consume the entire input, including any slash suffix.
 	if len(s) > 0 && s[0] >= '0' && s[0] <= '9' {
-		code, err := strconv.Atoi(s)
-		if err != nil {
-			return "", false
+		for i := range len(s) {
+			if s[i] < '0' || s[i] > '9' {
+				return "", false
+			}
 		}
-		return preposition.Spec(code).Canonical()
+		// Toast's strtol saturates, and its result goes into a C int.
+		parsed, _ := strconv.ParseInt(s, 10, 64)
+		if code := int32(parsed); code >= 0 {
+			return preposition.Spec(code).Canonical()
+		}
+		return "", false
 	}
 
 	name, _, _ := strings.Cut(s, "/")
@@ -422,7 +428,7 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 			resolved, err := readTxn(ctx).ResolveDefinedVerb(objID, name, numericVerbNameIndex(ctx, name))
 			return resolved, err == nil
 		case types.TYPE_INT:
-			resolved, errCode := resolveVerbByIndexForRead(ctx, objID, int(descVal.Int())-1)
+			resolved, errCode := resolveVerbByIndexForRead(ctx, objID, describedVerbIndex(descVal))
 			return resolved, errCode == types.E_NONE
 		default:
 			return dbstore.ResolvedVerb{}, false
@@ -733,10 +739,14 @@ func verbDescriptorAndObjectError(ctx *Execution, objID types.ObjID, desc types.
 	return types.E_NONE
 }
 
-// verbAtIndexForRead returns the verb at 1-based index on objID itself. An index
-// past the last verb is E_VERBNF (Toast db_find_indexed_verb finds no verb).
-func verbAtIndexForRead(ctx *Execution, objID types.ObjID, index int64) (dbstore.VerbView, types.ErrorCode) {
-	verb, errCode := verbByIndexForRead(ctx, objID, int(index)-1)
+// describedVerbIndex is the zero-based position an integer descriptor names.
+// Toast's db_find_indexed_verb takes it as an unsigned int.
+func describedVerbIndex(desc types.Value) int { return int(uint32(desc.Int())) - 1 }
+
+// verbAtIndexForRead returns the verb at zero-based index on objID itself. An
+// index past the last verb is E_VERBNF (Toast db_find_indexed_verb finds no verb).
+func verbAtIndexForRead(ctx *Execution, objID types.ObjID, index int) (dbstore.VerbView, types.ErrorCode) {
+	verb, errCode := verbByIndexForRead(ctx, objID, index)
 	if errCode == types.E_RANGE {
 		return verb, types.E_VERBNF
 	}
@@ -752,8 +762,9 @@ func findDescribedVerbForRead(ctx *Execution, objID types.ObjID, desc types.Valu
 
 func resolveDescribedVerbForRead(ctx *Execution, objID types.ObjID, desc types.Value) (dbstore.VerbView, int, types.ErrorCode) {
 	if desc.Type() == types.TYPE_INT {
-		verb, errCode := verbAtIndexForRead(ctx, objID, desc.Int())
-		return verb, int(desc.Int()) - 1, errCode
+		index := describedVerbIndex(desc)
+		verb, errCode := verbAtIndexForRead(ctx, objID, index)
+		return verb, index, errCode
 	}
 	name := desc.Str()
 	verb, index, err := readTxn(ctx).FindDefinedVerb(objID, name, numericVerbNameIndex(ctx, name))
