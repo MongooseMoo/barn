@@ -15,6 +15,7 @@ import (
 	"github.com/MongooseMoo/barn/metrics"
 	"github.com/MongooseMoo/barn/types"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -48,6 +49,7 @@ type listenerRecord struct {
 	httpServer     *http.Server
 	accepting      bool
 	done           chan struct{}
+	serial         int64 // registration order
 }
 
 type listenerKey struct {
@@ -72,6 +74,7 @@ type ConnectionManager struct {
 	initializeConnectionOptions func(int64)
 	playerConnected             func(types.ObjID) // a connection has become the player's
 	listeners                   map[listenerKey]*listenerRecord
+	listenerSerial              int64
 	setupConns                  map[net.Conn]struct{}
 	settingUp                   int // accepted sockets whose handshake is under way
 	metrics                     interface{ ConnectionAccepted(metrics.Protocol) }
@@ -346,6 +349,8 @@ func (cm *ConnectionManager) registerListener(socket net.Listener, spec listener
 		_ = socket.Close()
 		return listener.Descriptor{}, duplicateListenerError(desc)
 	}
+	cm.listenerSerial++
+	record.serial = cm.listenerSerial
 	cm.listeners[key] = record
 	cm.mu.Unlock()
 
@@ -771,12 +776,21 @@ func sendServerMessage(conn *Connection, store *dbstore.Store, option, fallback 
 	}
 }
 
+// newestListenersLocked returns the listeners in the order of Toast's
+// all_slisteners list, where each new listener goes in front.
+func (cm *ConnectionManager) newestListenersLocked() []*listenerRecord {
+	return slices.SortedFunc(maps.Values(cm.listeners), func(a, b *listenerRecord) int {
+		return cmp.Compare(b.serial, a.serial)
+	})
+}
+
+// ListenerInfos describes the listeners, newest first.
 func (cm *ConnectionManager) ListenerInfos() []listener.Info {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 
 	out := make([]listener.Info, 0, len(cm.listeners))
-	for _, record := range cm.listeners {
+	for _, record := range cm.newestListenersLocked() {
 		out = append(out, listener.Info{
 			Object:        record.object,
 			Port:          record.descriptorPort,
@@ -998,7 +1012,7 @@ func (cm *ConnectionManager) OpenNetworkConnection(ctx context.Context, request 
 	conn.outbound = true
 	if request.HasListener {
 		printMessages := false
-		for _, record := range cm.listeners {
+		for _, record := range cm.newestListenersLocked() {
 			if record.object == request.Listener {
 				printMessages = record.printMessages
 				break
