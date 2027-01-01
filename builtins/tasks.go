@@ -77,15 +77,17 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if !visible {
 			continue
 		}
-		if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
-			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
-			if errCode != types.E_NONE || owner != ctx.Programmer {
-				continue
-			}
-		}
 		if countMode {
 			count++
 		} else {
+			if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
+				// Toast lists the task, without the object (anonymizing_var_ref).
+				frame := types.ActivationFrame{ThisValue: snapshot.This}
+				redactAnonymousThis(ctx, &frame)
+				hidden := *snapshot // the entry is shared
+				hidden.Info = snapshot.Info.Set(9, frame.ThisValue)
+				snapshot = &hidden
+			}
 			if place, resumed := resumes[queuedTask.ID]; resumed {
 				// Behind every task already ready at that time.
 				snapshot = snapshot.Resumed(readyAt, math.MaxInt64-int64(len(resumes))+place)
@@ -116,6 +118,9 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewList(result))
 }
 
+// taskIDArg is the task number v names: Toast reads it into a C int.
+func taskIDArg(v types.Value) int64 { return int64(int32(v.Int())) }
+
 // liveTaskRow reads task id's store row through the calling task's
 // transaction, reporting whether it names a live task.
 func liveTaskRow(ctx *Execution, id int64) (dbstore.TaskRow, bool) {
@@ -131,7 +136,7 @@ func liveTaskRow(ctx *Execution, id int64) (dbstore.TaskRow, bool) {
 // runtime stops the task once that commits (tasks.cc kill_task). Requires
 // permission: must be task owner or wizard.
 func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// The current task ends at its normal publication boundary, without
 	// delivering a MOO exception or canceling the slice's prior writes.
@@ -223,7 +228,7 @@ func enqueueSuspended(ctx *Execution, seconds float64) types.Result {
 // value it replaces. It stages the task's row; the runtime readies the task
 // once that commits.
 func builtinResume(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// Get the value to pass to the resumed task
 	value := types.NewInt(0)
@@ -516,7 +521,7 @@ func builtinRaise(ctx *Execution, args []types.Value) types.Result {
 // Returns the call stack for a suspended task
 // Each frame is a map with keys: this, verb, programmer, verb_loc, player, line_number
 func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// task_stack on the currently running task is invalid (task must be suspended)
 	if taskID == ctx.TaskID {
