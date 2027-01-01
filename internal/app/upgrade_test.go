@@ -392,7 +392,7 @@ func TestUpgradeByStartingTheServerAgain(t *testing.T) {
 	w.connect(4, nil)
 	plain.ask("log", "log: started lost#4")
 	secure.ask("log", "log: started lost#4")
-	stranger.ask("connect #4", "*** Connected ***")
+	stranger.ask("connect #4", "*** Redirecting old connection to this port ***")
 }
 
 func TestServerThatCrashedIsNotUpgraded(t *testing.T) {
