@@ -20,7 +20,7 @@ abs binary_hash binary_hmac capitalize charname distance downcase equal floatstr
 index length ltrim maphaskey mapkeys mapvalues match max min ord raise
 relative_heading remove_ansi reverse rindex rmatch rtrim salt simplex_noise slice
 strcmp string_hash string_hmac string_width tochar tofloat toint toobj trim typeof
-unique upcase url_decode validate_string_lines value_bytes
+unique upcase validate_string_lines value_bytes
 `},
 		{builtins.Snapshot, `
 ancestors children descendants is_player isa locations max_object occupants parent
@@ -55,7 +55,7 @@ sin sinh sort spellcheck sqlite_close sqlite_execute sqlite_handles sqlite_info
 sqlite_interrupt sqlite_last_insert_row_id sqlite_limit sqlite_open sqlite_query sqrt
 strsub strtr substitute suspend switch_player tan tanh task_id task_local task_perms
 task_stack thread_pool threads ticks_left time toliteral tostr trunc tz_offset
-unlisten unparse_ast url_encode usage valid validate_ast value_hash value_hmac
+unlisten unparse_ast url_decode url_encode usage valid validate_ast value_hash value_hmac
 verb_args verb_ast verb_cache_stats verb_code verb_info verbs waif_owner_count
 waif_stats wasm_call wasm_load wasm_modules wasm_unload yin
 `},
