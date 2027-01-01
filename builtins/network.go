@@ -253,7 +253,11 @@ func resolveConnection(ctx *Execution, player types.ObjID) Connection {
 	if cm == nil {
 		return nil
 	}
-	return cm.GetConnection(player)
+	view := pendingPlayerView(ctx, player)
+	if view.gone {
+		return nil
+	}
+	return cm.GetConnection(view.registered)
 }
 
 // resolveLiveConnection is resolveConnection for the builtins Toast gates on
@@ -263,11 +267,11 @@ func resolveConnection(ctx *Execution, player types.ObjID) Connection {
 // registered until its disconnect event is processed; like Toast's
 // disconnect_me, a closed lifetime means there is no connection.
 //
-// Inside a transaction boot_player is deferred to commit (a pending effect), but
-// Toast sets disconnect_me at the call, so the booting task's own later calls
-// already see no connection; pendingBoot gives that task-local view.
+// Inside a transaction boot_player and switch_player are deferred to commit
+// (pending effects), but Toast acts at the call, so the task's own later calls
+// already see the result; pendingPlayerView gives that task-local view.
 func resolveLiveConnection(ctx *Execution, player types.ObjID) Connection {
-	if pendingBoot(ctx, player) {
+	if pendingPlayerView(ctx, player).booted {
 		return nil
 	}
 	conn := resolveConnection(ctx, player)
@@ -1568,24 +1572,10 @@ func builtinConnectedPlayers(ctx *Execution, args []types.Value) types.Result {
 		showAll = args[0].Truthy()
 	}
 
-	raw := cm.ConnectedPlayers(showAll)
-	hasPendingEffects := ctx != nil && ctx.Context != nil && len(ctx.PendingEffects) > 0
-	if !hasPendingEffects {
-		elements := make([]types.Value, len(raw))
-		for i, player := range raw {
-			elements[i] = types.NewObj(player)
-		}
-		return types.Ok(types.NewList(elements))
-	}
-
-	elements := make([]types.Value, 0, len(raw))
-	for _, p := range raw {
-		// Toast bf_connected_players skips disconnect_me handles, which
-		// boot_player sets at the call; this task's deferred boots count.
-		if pendingBoot(ctx, p) {
-			continue
-		}
-		elements = append(elements, types.NewObj(p))
+	players := connectedPlayers(ctx, cm, showAll)
+	elements := make([]types.Value, len(players))
+	for i, player := range players {
+		elements[i] = types.NewObj(player)
 	}
 	return types.Ok(types.NewList(elements))
 }
@@ -1755,6 +1745,10 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
+	if pendingPlayerView(ctx, player).switched {
+		// switch_player() restarts the connection's clock.
+		return types.Ok(types.NewInt(0))
+	}
 	seconds := conn.ConnectedSeconds()
 	if seconds < 0 {
 		return types.Err(types.E_INVARG)
