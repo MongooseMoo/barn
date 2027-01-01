@@ -81,3 +81,23 @@ func TestLagCountsTimeBlockedInBuiltin(t *testing.T) {
 		t.Errorf("lag reports = %s, want one with the blocked time", got)
 	}
 }
+
+// Toast names the activation of an eval() "Input to EVAL", in a fork of it too.
+func TestLagReportNamesEvalFork(t *testing.T) {
+	store := lagTestStore(t)
+	var block builtins.BuiltinFunc = func(*builtins.Execution, []types.Value) types.Result {
+		time.Sleep(150 * time.Millisecond)
+		return types.Ok(types.NewInt(0))
+	}
+	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.DefaultOptions(), 2, testBuiltinSlot("block", 0, 0, nil, &block))
+	defer rt.Stop()
+	admissionVerb(t, store, "handle_lagging_task", `#0.log = {@#0.log, args[1][2]};`)
+	admissionVerb(t, store, "start", `eval("fork (0) block(); endfork");`)
+	if result, err := rt.RunServerVerbTaskWithArgstr(0, "start", nil, 0, "", nil); err != nil || result.Flow == types.FlowException {
+		t.Fatalf("start = %+v, %v", result, err)
+	}
+	rt.ProcessReadyBatch()
+	if got := logOf(t, store); got != `{"Input to EVAL"}` {
+		t.Errorf("lag reports name %s", got)
+	}
+}
