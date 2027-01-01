@@ -15,6 +15,11 @@ grants its crew legitimate access, and drives connected console commands. Only
 natural universe cycles advance flight. Position, heading, velocity, fuel,
 station membership and actual braking are independent completion checks.
 
+The flight scenario builds its ship with verbs of the October 2026 world and
+fails in its setup on a save in which ships are vehicles (December 4 or later).
+There, run the shuttle's own tests: `--scenario suites --suites '#4168'`. One of
+them has an ordinary crew member start the reactor, fly and park.
+
 The magic scenario uses actual catalogue Lumos/Nox, ordinary wand fitting,
 wielding and lessons. It counts completed light/extinguish sequences, checks
 effects and resource receipts, and records natural fizzles separately. No copied
@@ -45,8 +50,8 @@ wsl -d Debian --exec unshare --net -- bash -lc 'set -euo pipefail; ip link set l
 
 `--scenario suites` runs the world's own tests through its `$test_runner`, one
 suite after another. `--suites` takes `all`, a share such as `2/6` for splitting
-the work between servers, or `#N,#N`; `--deadline-seconds` limits each suite. A
-failing test is recorded and does not fail the run. Run Toast twice and Barn
+the work between servers, or `#N,#N`, which skips the search for suites;
+`--deadline-seconds` limits each suite. A failing test is recorded and does not fail the run. Run Toast twice and Barn
 once from the same checkpoint, then name the tests that Barn answers differently:
 
 ```powershell

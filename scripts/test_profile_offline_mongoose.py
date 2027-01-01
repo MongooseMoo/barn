@@ -59,7 +59,8 @@ class OfflineProfilerTests(unittest.TestCase):
         adapted = profiler.split_emergency_bootstrap(original)
         self.assertNotIn("except", adapted)
         lines = adapted.splitlines()
-        self.assertEqual(lines[1], ';;$account_manager:create_account("", "benchboot", "abc");')
+        self.assertEqual(lines[1], ';;if (!maphaskey($account_manager.accounts, "benchboot")) '
+                         '$account_manager:create_account("", "benchboot", "abc"); endif')
         self.assertTrue(lines[2].startswith(";;for p in (players())"))
         self.assertIn('return {"bootstrap", 1}', lines[2])
 

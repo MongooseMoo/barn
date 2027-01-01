@@ -446,7 +446,9 @@ def main():
         shutil.copyfile(source, database)
         if offline.bench.sha256_file(database) != source_sha:
             raise RuntimeError("source database changed during copy")
-        (options.run_dir / "files").mkdir()
+        # $account_manager lists files/users/0 before it makes a player's folder,
+        # and the world's test runner raises E_FILE without it.
+        (options.run_dir / "files" / "users" / "0").mkdir(parents=True)
         (options.run_dir / "executables").mkdir()
         manifest["sound_catalog"] = offline.prepare_sound_catalog(options.sound_db, options.sound_db_sha256, options.run_dir)
         manifest["immutable_inputs"]["sound_catalog"] = {
