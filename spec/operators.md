@@ -2,13 +2,11 @@
 
 ## Overview
 
-MOO has 11 operator precedence levels. This document specifies the exact semantics of each operator.
+MOO has 11 operator precedence levels.
 
 ---
 
 ## 1. Precedence Table (Low to High)
-
-This is the precedence declaration block of ToastStunt's `parser.y`.
 
 | Level | Operator | Associativity | Name |
 |-------|----------|---------------|------|
@@ -89,10 +87,8 @@ a = b = 5;            // Both a and b become 5
 x = y = z = 0;        // All three set to 0
 
 // Assignment in boolean context
-if (x = get_value())  // Assigns result to x, then tests truthiness
-    // x is now set AND condition tested
-
-if (x = 0)            // x becomes 0, condition is false
+if (x = length("ab"))  // x becomes 2, condition is true
+if (x = 0)             // x becomes 0, condition is false
 ```
 
 **Errors:**
@@ -125,7 +121,7 @@ already exist: `m = []; m[1][2] = 5` raises E_RANGE.
 error. `t = ["a" -> 1]; t["b"] = 2;` gives `["a" -> 1, "b" -> 2]`. A key that
 matches an existing key case-insensitively replaces that entry and the new
 spelling is kept: after `u = ["First" -> 1]; u["fIRST"] = 2;`, `mapkeys(u)` is
-`{"fIRST"}` (Toast `execute.cc` `OP_INDEXSET` calls `mapinsert`; conformance
+`{"fIRST"}` (conformance
 `language/index_and_range.yaml` `caret_map_assign_computed_key`,
 `language/equality.yaml` `map_equal_key_replacement_preserves_new_key`).
 
@@ -220,7 +216,8 @@ Anything else is the compile error `Illegal expression on left side of
 assignment.` Scatter targets may only be variables (`Scattering assignment
 targets must be simple variables.`), must not be empty (`Empty list in
 scattering assignment.`), may include at most one `@` target (``More than one `@'
-target in scattering assignment.``), and may number at most 255.
+target in scattering assignment.``), and may number at most
+255 (`Too many targets in scattering assignment.`).
 
 ---
 
@@ -256,8 +253,8 @@ flag ? x = 1 | y = 2              // Compile error: parsed as (flag ? x = 1 | y)
 ## 4. Catch Expression
 
 ```moo
-`expression ! error_codes`
-`expression ! error_codes => default`
+`expression ! error_codes'
+`expression ! error_codes => default'
 ```
 
 **Semantics:**
@@ -283,15 +280,15 @@ The codes are the same argument list as `except` codes (statements.md Section
 **Examples:**
 ```moo
 // Single error with default
-`x / y ! E_DIV => 0`              // Returns 0 if division by zero
+`x / y ! E_DIV => 0'              // Returns 0 if division by zero
 
 // Multiple errors (OR semantics)
-`x / y ! E_DIV, E_TYPE => 0`      // Catches EITHER error, returns 0
-`x / y ! E_DIV`                   // Catches only E_DIV, E_TYPE propagates
+`x / y ! E_DIV, E_TYPE => 0'      // Catches EITHER error, returns 0
+`x / y ! E_DIV'                   // Catches only E_DIV, E_TYPE propagates
 
 // Catch all
-`risky() ! ANY => "failed"`       // Catches all errors
-`obj.prop ! E_PROPNF`             // Catch missing property, return error code
+`#0.missing ! ANY => "failed"'    // Catches all errors
+`#0.missing ! E_PROPNF'           // No default: returns the raised value, E_PROPNF
 ```
 
 ---
@@ -324,9 +321,9 @@ including an assignment: `{@ret = {1, 2}}` assigns `ret` and yields `{1, 2}`.
 {@[1 -> 2]}               => E_TYPE (a map is not a list)
 
 // In function calls (mixed with regular args)
-func(@{1, 2, 3})          // Calls func(1, 2, 3)
-func(1, @{2, 3}, 4)       // Calls func(1, 2, 3, 4)
-func(@list1, @list2)      // Concatenates both lists as args
+max(@{1, 2, 3})           // Calls max(1, 2, 3)
+max(1, @{2, 3}, 4)        // Calls max(1, 2, 3, 4)
+max(@list1, @list2)       // Concatenates both lists as args
 
 // In scatter (rest target)
 {a, @rest} = {1, 2, 3}    // a=1, rest={2, 3}
@@ -461,7 +458,7 @@ valid(obj) && obj:risky_verb()           // Verb only called if valid
 - Returns `1` if expression is falsy
 - Returns `0` if expression is truthy
 
-`!obj` is `1` for every object, valid or not; use `!valid(obj)`.
+`!obj` is `1` for every object, valid or not.
 
 ---
 
@@ -594,11 +591,10 @@ inside lists and maps too (`{1} == {true}` is 1); no INT other than `0` and `1`
 equals a BOOL (Toast `utils.cc` `equality`).
 
 **String case:** `==` and `!=` compare strings case-insensitively, including
-strings nested in lists and maps: `"a" == "A"` is 1 and `{"a"} == {"A"}` is 1.
-Toast's `OP_EQ`/`OP_NE` call `equality(lhs, rhs, 0)` (`execute.cc`), and
-conformance `language/string_comparison_case.yaml`
-(`equality_operator_is_also_case_insensitive`) pins it. Use `equal()` or
-`strcmp()` for a case-sensitive test.
+strings nested in lists and maps: `"a" == "A"` is 1 and `{"a"} == {"A"}` is 1
+(conformance `language/string_comparison_case.yaml`
+`equality_operator_is_also_case_insensitive`). `equal()` and `strcmp()` are
+case-sensitive.
 
 **List equality:** Two lists are equal if they have the same length and all
 corresponding elements are equal under these same rules.
@@ -630,7 +626,6 @@ true == 2           => 0
 // Float equality (numeric, no epsilon tolerance)
 0.0 == -0.0         => 1
 0.1 + 0.2 == 0.3    => 0      // Float precision issue
-                              // Use abs(a - b) < epsilon for tolerance
 
 // Invalid objects
 #-1 == #-1          => 1      // Invalid objects can be compared by ID
@@ -654,15 +649,12 @@ coercion, and BOOL does not compare with INT. LIST and MAP operands always raise
 `E_TYPE`.
 
 **String comparison:** Lexicographic by byte after folding ASCII letters to lower
-case (C `strcasecmp`). The relational operators therefore compare strings case-insensitively, as `==` and `!=` do;
-`equal()` and `strcmp()` are case-sensitive. (Conformance
-`language/string_comparison_case.yaml`.)
+case (conformance `language/string_comparison_case.yaml`).
 
 **BOOL, ANON and WAIF:** Two values of one of these types always order as equal,
 whatever they are: `<` and `>` are 0, `<=` and `>=` are 1. So `false < true` is 0
-and `true <= false` is 1. This says nothing about `==` and does not make them
-sortable: WAIF or ANON values as `sort()` keys raise `E_TYPE`. (Toast
-`execute.cc` `OP_LT`, default case.)
+and `true <= false` is 1. They are not sortable for that: WAIF or ANON values as
+`sort()` keys raise `E_TYPE`.
 
 **Examples:**
 ```moo
@@ -681,7 +673,6 @@ E_TYPE < E_DIV  => 1       // 1 < 2
 // Comparison chaining (C-style, not Python)
 1 < 2 < 3       // Equivalent to: (1 < 2) < 3
                 // Evaluates: 1 < 3 => 1
-                // NOT: 1 < 2 AND 2 < 3 (Python-style)
 ```
 
 **Errors:**
@@ -704,7 +695,7 @@ element in collection
 
 Lists and maps compare with the rules of `==`, so strings ignore case and `true`
 matches `1`. The string search also ignores case. `in` does not look at map keys;
-use `maphaskey()` (builtins/maps.md). `is_member()` is the case-sensitive form
+`maphaskey()` does (builtins/maps.md). `is_member()` is the case-sensitive form
 for lists and maps.
 
 **Examples:**
@@ -728,8 +719,6 @@ for lists and maps.
 **Errors:**
 - `E_TYPE`: Right operand is not a LIST or MAP, unless both operands are STR
   (`1 in "123"` raises E_TYPE)
-
-(Toast `execute.cc` `OP_IN`, `collection.cc` `ismember`.)
 
 ---
 
@@ -922,7 +911,7 @@ base ^ exponent
 
 // Zero exponent
 2 ^ 0           => 1       // Any base to power 0 is 1
-0 ^ 0           => 1       // By convention
+0 ^ 0           => 1
 
 // Negative exponent (INT base): the result stays INT
 1 ^ -5          => 1
@@ -936,7 +925,6 @@ base ^ exponent
 
 // Type mixing
 2 ^ 3.5         => E_TYPE  // INT base with FLOAT exponent not allowed
-                           // Use 2.0 ^ 3.5 instead
 
 // Domain errors
 (-1.0) ^ 0.5    => E_FLOAT // Imaginary result
@@ -965,19 +953,11 @@ to zero raises E_FLOAT; subnormal results and a zero base do not (conformance `l
 
 ### 13.1 Logical NOT (`!`)
 
-```moo
-!expression
-```
-
-Returns `1` if falsy, `0` if truthy.
+See Section 7.3.
 
 ### 13.2 Bitwise NOT (`~`)
 
-```moo
-~expression
-```
-
-Returns ones complement. Requires INT; other types raise `E_TYPE`.
+See Section 8.4.
 
 ### 13.3 Negation (`-`)
 
@@ -1057,12 +1037,13 @@ collection[start..end]
   key of a map
 - `$` = last: the length of a list or string, the last key of a map
 
-They refer to the innermost bracketed value, evaluated when the index is, and
+They refer to the innermost bracketed value, even when the index expression
+assigns the variable a new value (`x = {1, 2, 3}; x[(x = {1}) ? $ | 0]` is `3`), and
 are legal only inside index or range brackets, at any depth; elsewhere they are
 a compile error. So `""[^..$]` and `{}[^..$]` are `[0..0]` and raise E_RANGE,
 while `""[1..$]` is `""`. On an empty map `[^]`, `[$]` and `[^..$]` raise
-E_RANGE. (Toast `execute.cc` `EOP_FIRST`/`EOP_LAST`; conformance `language/caret_empty_sequence.yaml`,
-`builtins/map.yaml` `first_last_index`.)
+E_RANGE (conformance `language/caret_empty_sequence.yaml`, `builtins/map.yaml`
+`first_last_index`).
 
 **Errors:**
 - `E_TYPE`: Base is not a LIST, STR, MAP or WAIF; a list or string index or bound
@@ -1143,8 +1124,9 @@ See Section 14.3 for their exact meaning.
 
 ## 16. Operator Summary by Type
 
-Comparison operators return INT. Operators not listed for a type raise `E_TYPE`,
-except `&&`, `||`, `!`, `? |`, `==` and `!=`, which accept every type.
+An operator not listed for a type raises `E_TYPE` when its left or only operand is
+of that type, except `&&`, `||`, `!`, `? |`, `==` and `!=`, which accept every
+type, `in`, whose left operand may be any type, and `:` (Section 14.4).
 
 ### 16.1 INT Operations
 
@@ -1214,5 +1196,3 @@ except `&&`, `||`, `!`, `? |`, `==` and `!=`, which accept every type.
 | Any WAIF | No |
 | Any other INT, FLOAT, STR, LIST or MAP | Yes |
 | `true` | Yes |
-
-(Toast `utils.cc` `is_true`.)

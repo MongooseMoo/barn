@@ -1,11 +1,5 @@
 # MOO Time Built-ins
 
-## Overview
-
-Functions for time and date operations.
-
----
-
 ## 1. Current Time
 
 ### 1.1 time
@@ -25,15 +19,14 @@ time()   => 1703419200 (varies)
 
 **Signature:** `ftime([clock_type]) → FLOAT`
 
-**Description:** Returns a clock reading in seconds with sub-second precision
-(numbers.cc `bf_ftime`).
+**Description:** Returns a clock reading in seconds with sub-second precision.
 
 **Parameters:**
 - `clock_type` (optional INT): Clock source
   - omitted: Real-time clock (wall clock time since the Unix epoch)
-  - 2: Raw monotonic clock (`CLOCK_MONOTONIC_RAW`, not adjusted by NTP)
-  - any other integer, including 0: Monotonic clock (`CLOCK_MONOTONIC`, not
-    affected by changes to the system time; on Linux, time since boot)
+  - 2: Raw monotonic clock (`CLOCK_MONOTONIC_RAW`)
+  - any other integer, including 0: Monotonic clock (`CLOCK_MONOTONIC`; on
+    Linux, time since boot)
 
 **Examples:**
 ```moo
@@ -43,9 +36,10 @@ ftime(2)     => 433635.761586      (raw monotonic)
 ```
 
 **Notes:**
-- Monotonic clocks are useful for measuring elapsed time intervals
-- The real-time clock can jump backwards if system time is adjusted
-- On macOS every integer argument selects the system clock
+- When the system time is set back, `ftime()` goes back with it; `ftime(1)` and
+  `ftime(2)` do not
+- On macOS every integer argument gives the same clock, the time since boot
+  less the time asleep
 
 **Errors:**
 - E_TYPE: `clock_type` is not an integer
@@ -58,8 +52,7 @@ ftime(2)     => 433635.761586      (raw monotonic)
 
 **Signature:** `ctime([time]) → STR`
 
-**Description:** Converts Unix timestamp to human-readable local time string
-(numbers.cc `bf_ctime`).
+**Description:** Converts Unix timestamp to human-readable local time string.
 
 **Parameters:**
 - `time` (optional INT): Unix timestamp. If omitted, uses current time.
@@ -81,7 +74,6 @@ ctime(time())        => current time string
 ```
 
 **Notes:**
-- Uses local timezone (result varies by server location)
 - A timestamp above 67723044291792000 (2147483647 years of 365 days) is treated
   as that value
 
