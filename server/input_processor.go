@@ -1461,7 +1461,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine
 
 		usePlayerHuh := false
 		if option, ok := getServerOption(p.store.DirectTxn(), 0, "player_huh"); ok {
-			usePlayerHuh = option.Truthy()
+			usePlayerHuh = option.Type() == types.TYPE_INT && option.Truthy()
 		}
 
 		if huhMatch := command.FindHuhVerb(p.store, player, location, usePlayerHuh); huhMatch != nil {
