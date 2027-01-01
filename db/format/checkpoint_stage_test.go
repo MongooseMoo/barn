@@ -132,3 +132,21 @@ func TestCheckpointStageRejectsOutOfOrderAndRepeatedCalls(t *testing.T) {
 		t.Fatal("published after Close")
 	}
 }
+
+func TestCheckpointSaysWhenTheFileSystemRefusedItsText(t *testing.T) {
+	checkpoint, err := BeginCheckpoint(filepath.Join(t.TempDir(), "full.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = checkpoint.Close() }()
+	if err := checkpoint.Capture(store.NewStore(), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkpoint.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var refused *WriteError
+	if err := checkpoint.Serialize(); !errors.As(err, &refused) {
+		t.Fatalf("serialize into a file that takes no writes: %v, want a WriteError", err)
+	}
+}
