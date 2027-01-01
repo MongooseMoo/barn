@@ -157,6 +157,9 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	for index, activation := range saved.CallStack {
 		if index < len(machine.Frames) {
 			frame := machine.Frames[index]
+			// The database reader only had a placeholder program. The
+			// restored frame has the translated IP and executable line table.
+			activation.LineNumber = frame.SourceLine()
 			activation.BuiltinCaller, activation.BuiltinPC = frame.BuiltinCaller, frame.BuiltinPC
 			activation.IsEvalFrame = frame.IsEvalFrame
 		}
