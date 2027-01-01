@@ -395,8 +395,8 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 	}
 	re, err := cachedPCREPatternWithOptions(pattern, !caseInsensitive, options)
 	if err != nil {
-		code := err.(*pcreCompileError).code
-		return pcreInvalid(fmt.Sprintf("Compile error:  %s (%d)", pcre2.GetErrorMessage(code), code))
+		failed := err.(*pcreCompileError)
+		return pcreInvalid(fmt.Sprintf("Compile error:  %s (%d)", failed.text(), failed.code))
 	}
 	if len(replacement) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
