@@ -4,25 +4,57 @@
 
 String manipulation functions. All string indices are 1-based.
 
+**Strings are bytes.** A Toast string is a sequence of bytes ending at the first
+NUL. Lengths, positions and character sets count bytes, so a character that
+UTF-8 encodes in three bytes has length 3. A string never contains byte 0.
+
+**Case folding.** Functions that ignore case fold only the ASCII letters.
+
+**Truth-value arguments.** Unless stated otherwise, an optional flag such as
+`case_matters` accepts a value of any type and is read by truth value. Nonzero
+numbers, non-empty strings, lists and maps, and `true` are true; everything else
+(including every object and error value) is false.
+
+**Argument checks.** A wrong number of arguments raises `E_ARGS` and a wrong
+argument type raises `E_TYPE`, before the function does anything else.
+
+**String size limit.** Functions listed as raising `E_QUOTA` refuse a result
+longer than `$server_options.max_string_concat` bytes (default 64537861,
+`DEFAULT_MAX_STRING_CONCAT` in `options.h`; a positive value below 1021 acts as
+1021). They raise `E_QUOTA` only when `$server_options.max_concat_catchable` is
+true. It is false by default, and then the task is aborted as if it had run out
+of seconds ("Task ran out of seconds"): no `except`, `finally` or catch expression
+in it runs.
+
+Other files document related functions:
+
+- `match`, `rmatch`, `substitute`, `pcre_match`, `pcre_replace`: [regex.md](regex.md)
+- `crypt`, `string_hash`, `binary_hash` and the other hashes, `encode_base64`, `decode_base64`, `random_bytes`: [crypto.md](crypto.md)
+- `tostr`, `toliteral`: [types.md](types.md)
+- `reverse`: [lists.md](lists.md)
+
 ---
 
 ## 1. Basic Operations
 
 ### 1.1 length
 
-**Signature:** `length(string) → INT`
+**Signature:** `length(value) → INT`
 
-**Description:** Returns number of characters.
+**Description:** Returns the number of bytes in a string, elements in a list, or
+entries in a map.
 
 **Examples:**
 ```moo
-length("")        => 0
-length("hello")   => 5
-length("日本語")  => 3  (characters, not bytes)
+length("")          => 0
+length("hello")     => 5
+length("日本語")    => 9  (UTF-8 bytes)
+length({1, 2})      => 2
+length([1 -> 2])    => 1
 ```
 
 **Errors:**
-- E_TYPE: Not a string
+- E_TYPE: Not a string, list or map
 
 ---
 
@@ -30,11 +62,12 @@ length("日本語")  => 3  (characters, not bytes)
 
 **Signature:** `strsub(subject, old, new [, case_matters]) → STR`
 
-**Description:** Replaces all occurrences of `old` with `new`.
+**Description:** Replaces every occurrence of `old` with `new`, scanning left to
+right. Replaced text is not scanned again.
 
 **Parameters:**
 - `subject`: String to search in
-- `old`: Pattern to find
+- `old`: Text to find
 - `new`: Replacement text
 - `case_matters`: If false (default), case-insensitive
 
@@ -44,58 +77,82 @@ strsub("hello world", "o", "0")      => "hell0 w0rld"
 strsub("Hello World", "o", "0", 0)   => "Hell0 W0rld"
 strsub("Hello World", "O", "0", 1)   => "Hello World"
 strsub("aaa", "a", "bb")             => "bbbbbb"
+strsub("aaaa", "aa", "b")            => "bb"
 ```
 
 **Errors:**
 - E_TYPE: `subject`, `old` or `new` is not a string
-- E_INVARG: Empty `old` string
-- E_QUOTA: The result would exceed the string size limit (`max_string_concat`).
+- E_INVARG: Empty `old` string, even when `subject` is empty
+- E_QUOTA: The result would exceed the string size limit (see Overview).
   The result is built incrementally and refused as soon as it passes the limit,
   so an over-limit result is never materialized; a result exactly at the limit
-  is returned. Raised only when `$server_options.max_concat_catchable` is true;
-  otherwise the task is aborted as if it had run out of seconds.
+  is returned.
 
 ---
 
 ### 1.3 index
 
-**Signature:** `index(haystack, needle [, case_matters [, start]]) → INT`
+**Signature:** `index(haystack, needle [, case_matters [, offset]]) → INT`
 
-**Description:** Returns 1-based position of first occurrence.
+**Description:** Returns the 1-based position of the first occurrence of
+`needle`, or 0 if there is none.
 
 **Parameters:**
 - `haystack`: String to search in
 - `needle`: String to find
 - `case_matters`: If false (default), case-insensitive
-- `start`: Starting position (1-based)
+- `offset`: Number of characters to skip at the start of `haystack` (INT, default 0)
 
-**Returns:** Position (1-based) or 0 if not found.
+The returned position is counted from the first character after the skipped ones,
+not from the start of `haystack`. Add `offset` to get a position in `haystack`.
+
+An empty `needle` is found at position 1, provided `offset` is not greater than
+the length of `haystack`. An `offset` past the end returns 0.
 
 **Examples:**
 ```moo
 index("hello", "l")           => 3
 index("hello", "L")           => 3  (case-insensitive)
 index("hello", "L", 1)        => 0  (case-sensitive)
-index("hello", "l", 0, 4)     => 4  (start at position 4)
+index("hello", "l", 0, 2)     => 1  (searches "llo")
+index("hello", "l", 0, 3)     => 1  (searches "lo")
+index("hello", "l", 0, 4)     => 0  (searches "o")
 index("hello", "x")           => 0
+index("hello", "")            => 1
 ```
 
 **Errors:**
-- E_TYPE: Non-string arguments
+- E_TYPE: `haystack` or `needle` is not a string, or `offset` is not an integer
+- E_INVARG: `offset` is negative
 
 ---
 
 ### 1.4 rindex
 
-**Signature:** `rindex(haystack, needle [, case_matters [, start]]) → INT`
+**Signature:** `rindex(haystack, needle [, case_matters [, offset]]) → INT`
 
-**Description:** Returns 1-based position of last occurrence.
+**Description:** Returns the 1-based position of the start of the last occurrence
+of `needle`, or 0 if there is none.
+
+**Parameters:** As for `index`, except that `offset` is zero or negative: its
+magnitude is the number of characters ignored at the end of `haystack`. The whole
+match must lie before the ignored part. The returned position is a position in
+`haystack`.
+
+An empty `needle` is found just after the last character searched.
 
 **Examples:**
 ```moo
-rindex("hello", "l")   => 4
-rindex("abcabc", "b")  => 5
+rindex("hello", "l")           => 4
+rindex("abcabc", "b")          => 5
+rindex("hello", "l", 0, -2)    => 3  (searches "hel")
+rindex("abcabc", "bc", 0, -1)  => 2
+rindex("hello", "")            => 6
 ```
+
+**Errors:**
+- E_TYPE: `haystack` or `needle` is not a string, or `offset` is not an integer
+- E_INVARG: `offset` is positive
 
 ---
 
@@ -103,19 +160,22 @@ rindex("abcabc", "b")  => 5
 
 **Signature:** `strcmp(str1, str2) → INT`
 
-**Description:** Case-sensitive string comparison.
+**Description:** Case-sensitive comparison by byte value.
 
-**Returns:**
-- Negative if str1 < str2
-- Zero if str1 == str2
-- Positive if str1 > str2
+**Returns:** Exactly one of:
+- -1 if str1 < str2
+- 0 if str1 == str2
+- 1 if str1 > str2
+
+A string that is a prefix of another is less than it.
 
 **Examples:**
 ```moo
 strcmp("abc", "abc")   => 0
-strcmp("abc", "abd")   => -1  (or any negative)
-strcmp("abd", "abc")   => 1   (or any positive)
+strcmp("abc", "abd")   => -1
+strcmp("abd", "abc")   => 1
 strcmp("ABC", "abc")   => -1  (uppercase < lowercase)
+strcmp("", "a")        => -1
 ```
 
 **Errors:**
@@ -125,39 +185,53 @@ strcmp("ABC", "abc")   => -1  (uppercase < lowercase)
 
 ### 1.6 strtr (ToastStunt)
 
-**Signature:** `strtr(subject, from, to) → STR`
+**Signature:** `strtr(subject, from, to [, case_matters]) → STR`
 
-**Description:** Translates characters. Each character in `from` is replaced by corresponding character in `to`.
+**Description:** Translates characters. Each character in `from` is replaced by
+the character at the same position in `to`. Other characters are copied.
+
+**Semantics:**
+- If `to` is shorter than `from`, the characters of `from` with no counterpart are deleted from the result. Extra characters in `to` are ignored.
+- If a character appears more than once in `from`, its last position counts.
+- If `case_matters` is false (default), a letter in `from` translates both of its cases: the uppercase letter becomes the uppercase form of the replacement and the lowercase letter its lowercase form. A `from` character that is not a letter uses the replacement exactly as given.
 
 **Examples:**
 ```moo
-strtr("hello", "aeiou", "12345")   => "h2ll4"
-strtr("hello", "helo", "1234")    => "12334"
+strtr("hello", "aeiou", "12345")      => "h2ll4"
+strtr("hello", "helo", "1234")        => "12334"
+strtr("hello", "el", "x")             => "hxo"     ("l" is deleted)
+strtr("Hello World", "lo", "XY")      => "Hexxy Wyrxd"
+strtr("Hello World", "lo", "XY", 1)   => "HeXXY WYrXd"
 ```
 
 **Errors:**
-- E_TYPE: Non-string arguments
-- E_INVARG: `from` and `to` different lengths
+- E_TYPE: `subject`, `from` or `to` is not a string
 
 ---
 
 ## 2. Substrings
 
-### 2.1 substr (implicit via indexing)
+### 2.1 Substrings by indexing
 
-MOO uses indexing syntax for substrings:
+There is no `substr` builtin. MOO uses indexing syntax for substrings:
 
 ```moo
+str[i]            // One character, as a string
 str[start..end]   // 1-based, inclusive
 str[start..$]     // To end of string
 ```
 
 **Examples:**
 ```moo
+"hello"[1]        => "h"
 "hello"[1..3]     => "hel"
 "hello"[2..4]     => "ell"
 "hello"[3..$]     => "llo"
+"hello"[3..2]     => ""
 ```
+
+An index outside 1 to the length raises `E_RANGE`. A range whose start is greater
+than its end is the empty string, whatever the two numbers are.
 
 ---
 
@@ -165,14 +239,15 @@ str[start..$]     // To end of string
 
 **Signature:** `explode(string [, delimiter [, adjacent_delim]]) → LIST`
 
-**Flag arguments:** `adjacent_delim` accept an INT or a BOOL and are read by truth value (`function_info()` reports the position as -3); any other type raises `E_TYPE`.
+**Flag arguments:** `adjacent_delim` accepts an INT or a BOOL and is read by truth value (`function_info()` reports the position as -3); any other type raises `E_TYPE`.
 
-**Description:** Splits a string on a single-character delimiter.
+**Description:** Splits a string on a single-character delimiter. The delimiter is
+matched case-sensitively.
 
 **Parameters:**
 - `string`: String to split
 - `delimiter`: Optional delimiter string; only the first character is used. If omitted or empty, defaults to a space.
-- `adjacent_delim`: If truthy, keep empty fields between adjacent delimiters. If falsey or omitted, adjacent delimiters are treated as one.
+- `adjacent_delim`: If true, keep the empty fields made by adjacent, leading and trailing delimiters. If false or omitted, empty fields are dropped.
 
 **Examples:**
 ```moo
@@ -182,328 +257,227 @@ explode("a,,b", ",")              => {"a", "b"}
 explode("a,,b", ",", 1)           => {"a", "", "b"}
 explode(",a,", ",", 1)            => {"", "a", ""}
 explode("  hello  world  ")       => {"hello", "world"}
+explode("a,b;c", ",;")            => {"a", "b;c"}
+explode("")                       => {}
+explode("", ",", 1)               => {""}
 ```
 
 **Errors:**
-- E_TYPE: Non-string arguments
+- E_TYPE: `string` or `delimiter` is not a string, or `adjacent_delim` is not an integer or boolean
 
 ---
 
-## 3. Formatting
+## 3. Character Operations
 
-### 3.1 tostr
-
-See [types.md](types.md) - converts values to strings.
-
----
-
-### 3.2 crypt
-
-**Signature:** `crypt(plaintext [, salt]) → STR`
-
-**Description:** One-way hash using Unix crypt().
-
-**Platform Notes:**
-- Windows: Only bcrypt ($2a$/$2b$) salts are supported
-- Other platforms: Traditional DES crypt may be supported
-
-**Examples:**
-```moo
-crypt("password", "$2a$10$...")   => "$2a$10$..."  (bcrypt on Windows)
-```
-
----
-
-### 3.3 string_hash
-
-**Signature:** `string_hash(string [, algorithm]) → STR`
-
-**Description:** Cryptographic hash of string, returns hex-encoded string.
-
-**Algorithms:** "MD5", "SHA1", "SHA256" (default), "SHA512"
-
-**Examples:**
-```moo
-string_hash("hello")              => "2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824"  (SHA256 default)
-string_hash("hello", "MD5")       => "5D41402ABC4B2A76B9719D911017C592"
-string_hash("hello", "SHA256")    => "2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824"
-```
-
----
-
-### 3.4 binary_hash
-
-**Signature:** `binary_hash(string [, algorithm]) → STR`
-
-**Description:** Cryptographic hash of string, returns hex-encoded string. Despite the name, returns the same format as string_hash (hex string, not raw binary).
-
-**Algorithms:** Same as string_hash
-
----
-
-## 4. Character Operations
-
-### 4.1 chr (ToastStunt)
+### 3.1 chr (ToastStunt)
 
 **Signature:** `chr(args...) → STR`
 
-**Description:** Builds a string from byte values, strings, or lists. This is not Unicode-aware; values are raw bytes.
+**Description:** Builds a string from byte values, strings, or lists. Integers are
+raw bytes, not Unicode code points.
 
 **Semantics:**
-- Each argument may be an INT (byte), STR, or LIST (recursively processed).
-- Non-wizards may only emit bytes in the range 32..254.
-- Wizards may emit bytes in the range 0..255.
+- Takes any number of arguments. Each may be an INT (one byte), a STR (copied as is), or a LIST (processed recursively). No arguments gives `""`.
+- When the task permissions are not a wizard's, an INT must be in the range 32..254.
+- When they are a wizard's, an INT must be in the range 0..255.
+- The range applies only to integers, not to the contents of string arguments.
+- Byte 0 ends the string, so everything after a `chr()` argument of 0 is lost.
 
 **Examples:**
 ```moo
 chr(65)                    => "A"
 chr({65, 66}, "CD")        => "ABCD"
+length(chr("a", 0, "b"))   => 1
 ```
 
 **Errors:**
-- E_INVARG: Non-int/string/list element, or int outside allowed byte range
-- E_QUOTA: Result exceeds allocation limits
+- E_INVARG: An argument or list element that is not an integer, string or list, or an integer outside the allowed range
+- E_QUOTA: The result would exceed the string size limit (see Overview)
 
 ---
 
-## 5. Encoding
+## 4. Binary Strings
 
-### 5.1 encode_binary
+A **binary string** is the printable form MOO uses for arbitrary bytes. `~XX`,
+with two hexadecimal digits in either case, stands for one byte, and any other
+character stands for itself. A `~` that is not followed by two hexadecimal digits
+makes the string invalid.
+
+When the server writes a binary string, printable ASCII characters other than `~`
+and the space are written as themselves. Every other byte, including tab, newline
+and `~` itself (`~7E`), is written as `~XX` in uppercase.
+
+### 4.1 encode_binary
 
 **Signature:** `encode_binary(args...) → STR`
 
-**Description:** Creates a binary string from integers, strings, or lists (recursively).
+**Description:** Creates a binary string from integers, strings, or lists.
 
 **Semantics:**
-- INT values must be in 0..255.
-- STR values are appended as raw bytes.
+- Takes any number of arguments. No arguments gives `""`.
+- INT values are single bytes and must be in 0..255.
+- STR values are appended as raw bytes. `~` is not treated as an escape in the input; it is encoded as `~7E`.
 - LIST values are traversed recursively.
 
 **Examples:**
 ```moo
 encode_binary(65, 66, 67)     => "ABC"
-encode_binary({0, 255})       => binary string with bytes 0, 255
+encode_binary({0, 255})       => "~00~FF"
 encode_binary({"A", {66}})    => "AB"
+encode_binary("a~b", 10, 9)   => "a~7Eb~0A~09"
 ```
 
 **Errors:**
-- E_INVARG: Invalid type or byte outside 0..255
-- E_QUOTA: Result exceeds allocation limits
+- E_INVARG: An argument or list element that is not an integer, string or list, or an integer outside 0..255
+- E_QUOTA: The result would exceed the string size limit (see Overview)
 
 ---
 
-### 5.2 decode_binary
+### 4.2 decode_binary
 
 **Signature:** `decode_binary(string [, fully]) → LIST`
 
-**Description:** Converts a binary string to a list of integers or mixed values.
+**Description:** Converts a binary string to a list of integers and strings.
 
 **Semantics:**
-- If `fully` is truthy, returns a list of integers (one per byte).
-- Otherwise, returns a list where printable runs (isgraph, space, tab) are STR and non-printable bytes are INT.
+- If `fully` is true, returns a list of integers, one per byte.
+- Otherwise, each run of printable ASCII characters, spaces and tabs is one STR, and every other byte is an INT.
 
 **Examples:**
 ```moo
 decode_binary("ABC", 1)     => {65, 66, 67}
-decode_binary("AB\x00C")    => {"AB", 0, "C"}
+decode_binary("AB~00C")     => {"AB", 0, "C"}
+decode_binary("~7E~41")     => {"~A"}
+decode_binary("")           => {}
 ```
 
 **Errors:**
-- E_INVARG: Not a binary string
-- E_QUOTA: Result exceeds allocation limits
+- E_TYPE: `string` is not a string
+- E_INVARG: Not a valid binary string
+- E_QUOTA: The result would take more than `$server_options.max_list_value_bytes` bytes (default 64537861). As with the string size limit, this is raised only when `$server_options.max_concat_catchable` is true; otherwise the task is aborted.
 
 ---
 
-### 5.3 encode_base64 (ToastStunt)
+## 5. ANSI Tags
 
-**Signature:** `encode_base64(string [, url_safe]) → STR`
-
-**Description:** Encodes a binary string as base64.
-
-**Semantics:**
-- `string` must be a binary string (as produced by `encode_binary`).
-- If `url_safe` is truthy, uses "-" and "_" and omits "=" padding.
-
-**Examples:**
-```moo
-encode_base64(encode_binary("hello"))   => "aGVsbG8="
-encode_base64(encode_binary("hi"), 1)   => "aGk"
-```
-
-**Errors:**
-- E_INVARG: Invalid binary string
-- E_QUOTA: Result exceeds allocation limits
-
----
-
-### 5.4 decode_base64 (ToastStunt)
-
-**Signature:** `decode_base64(string [, url_safe]) → STR`
-
-**Description:** Decodes base64 into a binary string.
-
-**Semantics:**
-- If `url_safe` is truthy, accepts "-" and "_" and does not require padding.
-
-**Examples:**
-```moo
-decode_base64("aGVsbG8=")     => encode_binary("hello")
-decode_base64("aGk", 1)       => encode_binary("hi")
-```
-
-**Errors:**
-- E_INVARG: Invalid character, invalid padding, or invalid length
-- E_QUOTA: Result exceeds allocation limits
-
----
-
-### 5.5 parse_ansi (ToastStunt)
+### 5.1 parse_ansi (ToastStunt)
 
 **Signature:** `parse_ansi(string) → STR`
 
-**Description:** Replaces ANSI tag tokens with ANSI escape sequences.
+**Description:** Replaces ANSI tags with ANSI escape sequences. Tags are
+case-insensitive. Unknown tags are left unchanged.
 
-**Supported tags (case-insensitive):**
-- `[red]`, `[green]`, `[yellow]`, `[blue]`, `[purple]`, `[cyan]`
-- `[normal]`, `[inverse]`, `[underline]`, `[bold]`, `[bright]`, `[unbold]`
-- `[blink]`, `[unblink]`, `[magenta]`, `[unbright]`, `[white]`, `[gray]`, `[grey]`
-- `[black]`, `[b:black]`, `[b:red]`, `[b:green]`, `[b:yellow]`, `[b:blue]`, `[b:magenta]`, `[b:purple]`, `[b:cyan]`, `[b:white]`
-- `[beep]` (bell), `[random]` (random color), `[null]` (removed)
+| Tag | Output | Tag | Output |
+|-----|--------|-----|--------|
+| `[black]` | `ESC[30m` | `[b:black]` | `ESC[40m` |
+| `[red]` | `ESC[31m` | `[b:red]` | `ESC[41m` |
+| `[green]` | `ESC[32m` | `[b:green]` | `ESC[42m` |
+| `[yellow]` | `ESC[33m` | `[b:yellow]` | `ESC[43m` |
+| `[blue]` | `ESC[34m` | `[b:blue]` | `ESC[44m` |
+| `[magenta]`, `[purple]` | `ESC[35m` | `[b:magenta]`, `[b:purple]` | `ESC[45m` |
+| `[cyan]` | `ESC[36m` | `[b:cyan]` | `ESC[46m` |
+| `[white]` | `ESC[37m` | `[b:white]` | `ESC[47m` |
+| `[gray]`, `[grey]` | `ESC[1;30m` | `[normal]` | `ESC[0m` |
+| `[bold]`, `[bright]` | `ESC[1m` | `[unbold]`, `[unbright]` | `ESC[22m` |
+| `[underline]` | `ESC[4m` | `[inverse]` | `ESC[7m` |
+| `[blink]` | `ESC[5m` | `[unblink]` | `ESC[25m` |
+| `[beep]` | byte 7 (bell) | `[null]` | nothing |
+| `[random]` | a random color | | |
 
 **Notes:**
-- `[random]` selects from a fixed set of color codes (red/green/yellow/blue/purple).
-- `[null]` is removed from the output.
+- Each `[random]` is chosen independently from red, green, yellow, blue and purple. Purple is twice as likely as each of the others.
+- `[null]` is removed last, so it can be used to break up a tag: `parse_ansi("[r[null]ed]")` returns `"[red]"`.
+
+**Errors:**
+- E_TYPE: Not a string
 
 ---
 
-### 5.6 remove_ansi (ToastStunt)
+### 5.2 remove_ansi (ToastStunt)
 
 **Signature:** `remove_ansi(string) → STR`
 
-**Description:** Removes the ANSI tag tokens recognized by `parse_ansi()`. This does not strip raw ANSI escape codes.
-
----
-
-## 6. Pattern Matching
-
-### 6.1 match
-
-**Signature:** `match(subject, pattern [, case_matters]) → LIST`
-
-**Description:** Matches MOO pattern against string.
-
-**MOO pattern syntax:**
-
-| Pattern | Matches |
-|---------|---------|
-| `%w` | Word character |
-| `%W` | Non-word character |
-| `%s` | Space |
-| `%S` | Non-space |
-| `%d` | Digit |
-| `%D` | Non-digit |
-| `%.` | Any character |
-| `%^` | Start of string |
-| `%$` | End of string |
-| `%(` `)%` | Capture group |
-| `%*` | Zero or more |
-| `%+` | One or more |
-| `%?` | Zero or one |
-| `%[abc]` | Character class |
-| `%[^abc]` | Negated class |
-| `%%` | Literal % |
-
-**Returns:** `{start, end, capture_ranges, subject}` or `{}`
-
-Where `capture_ranges` is a list of `{start, end}` tuples for each capture group. Groups that didn't match have `{0, -1}`.
+**Description:** Removes the tags recognized by `parse_ansi()`, including
+`[random]` and `[null]`. This does not strip ANSI escape sequences.
 
 **Examples:**
 ```moo
-match("hello world", "%w+")
-=> {1, 5, {{0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}}, "hello world"}
-
-match("hello world", "%(hello%) %(world%)")
-=> {1, 11, {{1, 5}, {7, 11}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}}, "hello world"}
-
-match("hello", "goodbye")
-=> {}
+remove_ansi("[RED]a[normal]b[foo]")   => "ab[foo]"
 ```
 
----
-
-### 6.2 rmatch
-
-**Signature:** `rmatch(subject, pattern [, case_matters]) → LIST`
-
-**Description:** Like match but finds last occurrence. Returns same format as match.
+**Errors:**
+- E_TYPE: Not a string
 
 ---
 
-### 6.3 substitute
+## 6. URL Encoding
 
-**Signature:** `substitute(template, subs) → STR`
+Both functions need a server built with libcurl and raise `E_PERM` when outbound
+network connections are disabled. They are enabled by default
+(`OUTBOUND_NETWORK` in `options.h`), and the `--outbound` (`-o`) and
+`--no-outbound` (`-O`) command line options override the default.
 
-**Description:** Substitutes captured groups into template.
+### 6.1 url_encode (ToastStunt)
 
-**Template syntax:**
-- `%1`, `%2`, etc. - Captured groups
-- `%%` - Literal %
+**Signature:** `url_encode(string) → STR`
+
+**Description:** Percent-encodes a string. ASCII letters, digits, `-`, `.`, `_`
+and `~` are kept, and every other byte becomes `%XX` in uppercase. A space becomes
+`%20`, not `+`.
 
 **Examples:**
 ```moo
-subs = match("hello world", "%(hello%) %(world%)");
-substitute("%2 %1", subs)   => "world hello"
+url_encode("a b&c=d/e")   => "a%20b%26c%3Dd%2Fe"
 ```
+
+**Errors:**
+- E_TYPE: Not a string
+- E_PERM: Outbound network connections are disabled
+- E_INVARG: libcurl could not encode the string. libcurl 7.88.1, which the reference build links, refuses a result of 24000000 bytes or more
 
 ---
 
-## 7. Error Handling
+### 6.2 url_decode (ToastStunt)
 
-All string functions raise:
-- E_TYPE for non-string arguments
-- E_RANGE for index out of bounds
-- E_INVARG for invalid arguments
+**Signature:** `url_decode(string) → STR`
+
+**Description:** Replaces each `%XX` with the byte it stands for. A `%` not
+followed by two hexadecimal digits is kept, and `+` is not turned into a space.
+The result is raw bytes, not a binary string, and ends at the first `%00`.
+
+**Examples:**
+```moo
+url_decode("a%20b%26c")   => "a b&c"
+url_decode("a+b")         => "a+b"
+url_decode("%zz")         => "%zz"
+```
+
+**Errors:**
+- E_TYPE: Not a string
+- E_PERM: Outbound network connections are disabled
+- E_INVARG: libcurl could not decode the string because it ran out of memory
 
 ---
 
-## Go Implementation Notes
+## 7. Spelling
 
-```go
-func builtinIndex(args []Value) (Value, error) {
-    haystack, ok := args[0].(StringValue)
-    if !ok {
-        return nil, E_TYPE
-    }
-    needle, ok := args[1].(StringValue)
-    if !ok {
-        return nil, E_TYPE
-    }
+### 7.1 spellcheck (ToastStunt)
 
-    caseSensitive := false
-    if len(args) > 2 {
-        caseSensitive = isTruthy(args[2])
-    }
+**Signature:** `spellcheck(word) → INT | LIST`
 
-    h, n := string(haystack), string(needle)
-    if !caseSensitive {
-        h = strings.ToLower(h)
-        n = strings.ToLower(n)
-    }
+**Description:** Checks one word against the Aspell `en_US` dictionary. Available
+only when the server was built with Aspell.
 
-    start := 0
-    if len(args) > 3 {
-        s, _ := toInt(args[3])
-        start = int(s) - 1  // Convert to 0-based
-    }
+**Returns:** 1 if the word is spelled correctly, otherwise a list of suggested
+spellings in Aspell's order. The suggestions depend on the installed Aspell
+version and dictionary.
 
-    if start >= len(h) {
-        return IntValue(0), nil
-    }
-
-    pos := strings.Index(h[start:], n)
-    if pos < 0 {
-        return IntValue(0), nil
-    }
-    return IntValue(start + pos + 1), nil  // Convert to 1-based
-}
+**Examples:**
+```moo
+spellcheck("hello")   => 1
+spellcheck("helo")    => {"hello", "helot", "help", ...}
 ```
+
+**Errors:**
+- E_TYPE: Not a string
+- E_INVARG: Aspell could not be initialized, for example because the dictionary is not installed

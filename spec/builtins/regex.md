@@ -2,18 +2,21 @@
 
 ## Overview
 
-PCRE (Perl-Compatible Regular Expressions) functions in ToastStunt. These functions are **optional** and only available if Toast was compiled with PCRE support.
+Toast has two regular expression engines:
 
-**Check availability:** `; return function_info("pcre_match");`
+| Functions | Pattern language |
+|-----------|------------------|
+| `pcre_match()`, `pcre_replace()` | PCRE2 (Perl-compatible), sections 1 to 3 |
+| `match()`, `rmatch()` | MOO patterns, which use `%` where other languages use `\`, sections 4 to 6 |
 
----
+`substitute()` fills a template from the result of `match()` or `rmatch()`.
 
-## PCRE Functions in Toast
+The `pcre_` functions are registered only when the server was built with the
+PCRE2 library (CMake finds it with `find_package(PCRE2)`). Without it, code that
+names them does not compile ("Unknown built-in function"), and
+`function_info("pcre_match")` raises `E_INVARG`.
 
-Toast provides exactly 3 PCRE functions:
-1. `pcre_match` - Pattern matching with capture groups
-2. `pcre_replace` - Text replacement using Perl s/// syntax
-3. `pcre_cache_stats` - Cache statistics (wizard-only)
+Strings are bytes, so every position is a byte position.
 
 ---
 
@@ -31,8 +34,8 @@ pcre_match(subject, pattern [, case_matters [, find_all]]) → LIST
 |----------|------|-------------|
 | subject | STR | String to search |
 | pattern | STR | PCRE regular expression |
-| case_matters | INT | Optional: 0 = case insensitive (default), 1 = case sensitive |
-| find_all | INT | Optional: non-zero = find all matches (default), 0 = find first only |
+| case_matters | INT or BOOL | Optional: false = case insensitive (default), true = case sensitive |
+| find_all | INT or BOOL | Optional: true = find all matches (default), false = find first only |
 
 **Flag arguments:** `case_matters` and `find_all` accept an INT or a BOOL and are read by truth value (`function_info()` reports the position as -3); any other type raises `E_TYPE`.
 
@@ -43,19 +46,26 @@ Returns a **LIST of MAPS** where each map represents one match occurrence.
 Each map contains capture groups as keys:
 - `"0"` - Full match
 - `"1"`, `"2"`, ... - Numbered capture groups
-- `"name"` - Named capture groups
+- `"name"` - Named capture groups. A named group appears only under its name, not under its number, but it still uses up a number.
 
 Each capture group value is a MAP with:
 - `"match"` - The matched substring (STR)
-- `"position"` - List {start, end} with 1-indexed positions (LIST)
+- `"position"` - List {start, end} with 1-indexed, inclusive positions (LIST). An empty match has `end` equal to `start - 1`.
 
-Returns `{}` if no matches found, including for an empty subject.
+A numbered group that took no part in the match has no key. A named group that
+took no part is present with `"match"` `""` and `"position"` `{0, -1}`.
+
+Returns `{}` if no matches found. An empty subject always returns `{}`, even for a
+pattern that matches the empty string, although the pattern is still compiled and
+can still raise an error.
 
 ### Pattern Syntax
 
-Patterns are compiled by PCRE2 (Toast links PCRE2 10.42), so the full PCRE
-syntax is available, including lookahead `(?=...)`/`(?!...)`, lookbehind
-`(?<=...)`/`(?<!...)` and backreferences `\1`:
+Patterns are compiled by PCRE2 with no options other than caseless matching, so
+the full PCRE syntax is available, including lookahead `(?=...)`/`(?!...)`,
+lookbehind `(?<=...)`/`(?<!...)` and backreferences `\1`. `.` does not match a
+newline, and `^` matches only at the start of the subject, unless the pattern sets
+`(?s)` or `(?m)`.
 
 ```moo
 pcre_match("price: $42 or $7", "(?<=\\$)\\d+", 0, 1)   // two matches: "42", "7"
@@ -65,8 +75,9 @@ pcre_match("abcabc xyzxy", "(\\w{3})\\1", 0, 1)[1]["1"]["match"]
 => "abc"
 ```
 
-PCRE2 compile-time rules that make a pattern invalid (`E_INVARG`, from both
-`pcre_match()` and `pcre_replace()`):
+Compile-time rules that make a pattern invalid (`E_INVARG`, from both
+`pcre_match()` and `pcre_replace()`). These are the rules of PCRE2 10.42, which
+the reference build links; they belong to the library, not to Toast:
 
 - **Lookbehind width:** each top-level branch of a lookbehind must match a
   fixed number of characters; branches may differ from one another.
@@ -82,6 +93,12 @@ PCRE2 compile-time rules that make a pattern invalid (`E_INVARG`, from both
 
 ### Match Loop Limit
 
+Each search after the first starts where the previous match ended. An empty match
+does not move the starting point, so with `find_all` true a pattern that matches
+the empty string before the end of the subject finds the same empty match again
+until the limit below stops it: `pcre_match("abc", "x*")` raises `E_MAXREC`. Pass
+a false `find_all`, or use a pattern that cannot match the empty string.
+
 Each pass of the match loop (one `pcre2_match` call) counts one iteration.
 When a pass finds a match and the count has reached the limit, the call raises
 `E_MAXREC` with message `"Too many iterations of matching loop: N"` (value 0)
@@ -94,6 +111,16 @@ The limit is `$server_options.pcre_match_max_iterations`, read on every call
 100 and a value at or above 100000000 acts as 100000000; the value is read as
 unsigned, so a negative value acts as the maximum. A non-integer value is
 ignored and the default applies.
+
+### Backtracking Limit
+
+Each pass is also limited in three ways. None of the limits can be changed from
+MOO code, and a pattern that exceeds one raises `E_INVARG` with the message
+`"pcre2_match returned error: <text> (<code>)"`:
+
+- **Match limit** of 10000000, `match limit exceeded (-47)`: for example `^(a+)+$` against a long run of `a` followed by `!`.
+- **JIT stack**, `JIT stack limit reached (-46)`: patterns are JIT-compiled where PCRE2 supports it, and a repeated group can use up the JIT stack on a long subject. `^(a|b)*c` fails this way on 524288 `a` characters and returns `{}` on 262144.
+- **Depth limit** of 10000, `matching depth limit exceeded (-53)`: applies only to a pattern that runs without JIT, for example one that starts with `(*NO_JIT)`. `(*NO_JIT)^(a|b)*` fails this way on 32768 `a` characters.
 
 ### Examples
 
@@ -134,26 +161,33 @@ pcre_match("HELLO", "hello", 0)
 
 **Named groups:**
 ```moo
-pcre_match("hello world", "(?P<word>\\w+)")
+pcre_match("hello world", "(?P<word>\\w+)", 0, 0)
 => {["0" -> ["match" -> "hello", "position" -> {1, 5}],
      "word" -> ["match" -> "hello", "position" -> {1, 5}]]}
+```
+
+**Groups that took no part:**
+```moo
+pcre_match("b", "(a)?(b)")
+=> {["0" -> ["match" -> "b", "position" -> {1, 1}],
+     "2" -> ["match" -> "b", "position" -> {1, 1}]]}
+
+pcre_match("b", "(?<x>a)?b")
+=> {["0" -> ["match" -> "b", "position" -> {1, 1}],
+     "x" -> ["match" -> "", "position" -> {0, -1}]]}
 ```
 
 ### Errors
 
 | Error | Condition |
 |-------|-----------|
-| E_INVARG | Empty pattern (plain error), or pattern compile error (raised with the PCRE2 error text) |
+| E_ARGS | Wrong argument count |
+| E_TYPE | `subject` or `pattern` is not a string, or a flag is not an integer or boolean |
+| E_INVARG | Empty pattern (plain error), pattern compile error (message `"PCRE2 compile error at offset N: <text>"`), or a matching error such as an exceeded backtracking limit (message `"pcre2_match returned error: <text> (<code>)"`) |
 | E_QUOTA | Out of memory compiling the pattern or allocating match data |
 | E_MAXREC | Match loop reached `pcre_match_max_iterations` (see Match Loop Limit) |
-| E_TYPE | Non-string arguments |
-| E_ARGS | Wrong argument count |
 
-### Performance
-
-- Patterns are cached after first compilation
-- Cache hits tracked by `pcre_cache_stats()`
-- Server option `pcre_match_max_iterations` limits the match loop (default 1000, min 100, max 100000000; see Match Loop Limit)
+Compiled patterns are cached; see `pcre_cache_stats`.
 
 ---
 
@@ -176,29 +210,67 @@ pcre_replace(subject, command) → STR
 
 Uses Perl s/// syntax: `s/pattern/replacement/flags`
 
-**Delimiters:** Any character can be used as delimiter:
+**Delimiters:** The second character of the command is the delimiter, and it can
+be any character:
 - `s/pattern/replacement/` - standard
 - `s#pattern#replacement#` - alternate
 - `s|pattern|replacement|` - alternate
+
+The command must contain exactly three unescaped delimiters, so the last one is
+required even when there are no flags: `s/a/b` is an error. It must be at least
+four characters long. The first character is normally `s`, but it is not checked;
+any character other than the delimiter works.
+
+A backslash before the delimiter puts a literal delimiter in the pattern or
+replacement. The backslash is removed before the pattern is compiled, so a
+delimiter that is special in a regular expression keeps its special meaning:
+in `s|\||x|` the pattern is `|`, an empty alternation.
 
 **Flags:**
 | Flag | Effect |
 |------|--------|
 | g | Global - replace all matches (without g, only first match) |
-| i | Case insensitive |
-| (other Perl flags as supported by pcrs library) |
+| i | Case insensitive (without i, matching is case sensitive) |
+| m | `^` and `$` also match at line boundaries |
+| s | `.` also matches a newline |
+| x | Ignore whitespace and comments in the pattern |
+| U | Quantifiers are ungreedy by default |
+| T | Trivial: the replacement is used exactly as written, with no references or escapes |
+| D | Do not JIT-compile the pattern. The result is the same, except that the JIT stack limit does not apply |
+
+Any other flag character is ignored.
 
 **Template references in replacement** (expanded by pcrs):
-- `$N` - Capture group N, reading every digit (`$10` is group 10, not group 1 then `0`). `$0` is the whole match. A group number above the pattern's capture count is a compile error (`E_INVARG`).
+- `$N` - Capture group N, reading every digit (`$10` is group 10, not group 1 then `0`). `$0` is the whole match. A group number above the pattern's capture count is a compile error (`E_INVARG`). A group that took no part in the match is empty.
 - `$&` - The whole match
 - `$+` - The highest-numbered capture group
+- `` $` `` - The part of the subject before the match
+- `$'` - The part of the subject after the match
 - Any other `$` is copied literally: `$_`, `$$`, `${name}` and a trailing `$` all appear as written. Named groups are referenced by their PCRE number, not by name.
 - A template may hold at most 32 references; 33 is a compile error (`E_INVARG`).
 
+**Escapes in replacement:** `\t`, `\n`, `\r`, `\f`, `\a`, `\e`, `\0` and `\xHH`
+(two hexadecimal digits) stand for the usual bytes. A backslash before any other
+character makes that character literal, so `\$` is a dollar sign and `\\` a
+backslash.
+
 ```moo
 pcre_replace("abc", "s/b/[$&|$$|${x}|$0]/g")   => "a[b|$$|${x}|b]c"
+pcre_replace("abc", "s/b/[$`|$']/")            => "a[a|c]c"
 pcre_replace("ab", "s/|/<$_>/g")               => "<$_>a<$_>b<$_>"
 pcre_replace("xbcx", "s/(?<n>b)(c)/$2$1$+/")   => "xcbcx"
+pcre_replace("abc", "s/b/\\$1/")               => "a$1c"
+```
+
+### Output Sanitizing
+
+After replacement, every byte of the **whole result** that is not printable ASCII
+becomes a space. This includes newlines, tabs and bytes above 126 that were
+already in the subject, and it applies even when nothing matched. Byte 0 (from
+`\0` or `\x00`) ends the result.
+
+```moo
+pcre_replace("abc", "s/b/1\\n2/")   => "a1 2c"
 ```
 
 ### Examples
@@ -242,19 +314,27 @@ pcre_replace("path/to/file", "s#/#-#g")
 => "path-to-file"
 ```
 
+**Empty matches** are replaced too, and do not stop a global replacement:
+```moo
+pcre_replace("abc", "s//x/g")
+=> "xaxbxcx"
+pcre_replace("aaa", "s/a*/x/g")
+=> "xx"  // "aaa", then the empty match at the end
+```
+
 ### Errors
 
 | Error | Condition |
 |-------|-----------|
-| E_INVARG | Invalid command syntax, pattern, or template (raised with message `"Compile error:  <pcrs text> (<code>)"`); execution failure (`"Exec error:  ..."`) |
-| E_TYPE | Non-string arguments |
 | E_ARGS | Wrong argument count |
+| E_TYPE | Non-string arguments |
+| E_INVARG | Invalid command syntax, pattern, or template (raised with message `"Compile error:  <text> (<code>)"`); execution failure, such as exceeding PCRE2's default match limit or the JIT stack (`"Exec error:  <text> (<code>)"`) |
 
 ### Notes
 
-- Non-printable characters in replacement are converted to spaces
-- Uses pcrs library (included with Toast)
+- Uses the pcrs library (included with Toast) on top of PCRE2
 - Pattern is compiled on each call (no caching for pcre_replace)
+- `pcre_match_max_iterations` does not apply, and the result is not checked against `max_string_concat`
 
 ---
 
@@ -276,9 +356,9 @@ is keyed by the pattern and its case option, so the case-sensitive and
 case-insensitive compiles of one pattern are separate entries (both reported
 under the same pattern string). The first use of a pattern adds it with 0 hits,
 and each later use adds one hit. A pattern that fails to compile is not cached.
-The cache holds 20 patterns (`PCRE_PATTERN_CACHE_SIZE`); a miss on a full cache
-first evicts an entry with the fewest hits, even when the new pattern then
-fails to compile. `pcre_match()` with an empty subject still compiles and
+The cache holds 20 patterns (`PCRE_PATTERN_CACHE_SIZE` in `options.h`); a miss on
+a full cache first evicts an entry with the fewest hits, even when the new pattern
+then fails to compile. `pcre_match()` with an empty subject still compiles and
 caches its pattern.
 
 ### Return Value
@@ -292,21 +372,193 @@ unspecified.
 
 ### Example
 
+On a server that has just started:
+
 ```moo
-pcre_cache_stats()
-=> {{"\\d+", 42}, {"\\w+", 17}, {"[a-z]+", 8}}
+pcre_match("abc", "b");
+pcre_match("xbx", "b");
+pcre_cache_stats()   => {{"b", 1}}
 ```
 
 ### Errors
 
 | Error | Condition |
 |-------|-----------|
-| E_PERM | Caller is not a wizard |
 | E_ARGS | Wrong argument count |
+| E_PERM | Caller is not a wizard |
 
-### Added
+---
 
-ToastStunt v2.6.1 (March 2020)
+## 4. match
+
+### Signature
+
+```
+match(subject, pattern [, case_matters]) → LIST
+```
+
+### Description
+
+Finds the first (leftmost) match of a MOO pattern in `subject`. `case_matters` may
+be a value of any type and is read by truth value. If it is false (default), ASCII
+letters match either case.
+
+### Return Value
+
+`{}` if there is no match, otherwise `{start, end, groups, subject}`:
+
+- `start`, `end`: 1-based, inclusive positions of the match. An empty match has `end` equal to `start - 1`.
+- `groups`: always a list of nine `{start, end}` pairs, for `%(...%)` groups 1 to 9. A group that did not take part is `{0, -1}`. A repeated group reports its last repetition.
+- `subject`: the subject string
+
+### Pattern Syntax
+
+`%` is the escape character. A backslash is an ordinary character.
+
+| Pattern | Matches |
+|---------|---------|
+| `.` | Any character except newline |
+| `*` | Zero or more of the preceding item |
+| `+` | One or more of the preceding item |
+| `?` | Zero or one of the preceding item |
+| `^` | Start of the subject, or just after a newline |
+| `$` | End of the subject, or just before a newline |
+| `[abc]`, `[a-z]` | Any one of the listed characters or ranges |
+| `[^abc]` | Any one character not listed, including newline |
+| `%\|` | Alternation: the expression before or the one after |
+| `%(` ... `%)` | Group and capture |
+| `%1` to `%9` | The text captured by that group |
+| `%w` | Word character: an ASCII letter or digit. Underscore is **not** one |
+| `%W` | Any character that is not a word character |
+| `%<` | Start of a word |
+| `%>` | End of a word |
+| `%b` | Word boundary; always matches at the start and end of the subject |
+| `%B` | See below |
+| `%` and any other character | That character, so `%%` is `%` and `%.` is a literal `.` |
+
+Notes:
+
+- `|`, `(`, `)`, `{` and `}` are ordinary characters. There is no `{n,m}` repetition.
+- There are no `%d` or `%s` classes: `%d` matches the letter `d` and `%s` the letter `s`. Use `[0-9]` and `[ ]`.
+- `%B` does not mean "not a word boundary". Toast's matcher accepts it where there **is** a word boundary inside the subject and rejects it everywhere else, including at the start and end: `match("foo bar", "%Bbar")` matches and `match("foobar", "%Bbar")` does not.
+- Inside `[...]`, `%` and `\` are ordinary characters. A `]` is literal when it comes first (after any `^`), and a `-` is literal when it comes first or last.
+- Repetition is greedy. Alternatives are tried left to right and the first that lets the whole pattern match is used, not the longest.
+- A reference to a group that has not matched fails.
+- The empty pattern matches the empty string.
+
+These make a pattern invalid:
+
+- `*`, `+` or `?` at the start of the pattern, or just after `%(` or `%|`
+- `^` anywhere other than the start of the pattern or just after `%(` or `%|`
+- `$` anywhere other than the end of the pattern or just before `%)` or `%|`
+- An unterminated `[...]`, unbalanced `%(` and `%)`, or a pattern ending in a single `%`
+- `%(` nested 100 deep, or more than 100 `%|` in one group
+
+### Examples
+
+```moo
+match("hello world", "%w+")
+=> {1, 5, {{0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}}, "hello world"}
+
+match("hello world", "%(hello%) %(world%)")
+=> {1, 11, {{1, 5}, {7, 11}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}, {0, -1}}, "hello world"}
+
+match("hello", "goodbye")
+=> {}
+
+match("foobar", "o*b")[1..2]    => {2, 4}
+match("abcabc", "%(abc%)%1")[1..2]   => {1, 6}
+match("abc", "x*")[1..2]        => {1, 0}
+```
+
+### Errors
+
+| Error | Condition |
+|-------|-----------|
+| E_ARGS | Wrong argument count |
+| E_TYPE | `subject` or `pattern` is not a string |
+| E_INVARG | Invalid pattern |
+| E_QUOTA | The matcher gave up: it needed more than 65536 saved backtracking points |
+
+`E_QUOTA` always occurs when a repetition applies to something that can match the
+empty string and the matcher reaches it, because the repetition never advances:
+`match("b", "%(a*%)*b")` and `match("abc", "a**")`. It can also occur on a long
+subject: a repetition that could need to back up saves at least one point per
+repetition, so `a*a` fails on a run of 131072 `a` characters.
+
+A pattern with several repetitions, such as `a*a*a*a*a*b` against 80 `a`
+characters, can use up the task's seconds. The matcher then stops and the task is
+aborted with "Task ran out of seconds"; no `except` or catch expression in it
+runs. The matcher does not check the time at every step, so it can run for many
+seconds past the limit, and the server does nothing else meanwhile.
+
+Toast keeps the 20 most recently used compiled patterns (`PATTERN_CACHE_SIZE` in
+`options.h`), shared by `match()` and `rmatch()`.
+
+---
+
+## 5. rmatch
+
+### Signature
+
+```
+rmatch(subject, pattern [, case_matters]) → LIST
+```
+
+### Description
+
+Like `match()`, with the same arguments, result and errors, but returns the match
+with the greatest starting position. Starting positions are tried from the end of
+the subject backwards, so a leading repetition usually matches only once:
+
+```moo
+rmatch("foo bar foo", "foo")[1..2]   => {9, 11}
+rmatch("foobar", "o+")[1..2]         => {3, 3}
+rmatch("foobar", "o*b")[1..2]        => {4, 4}
+rmatch("abc", "x*")[1..2]            => {4, 3}
+```
+
+---
+
+## 6. substitute
+
+### Signature
+
+```
+substitute(template, subs) → STR
+```
+
+### Description
+
+Fills `template` with text from a match. `subs` is a non-empty result of `match()`
+or `rmatch()`, or any list of the same shape.
+
+**Template syntax:**
+- `%0` - The whole match
+- `%1` to `%9` - Captured groups. A group that did not take part is empty.
+- `%%` - Literal %
+- `%` followed by anything else, or at the end of the template, is an error
+
+### Examples
+
+```moo
+subs = match("hello world", "%(hello%) %(world%)");
+substitute("%2 %1", subs)   => "world hello"
+substitute("<%0>", subs)    => "<hello world>"
+substitute("[%3]", subs)    => "[]"
+```
+
+### Errors
+
+| Error | Condition |
+|-------|-----------|
+| E_ARGS | Wrong argument count |
+| E_TYPE | `template` is not a string or `subs` is not a list |
+| E_INVARG | `subs` does not have the shape `{INT, INT, {nine {INT, INT} pairs}, STR}` (so `{}` is refused), a pair is out of range for the subject, or the template has an invalid `%` sequence |
+| E_QUOTA | The result would exceed `$server_options.max_string_concat`; raised only when `$server_options.max_concat_catchable` is true (see [strings.md](strings.md)) |
+
+A pair is in range if it is `{0, -1}`, or if `start` is at least 1, `end` is at
+least `start - 1`, and `end` is not past the end of the subject.
 
 ---
 
@@ -317,7 +569,7 @@ ToastStunt v2.6.1 (March 2020)
 | `\d+` | One or more digits |
 | `\w+` | Word characters (letters, digits, underscore) |
 | `\s+` | Whitespace |
-| `^...$` | Entire string (^ = start, $ = end) |
+| `^...$` | Entire string (^ = start, $ = end or before a final newline) |
 | `(?i)...` | Case insensitive (inline flag) |
 | `(?:...)` | Non-capturing group |
 | `(?P<name>...)` | Named capture group |
@@ -332,9 +584,9 @@ ToastStunt v2.6.1 (March 2020)
 
 ## Escaping in MOO Strings
 
-Remember: MOO string literals use `\` for escaping, PCRE also uses `\` for patterns.
+MOO string literals use `\` for escaping, and PCRE also uses `\` in patterns.
 
-**You need double backslashes in MOO code:**
+**PCRE patterns need double backslashes in MOO code:**
 
 | Pattern Meaning | MOO String Literal |
 |-----------------|-------------------|
@@ -342,28 +594,24 @@ Remember: MOO string literals use `\` for escaping, PCRE also uses `\` for patte
 | One backslash | `"\\\\"` |
 | Word boundary | `"\\b"` |
 
+MOO patterns use `%` and need no doubling.
+
 ---
 
 ## MOO Patterns vs PCRE
 
-MOO has its own pattern matching with `match()` - see [strings.md](strings.md).
-
-| Function | Pattern Type |
-|----------|--------------|
-| `match()` | MOO patterns (%w, %d, etc.) |
-| `pcre_match()` | PCRE (standard regex) |
-
-**MOO pattern syntax quick reference:**
-| MOO | PCRE Equivalent |
+| MOO | PCRE equivalent |
 |-----|-----------------|
-| %w | \w |
-| %d | \d |
-| %s | \s |
-| %. | . |
-| %* | * |
-| %+ | + |
-
-Use MOO patterns for simple matching, PCRE for complex patterns.
+| `.` `*` `+` `?` `[...]` | The same |
+| `^` `$` | Like `^` and `$` with the `m` option |
+| `%(` ... `%)` | `(` ... `)` |
+| `%\|` | `\|` |
+| `%1` | `\1` |
+| `%w` | `[A-Za-z0-9]` (`\w` also matches underscore) |
+| `%W` | `[^A-Za-z0-9]` |
+| `%.` | `\.` |
+| `%%` | `%` |
+| A literal `(`, `)`, `{`, `}` or vertical bar, written plainly | The same character after a `\` |
 
 ---
 
@@ -371,189 +619,7 @@ Use MOO patterns for simple matching, PCRE for complex patterns.
 
 | Version | Changes |
 |---------|---------|
-| v2.6.1 (Mar 2020) | Added pattern caching, `pcre_cache_stats()` |
-| v2.3.14 (Jun 2018) | **Breaking change:** Rewrote `pcre_match()` to return list of maps |
-| Earlier | Initial PCRE support with `pcre_match()` and `pcre_replace()` |
-
----
-
-## Compilation Notes
-
-PCRE support is **optional** in ToastStunt:
-- Requires PCRE library at compile time
-- CMake option: `find_package(PCRE)`
-- If not compiled with PCRE, functions will be "Unknown built-in function"
-
-Check if your Toast has PCRE:
-```moo
-try
-  return pcre_match("test", "t");
-except e (ANY)
-  return e[1] == E_VERBNF ? "No PCRE support" | "PCRE available";
-endtry
-```
-
----
-
-## Go Implementation Notes
-
-### Data Structures
-
-```go
-// Toast returns list of maps with this structure
-type PcreMatch struct {
-    Captures map[string]PcreCapture  // "0", "1", ..., or named groups
-}
-
-type PcreCapture struct {
-    Match    string    // matched substring
-    Position []int     // {start, end} 1-indexed
-}
-```
-
-### Implementation Approach
-
-```go
-import "regexp"
-
-func builtinPcreMatch(args []Value) (Value, error) {
-    subject := args[0].(StringValue).String()
-    pattern := args[1].(StringValue).String()
-
-    // arg[2]: case_matters (default 0 = insensitive)
-    caseSensitive := len(args) > 2 && args[2].ToBool()
-
-    // arg[3]: find_all (default 1 = all matches)
-    findAll := len(args) < 4 || args[3].ToBool()
-
-    // Build pattern with case flag
-    if !caseSensitive {
-        pattern = "(?i)" + pattern
-    }
-
-    re, err := regexp.Compile(pattern)
-    if err != nil {
-        return nil, E_INVARG
-    }
-
-    var results []Value
-
-    if findAll {
-        // Find all matches
-        matches := re.FindAllStringSubmatchIndex(subject, -1)
-        for _, match := range matches {
-            results = append(results, buildMatchMap(subject, re, match))
-        }
-    } else {
-        // Find first match only
-        match := re.FindStringSubmatchIndex(subject)
-        if match != nil {
-            results = append(results, buildMatchMap(subject, re, match))
-        }
-    }
-
-    return NewList(results), nil
-}
-
-func buildMatchMap(subject string, re *regexp.Regexp, indices []int) Value {
-    captures := make(map[string]Value)
-
-    // Add numbered captures
-    for i := 0; i < len(indices)/2; i++ {
-        start, end := indices[2*i], indices[2*i+1]
-        if start >= 0 {
-            capture := map[string]Value{
-                "match":    NewString(subject[start:end]),
-                "position": NewList([]Value{NewInt(start+1), NewInt(end)}), // 1-indexed
-            }
-            captures[fmt.Sprintf("%d", i)] = NewMap(capture)
-        }
-    }
-
-    // Add named captures
-    for i, name := range re.SubexpNames() {
-        if i > 0 && name != "" {
-            start, end := indices[2*i], indices[2*i+1]
-            if start >= 0 {
-                capture := map[string]Value{
-                    "match":    NewString(subject[start:end]),
-                    "position": NewList([]Value{NewInt(start+1), NewInt(end)}),
-                }
-                captures[name] = NewMap(capture)
-            }
-        }
-    }
-
-    return NewMap(captures)
-}
-
-func builtinPcreReplace(args []Value) (Value, error) {
-    subject := args[0].(StringValue).String()
-    command := args[1].(StringValue).String()
-
-    // Parse s/pattern/replacement/flags format
-    pattern, replacement, flags, err := parsePerlCommand(command)
-    if err != nil {
-        return nil, E_INVARG
-    }
-
-    // Apply flags
-    if strings.Contains(flags, "i") {
-        pattern = "(?i)" + pattern
-    }
-
-    re, err := regexp.Compile(pattern)
-    if err != nil {
-        return nil, E_INVARG
-    }
-
-    result := subject
-    if strings.Contains(flags, "g") {
-        // Global replacement
-        result = re.ReplaceAllString(subject, replacement)
-    } else {
-        // First match only
-        result = re.ReplaceAllStringFunc(subject, func(match string) string {
-            // Only replace first occurrence
-            return replacement
-        })
-    }
-
-    // Convert $1, $2 to Go's ${1}, ${2} format
-    result = convertPerlBackrefs(result)
-
-    // Sanitize non-printable characters
-    return NewString(sanitize(result)), nil
-}
-
-// Parse s/pattern/replacement/flags
-func parsePerlCommand(cmd string) (pattern, replacement, flags string, err error) {
-    if len(cmd) < 4 || cmd[0] != 's' {
-        return "", "", "", errors.New("invalid s/// syntax")
-    }
-
-    delimiter := cmd[1]
-    parts := splitByDelimiter(cmd[2:], delimiter)
-
-    if len(parts) < 2 {
-        return "", "", "", errors.New("incomplete s/// command")
-    }
-
-    pattern = parts[0]
-    replacement = parts[1]
-    if len(parts) > 2 {
-        flags = parts[2]
-    }
-
-    return pattern, replacement, flags, nil
-}
-```
-
-### Key Implementation Details
-
-1. **Case sensitivity:** Toast's 3rd arg is backwards from typical regex - 0 means insensitive
-2. **Return structure:** Must build nested maps with "match" and "position" keys
-3. **Position indices:** 1-indexed in MOO (Go's are 0-indexed)
-4. **Named groups:** Extract from regexp.SubexpNames() and add to result
-5. **pcre_replace:** Must parse s/// syntax, not just pattern + replacement
-6. **Global flag:** Only in s///g syntax, not a separate argument
+| 2.8.0 (Nov 2026) | Moved from PCRE to PCRE2; `pcre_match()` flags accept booleans; empty subjects allowed in `pcre_match()` |
+| 2.6.1 (Mar 2020) | Added pattern caching, `pcre_cache_stats()` |
+| 2.3.14 (Jun 2018) | **Breaking change:** Rewrote `pcre_match()` to return list of maps |
+| 1.8.3+toastsoft_2 (Sep 2017) | Initial PCRE support |
