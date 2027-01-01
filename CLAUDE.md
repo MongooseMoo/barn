@@ -62,6 +62,8 @@ coverage and do not invent a Barn source change.
 - If Toast does something spec doesn't say → FIX THE SPEC (add it)
 - Barn matching or not matching is a separate concern
 
+Every statement in the spec has been run on ToastStunt, or it is deleted. There is no third outcome: not "source only", not "not verified", not "needs another build". Compile-time options and failing system calls are run with `scripts/toast_run.sh`. A statement no run can show is irrelevant, even if it is true.
+
 **Barn's job:** Implement what the spec says (which is what Toast does)
 
 ---
