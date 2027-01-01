@@ -967,6 +967,9 @@ func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
+	if !ctx.IsWizard() {
+		return types.Err(types.E_PERM)
+	}
 	t := ctx.Task
 	if t == nil {
 		return types.Err(types.E_INVARG)
