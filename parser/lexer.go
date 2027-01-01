@@ -12,16 +12,16 @@ var ErrNULInSource = errors.New("NUL byte is not representable in MOO source")
 
 // Lexer tokenizes MOO source code
 type Lexer struct {
-	input           string
-	position        int  // current position in input (points to current char)
-	readPosition    int  // current reading position in input (after current char)
-	ch              byte // current char under examination
-	line            int
-	column          int
-	lexicalError    *ParseError
-	quoteErrors     []*ParseError
-	quoteAtEOF      bool
-	malformedNumber *ParseError
+	input        string
+	position     int  // current position in input (points to current char)
+	readPosition int  // current reading position in input (after current char)
+	ch           byte // current char under examination
+	line         int
+	column       int
+	lexicalError *ParseError
+	quoteErrors  []*ParseError
+	quoteAtEOF   bool
+	streamError  *ParseError
 	// highByteEnd records that the program text ended at a byte above 127.
 	highByteEnd bool
 }
@@ -91,8 +91,8 @@ func (l *Lexer) readNULToken() Token {
 // NextToken returns the next token from the input
 func (l *Lexer) NextToken() Token {
 	var tok Token
-	if l.malformedNumber != nil {
-		return Token{Type: TOKEN_EOF, Position: l.malformedNumber.Position}
+	if l.streamError != nil {
+		return Token{Type: TOKEN_EOF, Position: l.streamError.Position}
 	}
 
 	// Consume whitespace and consecutive block comments to a fixed point.
@@ -105,21 +105,24 @@ func (l *Lexer) NextToken() Token {
 		start := ir.Position{Line: l.line, Column: l.column, Offset: l.position}
 		l.readChar()
 		l.readChar()
-		for l.ch != '*' || l.peekChar() != '/' {
+		for closed := false; !closed; l.readChar() {
+			// Toast's scanner takes the character after a `*' with it, so the
+			// second star of a pair never begins the closing `*/'.
+			if l.ch == '*' {
+				l.readChar()
+				if closed = l.ch == '/'; closed {
+					// Toast counts only the line breaks between tokens, none
+					// in a comment.
+					l.line = start.Line
+				}
+			}
 			if l.ch == 0 {
 				if l.position < len(l.input) {
 					return l.readNULToken()
 				}
-				const message = "End of program while in a comment"
-				if l.lexicalError == nil {
-					l.lexicalError = &ParseError{Position: start, Msg: message}
-				}
-				return Token{Type: TOKEN_ILLEGAL, Value: message, Position: start}
+				return l.stopAtError(start, "End of program while in a comment")
 			}
-			l.readChar()
 		}
-		l.readChar()
-		l.readChar()
 	}
 
 	tok.Position = ir.Position{
@@ -420,7 +423,7 @@ func (l *Lexer) readNumber() Token {
 			l.readChar()
 		}
 		if !isDigit(l.ch) {
-			return l.stopAtMalformedNumber(tok.Position, "Malformed floating-point literal")
+			return l.stopAtError(tok.Position, "Malformed floating-point literal")
 		}
 		for isDigit(l.ch) {
 			l.readChar()
@@ -451,7 +454,7 @@ func (l *Lexer) readObjectLiteral() Token {
 	}
 
 	if !isDigit(l.ch) {
-		return l.stopAtMalformedNumber(tok.Position, "Malformed object number")
+		return l.stopAtError(tok.Position, "Malformed object number")
 	}
 	for isDigit(l.ch) {
 		l.readChar()
@@ -461,10 +464,10 @@ func (l *Lexer) readObjectLiteral() Token {
 	return tok
 }
 
-// A malformed number ends the token stream. The parser decides whether the
-// preceding tokens already form a complete program.
-func (l *Lexer) stopAtMalformedNumber(pos ir.Position, message string) Token {
-	l.malformedNumber = &ParseError{Position: pos, Msg: message}
+// A malformed number or an unfinished comment ends the token stream. The parser
+// decides whether the preceding tokens already form a complete program.
+func (l *Lexer) stopAtError(pos ir.Position, message string) Token {
+	l.streamError = &ParseError{Position: pos, Msg: message}
 	return Token{Type: TOKEN_EOF, Position: pos}
 }
 
