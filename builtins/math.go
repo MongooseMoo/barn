@@ -352,6 +352,9 @@ func numberFloat(v types.Value) float64 {
 	return v.Float()
 }
 
+// builtinFrandom returns a random float between its bounds
+// frandom([min, ] max) -> float
+// frandom(min, max, precision) -> float rounded to precision decimal places
 func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 	var min float64
 	var max float64
@@ -370,6 +373,16 @@ func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 		}
 		min = args[0].Float()
 		max = args[1].Float()
+	}
+	if len(args) == 3 {
+		precision := args[2].Int()
+		if precision < 0 || precision > 15 {
+			return types.Err(types.E_INVARG)
+		}
+		// Rounding can step outside the bounds; Toast clamps the result.
+		scale := math.Pow(10, float64(precision))
+		f := math.Round((min+rand.Float64()*(max-min))*scale) / scale
+		return types.Ok(types.NewFloat(math.Min(math.Max(f, math.Min(min, max)), math.Max(min, max))))
 	}
 	f := rand.Float64()
 	span := max - min
@@ -491,11 +504,9 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	// The first endpoint determines the dimensions; extra coordinates in
-	// the second are ignored, but every required coordinate must be present.
 	dimensions := a.Len()
-	if b.Len() < dimensions {
-		return types.Err(types.E_TYPE)
+	if b.Len() != dimensions {
+		return types.Err(types.E_INVARG)
 	}
 	// Toast sums the squared deltas in coordinate order and returns the
 	// square root unchecked: a sum that overflows is inf.0, and one that
@@ -534,8 +545,9 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	if a.Len() != 3 || b.Len() != 3 {
-		return types.Err(types.E_TYPE)
+	// Coordinates past the third are ignored.
+	if a.Len() < 3 || b.Len() < 3 {
+		return types.Err(types.E_INVARG)
 	}
 	if a.Get(1).Type() != types.TYPE_FLOAT {
 		return types.Err(types.E_TYPE)
@@ -622,7 +634,7 @@ func mathDescriptors() []Descriptor {
 		function("min", Pure, builtinMin, 1, -1, -2).frameless(),
 		function("max", Pure, builtinMax, 1, -1, -2).frameless(),
 		function("random", Ambient, builtinRandom, 0, 2, 0, 0).repeatable(),
-		function("frandom", Ambient, builtinFrandom, 1, 2, 9, 9).repeatable(),
+		function("frandom", Ambient, builtinFrandom, 1, 3, 9, 9, 0).repeatable(),
 		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible),
 		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat().memoized(),
 		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat().memoized(),

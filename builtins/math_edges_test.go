@@ -184,3 +184,50 @@ func TestAtanUnderflowMatchesToast(t *testing.T) {
 		})
 	}
 }
+
+// TestToast281CoordinateAndPrecisionArguments pins ToastStunt 2.8.1:
+// distance() needs equally long lists, relative_heading() needs three
+// coordinates and ignores the rest, and frandom() rounds to a precision of 0
+// to 15 decimal places.
+func TestToast281CoordinateAndPrecisionArguments(t *testing.T) {
+	ctx := newTestExecution()
+	list := func(values ...types.Value) types.Value { return types.NewList(values) }
+	one, two, text := types.NewFloat(1), types.NewFloat(2), types.NewStr("x")
+	tests := []struct {
+		name, builtin string
+		args          []types.Value
+		want          string
+		err           types.ErrorCode
+	}{
+		{"distance shorter second list", "distance", []types.Value{list(one, two), list(one)}, "", types.E_INVARG},
+		{"distance longer second list", "distance", []types.Value{list(one, two), list(one, two, text)}, "", types.E_INVARG},
+		{"distance length before type", "distance", []types.Value{list(one, text), list(one)}, "", types.E_INVARG},
+		{"distance wrong type", "distance", []types.Value{list(one, two), list(one, text)}, "", types.E_TYPE},
+		{"heading too few coordinates", "relative_heading", []types.Value{list(one, one), list(two, two, two)}, "", types.E_INVARG},
+		{"heading extra coordinate", "relative_heading", []types.Value{list(one, one, one, text), list(two, two, two)}, "{44, 35}", types.E_NONE},
+		{"heading wrong type", "relative_heading", []types.Value{list(one, one, text), list(two, two, two)}, "", types.E_TYPE},
+		{"frandom clamps to the bounds", "frandom", []types.Value{types.NewFloat(1.25), types.NewFloat(1.25), types.NewInt(0)}, "1.25", types.E_NONE},
+		{"frandom precision below range", "frandom", []types.Value{one, two, types.NewInt(-1)}, "", types.E_INVARG},
+		{"frandom precision above range", "frandom", []types.Value{one, two, types.NewInt(16)}, "", types.E_INVARG},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := admitTestBuiltin(test.builtin, ctx, test.args)
+			if test.err != types.E_NONE {
+				if !got.IsError() || got.Error != test.err {
+					t.Fatalf("got %+v, want %v", got, test.err)
+				}
+				return
+			}
+			if !got.IsNormal() || got.Val.String() != test.want {
+				t.Fatalf("got %+v, want %s", got, test.want)
+			}
+		})
+	}
+	for range 200 {
+		got := admitTestBuiltin("frandom", ctx, []types.Value{one, two, types.NewInt(2)})
+		if !got.IsNormal() || got.Val.Float() != math.Round(got.Val.Float()*100)/100 {
+			t.Fatalf("frandom(1.0, 2.0, 2) = %+v, want two decimal places", got)
+		}
+	}
+}

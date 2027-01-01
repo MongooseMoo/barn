@@ -163,7 +163,7 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 		{sqliteRunText(t, ctx, h, "SELECT 'x' REGEXP 'x', 'ABC' REGEXP 'b'"), "{{1, 0}}"},
 		{sqliteRunText(t, ctx, h, "SELECT 'x' REGEXP NULL"), `"SQLite REGEXP called with invalid pattern."`},
 		{sqliteRunText(t, ctx, h, "SELECT 0.1 + 0.2, 1e300 * 1e10"), "{{0.3, inf.0}}"},
-		{sqliteExecText(t, ctx, h, "SELECT ?, ?, ?, ?", types.NewInt(2147483648), types.NewInt(-2147483649), types.NewInt(9223372036854775807), types.NewInt(4294967301)), "{{-2147483648, 2147483647, -1, 5}}"},
+		{sqliteExecText(t, ctx, h, "SELECT ?, ?, ?, ?", types.NewInt(2147483648), types.NewInt(-2147483649), types.NewInt(9223372036854775807), types.NewInt(4294967301)), "{{2147483648, -2147483649, 9223372036854775807, 4294967301}}"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %s, want %s", tc.got, tc.want)
@@ -204,11 +204,9 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 	}
 }
 
-// Expected values are Mongoose's ToastStunt's.
 func TestSqliteInt64KeepsWholeIntegers(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	defer sqliteCloseAllHandles(ctx)
-	ctx.RuntimeOptions.SQLiteInt64 = true
 	h := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})))
 	got := sqliteExecText(t, ctx, h, "SELECT ?, typeof(?1), ?, ?", types.NewInt(2147483648), types.NewInt(-9223372036854775807), types.NewInt(5))
 	if want := `{{2147483648, "integer", -9223372036854775807, 5}}`; got != want {

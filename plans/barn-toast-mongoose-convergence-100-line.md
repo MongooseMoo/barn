@@ -7,7 +7,7 @@
 - `C:/Users/Q/code/barn` owns implementation, profiles, diagnostics, and deployment verification.
 - `C:/Users/Q/code/moo-conformance-tests` owns generic behavioral truth.
 - `C:/Users/Q/code/mongoose` supplies the real workload but never conformance fixtures or credentials.
-- Stock behavior authority is `/root/src/toaststunt/build-release/moo` at commit `03af4fa2b53b418999f03566b646ee42bc7ea647`.
+- Stock behavior authority is `/root/src/toaststunt/build-release/moo` at commit `2a091d09da407699cccfeeac72b1126e8979d6ad`.
 - Mongoose behavior authority is `/root/src/toaststunt-mongoose/build-release/moo` at commit `72e3c7f96ce7a41fdeba793aef8818dc4408072e`.
 - Use WSL Toast only; never substitute a Windows Toast binary.
 - Direct Toast observation precedes conformance reduction whenever a concrete theory exists.

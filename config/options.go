@@ -8,7 +8,6 @@ const (
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
-	FeatureSQLiteInt64           = "option.SQLITE_INT64"
 	FeatureRespondToWaifs        = "option.RESPOND_TO_WAIFS"
 )
 
@@ -23,9 +22,6 @@ type Options struct {
 	ValidIncarnation bool
 	// Mongoose reserves numbers still referenced by a WAIF owner or class.
 	ProtectWaifSlots bool
-	// SQLiteInt64 binds an integer sqlite_execute() parameter with all its 64
-	// bits, as Mongoose's ToastStunt does. Stock Toast keeps the low 32.
-	SQLiteInt64 bool
 	// RespondToWaifs makes respond_to() look a waif's verb up on its class and
 	// always name the definer, as Mongoose's ToastStunt does. Stock Toast raises
 	// E_INVARG for a waif and answers 1 when the object is not readable.
@@ -122,7 +118,6 @@ func (o Options) FeatureMap() map[string]any {
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
-		FeatureSQLiteInt64:      o.SQLiteInt64,
 		FeatureRespondToWaifs:   o.RespondToWaifs,
 	}
 }
