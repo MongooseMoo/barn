@@ -3,7 +3,10 @@ package builtins
 import (
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
@@ -272,5 +275,74 @@ func TestSetMembershipPromoteNumbers(t *testing.T) {
 	strict := newTestExecution()
 	if got := admitTestBuiltin("setadd", strict, []types.Value{floats, types.NewInt(1)}); !got.IsNormal() || got.Val.Len() != 3 {
 		t.Errorf("strict setadd({1.0, {2.0}}, 1) = %+v, want three elements", got)
+	}
+}
+
+// Toast keeps a list index in a C int, so only its low 32 bits count.
+func TestListEditIndexUsesLow32Bits(t *testing.T) {
+	ints := func(ns ...int64) types.Value {
+		values := make([]types.Value, len(ns))
+		for i, n := range ns {
+			values[i] = types.NewInt(n)
+		}
+		return types.NewList(values)
+	}
+	for _, tc := range []struct {
+		builtin string
+		index   int64
+		want    string
+	}{
+		{"listappend", 1 << 32, "{9, 1, 2}"},
+		{"listappend", 1<<32 - 1, "{9, 1, 2}"},
+		{"listappend", 1<<32 + 1, "{1, 9, 2}"},
+		{"listappend", math.MaxInt32, "{9, 1, 2}"},
+		{"listappend", math.MaxInt32 - 1, "{1, 2, 9}"},
+		{"listappend", math.MinInt32, "{9, 1, 2}"},
+		{"listappend", math.MaxInt64, "{9, 1, 2}"},
+		{"listappend", -math.MaxInt64, "{1, 9, 2}"},
+		{"listinsert", 1<<32 + 1, "{9, 1, 2}"},
+		{"listinsert", 1<<32 + 2, "{1, 9, 2}"},
+		{"listinsert", 1 << 31, "{9, 1, 2}"},
+		{"listinsert", math.MaxInt32, "{1, 2, 9}"},
+		{"listinsert", 2 - 1<<32, "{1, 9, 2}"},
+		{"listset", 1<<32 + 1, "{9, 2}"},
+		{"listset", 2 - 1<<32, "{1, 9}"},
+		{"listset", 1 << 32, "E_RANGE"},
+		{"listset", 1<<32 + 3, "E_RANGE"},
+	} {
+		result := admitTestBuiltin(tc.builtin, newTestExecution(), []types.Value{ints(1, 2), types.NewInt(9), types.NewInt(tc.index)})
+		got := result.Val.String()
+		if result.IsError() {
+			got = types.NewErr(result.Error).String()
+		}
+		if got != tc.want {
+			t.Errorf("%s({1, 2}, 9, %d) = %s, want %s", tc.builtin, tc.index, got, tc.want)
+		}
+	}
+}
+
+// Toast's sort() has no order for booleans: it keeps them as they are and
+// says so in the server log.
+func TestSortLogsValuesWithoutAnOrder(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct {
+		items []types.Value
+		lines int
+	}{
+		{[]types.Value{types.NewBool(true), types.NewBool(false), types.NewBool(true)}, 1},
+		{[]types.Value{types.NewBool(true)}, 0},
+		{[]types.Value{types.NewInt(2), types.NewInt(1)}, 0},
+	} {
+		var log strings.Builder
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		list := types.NewList(tc.items)
+		got := sortCallback(list, types.Value{}, false, false, false)
+		if tc.lines > 0 && !got.Equal(list) {
+			t.Errorf("sort(%v) = %v, want it unchanged", list, got)
+		}
+		if n := strings.Count(log.String(), "Unknown type in sort compare: 14"); n != tc.lines {
+			t.Errorf("sort(%v) logged %d lines, want %d:\n%s", list, n, tc.lines, log.String())
+		}
 	}
 }

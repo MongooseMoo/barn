@@ -81,6 +81,7 @@ func BenchmarkValueBuiltins(b *testing.B) {
 			s := NewSession(NewRegistry(), NoHost())
 			defer s.Close()
 			ctx := s.NewExecution(&task.Context{}, nil)
+			ctx.RuntimeOptions.OutboundNetwork = true // for url_encode and url_decode
 			id, ok := s.Registry().GetID(name)
 			if !ok {
 				b.Fatalf("no builtin %s", name)

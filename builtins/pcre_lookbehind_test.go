@@ -109,3 +109,25 @@ func TestPCREQuantifierCountLimit(t *testing.T) {
 		t.Errorf("pcre_replace took %v", elapsed)
 	}
 }
+
+// PCRE2 10.42 has one error for every lookbehind of variable width.
+func TestPCRELookbehindWidthMessage(t *testing.T) {
+	const text = "lookbehind assertion is not fixed length"
+	for _, tc := range []struct{ builtin, arg, want string }{
+		{"pcre_match", `x(?<=a+)b`, "PCRE2 compile error at offset 1: " + text},
+		{"pcre_match", `(?<!a|b+|c*)b`, "PCRE2 compile error at offset 0: " + text},
+		{"pcre_match", `xx(a+)(?<=\1)b`, "PCRE2 compile error at offset 6: " + text},
+		{"pcre_match", `(?<=a{1,3})b`, "PCRE2 compile error at offset 0: " + text},
+		{"pcre_match", `(?<=a(b|cd))e`, "PCRE2 compile error at offset 0: " + text},
+		{"pcre_replace", `s/(?<=a+)b/x/`, "Compile error:  " + text + " (125)"},
+		{"pcre_replace", `s/(?<=a{1,3})b/x/`, "Compile error:  " + text + " (125)"},
+		{"pcre_replace", `s/(?<=` + strings.Repeat("a", 65536) + `)b/x/`, "Compile error:  lookbehind assertion is too long (187)"},
+	} {
+		result := admitTestBuiltin(tc.builtin, newTestExecution(), []types.Value{types.NewStr("aab"), types.NewStr(tc.arg)})
+		if result.Error != types.E_INVARG || result.Val.Len() != 3 {
+			t.Errorf("%s(%.40q) = %+v, want E_INVARG", tc.builtin, tc.arg, result)
+		} else if got := result.Val.Get(2).Str(); got != tc.want {
+			t.Errorf("%s(%.40q) = %q, want %q", tc.builtin, tc.arg, got, tc.want)
+		}
+	}
+}
