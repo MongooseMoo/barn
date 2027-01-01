@@ -178,6 +178,30 @@ func mustIntAt(t *testing.T, m types.Value, key string) int64 {
 	return value.Int()
 }
 
+func TestHTTPPartialLines(t *testing.T) {
+	for input, code := range map[string]string{
+		"NONSENSE":                  "INVALID_METHOD",
+		"GET / HTTP/1.1Host: x":     "INVALID_VERSION",
+		"GET / HTTP/1.1\r\nBad\x00": "INVALID_HEADER_TOKEN",
+	} {
+		value, _, done := parseHTTPMessage("request", []byte(input))
+		if !done || !value.Equal(newHTTPErrorValue(code)) {
+			t.Errorf("%q returned %v, done %t", input, value, done)
+		}
+	}
+	for kind, input := range map[string]string{
+		"request":  "M-SEARCH * HTTP/1.1\r\nHost: x\r\n\r\n",
+		"response": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+	} {
+		var parser httpMessageParser
+		for i := range len(input) {
+			if v, _, done := parser.parse(kind, []byte(input[:i])); done {
+				t.Fatalf("completed at %q: %v", input[:i], v)
+			}
+		}
+	}
+}
+
 func TestParseHTTPRequestContentLength(t *testing.T) {
 	value, _, complete := parseHTTPMessage("request", []byte("GET /hello HTTP/1.1\r\nContent-Length: 5\r\n\r\nHELLO"))
 	if !complete {
