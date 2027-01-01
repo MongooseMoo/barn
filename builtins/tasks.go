@@ -384,7 +384,8 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			values[i] = frame.ThisValue
 		}
 	}
-	if rootEvalCurrent || (!rootEval && !emergencyRoot && len(values) == 0 && ctx.Verb == "") {
+	// A fork inherits eval's empty verb name, but starts a new stack.
+	if rootEvalCurrent || (!rootEval && !emergencyRoot && !ctx.Task.IsForked && len(values) == 0 && ctx.Verb == "") {
 		return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 	}
 	if !rootEval {
