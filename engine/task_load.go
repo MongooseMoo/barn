@@ -219,15 +219,16 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 }
 
 // logSavedProgramWarnings logs the calls to builtins this server lacks in a
-// saved task's program as Toast's parser does (db_io.cc my_warning).
+// saved task's program.
 func logSavedProgramWarnings(program string, warnings []compiler.Diagnostic) {
 	if len(warnings) == 0 {
 		return
 	}
-	slog.Info("PARSER: Warning in "+program+":", slog.String("src", "startup_parser"))
-	for _, warning := range warnings {
-		slog.Info("           "+warning.Error(), slog.String("src", "startup_parser"))
+	lines := make([]string, len(warnings))
+	for i, warning := range warnings {
+		lines[i] = warning.Error()
 	}
+	dbformat.LogParserWarnings(program, lines)
 }
 
 func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
