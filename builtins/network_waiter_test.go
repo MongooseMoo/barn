@@ -253,7 +253,7 @@ func TestHTTPWakeClearsConsumedBackingSlots(t *testing.T) {
 				state.buffer = []byte("GET / HTTP/1.1\r\n\r\n")
 				if kind == "response" {
 					backing[0].kind = "response"
-					state.buffer = []byte("HTTP/1.1 200 OK\r\n\r\n")
+					state.buffer = []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 				}
 				var wantBuffer []byte
 				if kind == "invalid input" {

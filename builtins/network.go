@@ -903,6 +903,7 @@ func (p *httpChunkedParser) parse(data []byte) (bodyText string, consumed int, f
 // appends. Replacing or consuming the prefix invalidates its offsets and data.
 type httpMessageParser struct {
 	kind    string
+	eof     bool
 	fields  [][2]types.Value
 	headers httpHeaderParser
 	chunks  httpChunkedParser
@@ -1035,14 +1036,27 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		}
 		body = chunkBody
 		consumed = next
-	} else if header.contentLength >= 0 {
-		if maxBodyBytes > 0 && header.contentLength > maxBodyBytes {
+	} else {
+		length := header.contentLength
+		if length < 0 && kind == "response" {
+			// RFC 9112 section 6.3. Without explicit framing the body
+			// runs to EOF, except for statuses that cannot carry one.
+			status := p.fields[0][1].Int()
+			if status >= 200 && status != 204 && status != 304 {
+				length = len(data) - header.bodyStart
+				if !p.eof && (maxBodyBytes <= 0 || length <= maxBodyBytes) {
+					return types.None, 0, false
+				}
+			}
+		}
+		length = max(0, length)
+		if maxBodyBytes > 0 && length > maxBodyBytes {
 			return newHTTPErrorValue("CB_body"), len(data), true
 		}
-		if len(data[header.bodyStart:]) < header.contentLength {
+		if len(data[header.bodyStart:]) < length {
 			return types.None, 0, false
 		}
-		consumed = header.bodyStart + header.contentLength
+		consumed = header.bodyStart + length
 		body = EncodeRawToBinary(data[header.bodyStart:consumed])
 		if maxBodyBytes > 0 && len(body) > maxBodyBytes {
 			return newHTTPErrorValue("CB_body"), consumed, true
@@ -1308,10 +1322,17 @@ func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	delete(stateSet.byPlayer, player)
 	stateSet.mu.Unlock()
 
-	// Toast resumes a read_http() waiter on a closed connection with E_INVARG
-	// (run_ready_tasks, src/tasks.cc:1656-1670); it does not kill it.
-	for _, waiter := range waiters {
+	// Only the front reader owns the partial message. EOF can finish a
+	// close-delimited response, but never a truncated request or framed body.
+	for i, waiter := range waiters {
 		if waiter.task != nil {
+			if i == 0 && waiter.kind == "response" {
+				state.parser.eof = true
+				if value, complete := takeHTTPMessageWithLimit(state, waiter.kind, r.httpMaxBodyBytes()); complete {
+					waiter.task.Resume(value)
+					continue
+				}
+			}
 			waiter.task.Resume(types.NewErr(types.E_INVARG))
 		}
 	}

@@ -250,6 +250,28 @@ func TestParseHTTPRequestFoldedHeaders(t *testing.T) {
 	}
 }
 
+func TestHTTPResponseUntilClose(t *testing.T) {
+	for _, pieces := range [][]string{
+		{"HTTP/1.0 200 OK~0D~0AA: b~0D~0A~0D~0A", "body"},
+		{"HTTP/1.1 200 OK~0D~0AConnection: close~0D~0AA: b~0D~0A~0D~0Abody"},
+	} {
+		r := NewSession(NewRegistry(), NoHost())
+		reader := task.NewState(101, 7, 1000, 5)
+		r.prepareHTTPRead(7, 7, "response", reader)
+		for _, piece := range pieces {
+			if !r.FeedHTTPReader(7, 7, piece, nil) || !r.HasPendingHTTPRead(7) {
+				t.Fatalf("returned before EOF after %q: %v", piece, reader.WakeValue)
+			}
+		}
+		r.CloseHeldHTTPInput(7)
+		result := mustMapValue(t, reader.WakeValue)
+		headers, _ := result.MapGet(types.NewStr("headers"))
+		if mustIntAt(t, result, "status") != 200 || mustStringAt(t, headers, "A") != "b" || mustStringAt(t, result, "body") != "body" {
+			t.Fatal(result)
+		}
+	}
+}
+
 func TestParseHTTPResponseChunked(t *testing.T) {
 	data := []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n25  \r\nThis is the data in the first chunk\r\n\r\n1C\r\nand this is the second one\r\n\r\n0  \r\n\r\n")
 	value, _, complete := parseHTTPMessage("response", data)
@@ -706,7 +728,10 @@ func TestParseHTTPVersionValidation(t *testing.T) {
 		{"invalid request minor alpha", "request", "GET / HTTP/1.x\r\n\r\n", "INVALID_VERSION"},
 		{"invalid request major too large", "request", "GET / HTTP/1000.0\r\n\r\n", "INVALID_VERSION"},
 		{"invalid request missing dot", "request", "GET / HTTP/11\r\n\r\n", "INVALID_VERSION"},
-		{"valid response 1.1", "response", "HTTP/1.1 200 OK\r\n\r\n", ""},
+		{"valid response 1.1", "response", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", ""},
+		{"interim", "response", "HTTP/1.1 100 Continue\r\n\r\n", ""},
+		{"no content", "response", "HTTP/1.1 204 No Content\r\n\r\n", ""},
+		{"not modified", "response", "HTTP/1.1 304 Not Modified\r\n\r\n", ""},
 		{"invalid response major 0", "response", "HTTP/0.9 200 OK\r\n\r\n", "INVALID_VERSION"},
 		{"invalid response minor alpha", "response", "HTTP/1.x 200 OK\r\n\r\n", "INVALID_VERSION"},
 	}
