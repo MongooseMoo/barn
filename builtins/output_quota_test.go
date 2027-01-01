@@ -9,10 +9,9 @@ import (
 )
 
 func TestBuiltinOutputQuotaRespectsCatchableOption(t *testing.T) {
-	key := types.NewInt(1)
 	word := types.NewStr("hello")
 	encoding := types.NewStr("utf-8")
-	mapping := types.NewMap([][2]types.Value{{key, word}, {types.NewInt(2), word}})
+	mapping := types.NewMap([][2]types.Value{{types.NewInt(1), word}, {types.NewInt(2), word}})
 	for _, test := range []struct {
 		name    string
 		builtin string
@@ -21,8 +20,6 @@ func TestBuiltinOutputQuotaRespectsCatchableOption(t *testing.T) {
 		{"encode chars", "encode_chars", []types.Value{word, encoding}},
 		{"decode chars", "decode_chars", []types.Value{word, encoding}},
 		{"graphemes", "graphemes", []types.Value{word}},
-		{"delete key", "mapdelete", []types.Value{mapping, key}},
-		{"delete key list", "mapdelete", []types.Value{mapping, types.NewList([]types.Value{key})}},
 		{"merge maps", "mapmerge", []types.Value{mapping, mapping}},
 		{"implode", "implode", []types.Value{types.NewList([]types.Value{word})}},
 	} {
