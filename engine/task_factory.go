@@ -212,6 +212,9 @@ type serverHookOptions struct {
 	system, login bool
 	onStart       func(int64)
 	onComplete    func(types.Result)
+	// reports is the task whose run the hook reports. Toast runs the hook as
+	// that task: it has the same number and task_local() value.
+	reports *Task
 }
 
 func (s *Runtime) escapeServerHookArguments(args []types.Value) {
@@ -251,9 +254,20 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	if len(diagnostics) > 0 {
 		return nil, types.Result{}, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
 	}
-	taskID := s.newTaskID()
+	reports := options.reports
+	var taskID int64
+	if reports != nil && s.giveUpTaskNumber(reports) {
+		taskID = reports.ID
+	} else {
+		taskID = s.newTaskID()
+	}
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
+	if reports != nil {
+		local := reports.GetTaskLocal()
+		s.store.MarkFinalizersEscaped(local)
+		t.SetTaskLocal(local)
+	}
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
 	t.Programmer = verb.Owner

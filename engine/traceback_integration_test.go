@@ -377,7 +377,7 @@ func TestUncaughtReportingUsesStructuredExceptionReason(t *testing.T) {
 				tracebacks++
 			})
 			records := captureRecords(t, func() {
-				s.reportUncaughtException(eval, nil, result, 0, 0)
+				s.reportUncaughtException(eval, nil, result, 0, 0, lagReport{}, false)
 			})
 
 			readArgs := func(name string) []types.Value {

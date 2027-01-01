@@ -26,6 +26,7 @@ type lagInvocation struct {
 	programmer types.ObjID
 	receiver   types.ObjID // Toast activation.recv
 	resumed    bool        // the slice continues a suspended VM
+	eval       bool        // the activation is an eval()
 }
 
 func (info *lagInvocation) capture(frame *vm.StackFrame, programmer types.ObjID) {
@@ -37,6 +38,7 @@ func (info *lagInvocation) capture(frame *vm.StackFrame, programmer types.ObjID)
 			info.verb = frame.Verb
 		}
 		info.invoked = frame.Verb
+		info.eval = frame.IsEvalFrame
 		info.player = frame.Player
 		info.programmer = programmer
 		// Barn's frame.This is the object the verb was looked up on: the
@@ -55,6 +57,9 @@ func (info *lagInvocation) capture(frame *vm.StackFrame, programmer types.ObjID)
 
 // fullVerb is the verb's whole names string (Toast activation.verbname).
 func (info *lagInvocation) fullVerb() string {
+	if info.eval {
+		return "Input to EVAL"
+	}
 	if len(info.names) > 0 {
 		return strings.Join(info.names, " ")
 	}
@@ -89,9 +94,16 @@ func (s *Runtime) recordFinishedTask(t *Task, result types.Result, elapsed time.
 	}, limit)
 }
 
-func (s *Runtime) reportLaggingTask(t *Task, scope *admission.Scope, result types.Result, elapsed time.Duration, info lagInvocation) {
+// lagReport is what the report of a lagging run leaves behind: whether
+// #0:handle_lagging_task ran, and the hook its own failure calls for, if any.
+type lagReport struct {
+	hookRan bool
+	hook    string
+}
+
+func (s *Runtime) reportLaggingTask(t *Task, scope *admission.Scope, result types.Result, elapsed time.Duration, info lagInvocation) lagReport {
 	if elapsed < 100*time.Millisecond {
-		return
+		return lagReport{}
 	}
 	threshold := 5.0
 	tx := s.store.DirectTxn()
@@ -99,12 +111,12 @@ func (s *Runtime) reportLaggingTask(t *Task, scope *admission.Scope, result type
 		threshold = option.Float()
 	}
 	if !(threshold >= 0.1 && elapsed.Seconds() >= threshold) {
-		return
+		return lagReport{}
 	}
 	name := info.fullVerb()
 	slog.Warn("LAG", slog.Float64("seconds", elapsed.Seconds()), slog.Int64("object", int64(info.definer)), slog.String("verb", name))
-	if _, _, err := tx.FindCallableVerb(0, "handle_lagging_task"); err != nil {
-		return
+	if _, _, err := tx.FindCallableVerb(0, laggingTaskHook); err != nil {
+		return lagReport{}
 	}
 	var payload types.Value
 	if result.Flow == types.FlowException || result.Flow == types.FlowSuspend {
@@ -121,8 +133,14 @@ func (s *Runtime) reportLaggingTask(t *Task, scope *admission.Scope, result type
 		nothing := types.NewObj(types.ObjNothing)
 		payload = types.NewList([]types.Value{nothing, types.NewStr(name), nothing, types.NewObj(info.definer), nothing, nothing})
 	}
-	_, err := s.runServerVerbTask(0, "handle_lagging_task", []types.Value{payload, types.NewFloat(elapsed.Seconds())}, t.Owner, "", nil, scope, true)
+	hook, answer, err := s.launchServerVerbTask(0, laggingTaskHook, []types.Value{payload, types.NewFloat(elapsed.Seconds())}, t.Owner, "",
+		serverHookOptions{scope: scope, system: true, reports: t})
 	if err != nil {
 		slog.Warn("lag callback failed", slog.Any("err", err))
+		return lagReport{}
 	}
+	if answer.Flow == types.FlowException {
+		return lagReport{hookRan: true, hook: hook.errorHook}
+	}
+	return lagReport{hookRan: true}
 }
