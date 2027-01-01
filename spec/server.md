@@ -297,19 +297,20 @@ listener options:
 | `certificate` | STR | `tls`, `wss` | TLS certificate file path |
 | `key` | STR | `tls`, `wss` | TLS private key file path |
 | `print-messages` | INT | all | Whether listener connect/full/refuse messages are printed |
+| `interface` | STR | `tcp`, `tls` | Bind address. Non-strings are ignored. An empty string raises E_QUOTA. |
+| `ipv6` | ANY | all | A true value selects IPv6. |
 
 The canonical listener descriptor is:
 
 | Protocol | Descriptor Returned by `listen()` |
 |----------|-----------------------------------|
 | `tcp` | INT port |
-| `tls` | MAP with `protocol` and `port` |
+| `tls` | INT port |
 | `ws` | MAP with `protocol`, `port`, and `path` |
 | `wss` | MAP with `protocol`, `port`, and `path` |
 
-The canonical descriptor identifies exactly one listener. `unlisten()` accepts
-the canonical descriptor. For compatibility, `unlisten(port)` means
-`unlisten(["protocol" -> "tcp", "port" -> port])`.
+`unlisten(port)` removes the IPv4 TCP or TLS listener on that port. Use
+`unlisten(port, 1)` for IPv6. WebSocket listeners retain their map descriptors.
 
 `listeners([find])` returns a list of maps with these fields for every protocol:
 

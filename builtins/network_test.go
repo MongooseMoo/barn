@@ -817,11 +817,7 @@ func TestListenBuildsIPv6ListenerSpec(t *testing.T) {
 	if res.IsError() {
 		t.Fatalf("unexpected error: %v", res.Error)
 	}
-	if res.Val.Type() != types.TYPE_MAP {
-		t.Fatalf("got %T, want descriptor map", res.Val)
-	}
-	ipv6, _ := res.Val.MapGet(types.NewStr("ipv6"))
-	if ipv6.Int() != 1 || !manager.added.IPv6 {
+	if res.Val.Type() != types.TYPE_INT || res.Val.Int() != 8888 || !manager.added.IPv6 {
 		t.Fatalf("unexpected ipv6 descriptor/spec: %s %+v", res.Val.String(), manager.added)
 	}
 }
@@ -845,14 +841,12 @@ func TestListenBuildsTLSListenerSpec(t *testing.T) {
 	if res.IsError() {
 		t.Fatalf("unexpected error: %v", res.Error)
 	}
-	if res.Val.Type() != types.TYPE_MAP {
-		t.Fatalf("got %T, want descriptor map", res.Val)
+	if res.Val.Type() != types.TYPE_INT || res.Val.Int() != 8889 {
+		t.Fatalf("unexpected port: %s", res.Val.String())
 	}
-	desc := res.Val
-	protocol, _ := desc.MapGet(types.NewStr("protocol"))
-	port, _ := desc.MapGet(types.NewStr("port"))
-	if protocol.Str() != string(listener.ProtocolTLS) || port.Int() != 8889 {
-		t.Fatalf("unexpected descriptor: %s", desc.String())
+	manager.infos = []listener.Info{{Port: 8889, Protocol: listener.ProtocolTLS}}
+	if got := builtinUnlisten(ctx, []types.Value{res.Val}); got.IsError() || manager.removed.Protocol != listener.ProtocolTLS {
+		t.Fatalf("unlisten returned %v, removed %+v", got, manager.removed)
 	}
 	if manager.added.Protocol != listener.ProtocolTLS ||
 		manager.added.TLSCertificatePath != "server.crt" ||
