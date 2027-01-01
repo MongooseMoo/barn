@@ -27,9 +27,11 @@ checkout:
 
 These paths are relative to `/root/src/toaststunt` at the recorded source SHA.
 The stock oracle is now ToastStunt 2.8.0_7, upstream commit
-`03af4fa2b53b418999f03566b646ee42bc7ea647`, plus the fix for loading tasks suspended
-inside `create()`, `recycle()` and `move()` (lisdude/toaststunt#122): commit
-`8efc1fc4a86b1f2fea5267c98c3046a8cce85795` of MongooseMoo/toaststunt
+`03af4fa2b53b418999f03566b646ee42bc7ea647`, plus the fixes for loading tasks suspended
+inside `create()`, `recycle()` and `move()` (lisdude/toaststunt#122 and, for
+anonymous objects, d756bd1) and inside a WAIF's `:_index` and `:_set_index`
+(lisdude/toaststunt#130): commit
+`681328f6bc826064dafac3d4b4cfda393837153f` of MongooseMoo/toaststunt
 (`profiles/toast/stock-wsl-testdb.json`). The `file:line` citations below are
 to upstream `origin/master`, which contains the upstream commit, and every
 cited line is the same at both.

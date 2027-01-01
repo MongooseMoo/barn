@@ -347,6 +347,11 @@ func (database *Database) readNativeBuiltinFor(r *bufio.Reader, name string, dep
 			return nil, fmt.Errorf("read %s bi_func data: %w", name, err)
 		}
 		saved.State = line
+		if name != "move" {
+			if id, ok := anonymousState(line); ok {
+				saved.Anonymous = database.anonymousValue(id)
+			}
+		}
 	case "call_function":
 		line, err := readLine(r)
 		if err != nil {

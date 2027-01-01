@@ -44,10 +44,9 @@ not been run.
    one line per task it left out, then the counts, and exits 0:
 
    ```
-   read: 0 queued, 13 suspended or interrupted tasks, 0 connections
-   omitted task 18: #-1:, this #-1: frame 1 (#4:initialize): create: no Toast form for a create, recreate or recycle continuation of an anonymous object
-   ...
-   wrote back.db.new: 0 queued, 6 suspended or interrupted tasks, 0 connections, 7 tasks omitted for Toast
+   read: 0 queued, 20 suspended or interrupted tasks, 0 connections
+   omitted task 42: #-1:, this #-1: frame 2 (#11:pp): result local 1 does not match its caller's indexed assignment
+   wrote back.db.new: 0 queued, 19 suspended or interrupted tasks, 0 connections, 1 tasks omitted for Toast
    ```
 
    Each line names the task id, the verb (`#object:name`, `#-1:` for an eval
@@ -62,10 +61,13 @@ not been run.
    ```
 
 3. **Start Toast on the copy** with a build of the `mongoose` branch at
-   `b9feffe652680a0010111232e554f09cd6d86b7b` or later
-   (MongooseMoo/toaststunt#28). An older build, `1a5957f` included, overruns
-   its stack when it loads a task suspended inside `recycle()` and does not
-   finish `create()`, `recreate()` or `recycle()` correctly after the load:
+   `15a0779c634159ab3c7ab1f28cbe421b6e1a548e` or later
+   (MongooseMoo/toaststunt#30). Older builds do not hold every task Barn
+   writes: before #30, `b9feffe` included, Toast refuses the whole file when a
+   task is suspended in a WAIF's `:_index` or `:_set_index`, and does not
+   finish `create()` or `recycle()` of an anonymous object correctly after the
+   load. Before #28, `1a5957f` included, it also overruns its stack when it
+   loads a task suspended inside `recycle()`:
 
    ```
    moo back.db.new toast-out.db PORT
@@ -76,15 +78,18 @@ not been run.
 A task is left out when Barn cannot write its frames in Toast's form
 (`vm.ExportNativeSnapshot`, `compiler.ExportNativeFrame`). Toast reads every
 saved frame as its own and stops the whole load at the first one it cannot
-read. Reasons that a test has produced (`internal/dbtool/toast_loadable_test.go`):
+read. No task suspended by MOO source is known to be left out now: each of the 19
+ways to suspend in `internal/dbtool/toast_loadable_test.go` is written in
+Toast's form. The test makes its one left-out task by hand.
 
-- A task suspended inside a verb that `create()`, `recreate()` or `recycle()`
-  called on an anonymous object (`initialize`, the object's `recycle`),
-  directly or through `call_function`: `ErrToastLosesObjectContinuation`.
-  Toast's form holds only an object number. For a numbered object the task is
-  written in Toast's form (issue #981).
-- A task suspended in a WAIF's `_set_index` verb (`w[i] = v`):
-  "instruction position N is not paused at a call".
+Two kinds were left out until Toast could load them (MongooseMoo/toaststunt#30):
+
+- A task suspended inside a verb that `create()` or `recycle()` called on an
+  anonymous object. Toast saves which object it is as -1000 less one more than
+  the object's number in the file, and marks an object being recycled with the
+  flag 1024. Barn writes both (`db/format/anonymous_state.go`).
+- A task suspended in a WAIF's `:_index` or `:_set_index` verb (`w[i]`,
+  `w[i] = v`).
 
 A call whose variables Toast holds unbound depend on the path into its block
 (a jump lands between an `OP_PUSH_CLEAR` and the call) was refused until
@@ -95,21 +100,28 @@ The live Mongoose world's 2026-12-06T0050 dump held one such task; Toast
 loads Barn's checkpoint of it.
 
 Other refusals exist in `compiler/native_export.go` and `vm/persistence.go`
-(builtin continuations with no Toast form, operand stacks Barn no longer
-holds, a stack over Toast's `max_stack`, and others) that no test has produced
-yet.
+(operand stacks Barn no longer holds, a stack over Toast's `max_stack`, and
+others) that no test has produced from MOO source.
 
 A left-out task is gone on Toast: it does not resume, and whatever it would
 have done after its suspension does not happen. The objects it created or was
-recycling stay as they were at the checkpoint (an anonymous object whose
-`recycle` verb was suspended is still valid).
+recycling stay as they were at the checkpoint.
 
 Queued (forked, not yet started) tasks are written as source and always kept.
 
 ## What was verified
 
-All runs on the workstation's WSL Debian, recorded in
-`agent-notes/fix-toast-loadable-copy.md`:
+Through the managed conformance harness, on the workstation's WSL Debian:
+
+- `suspended_waif_index_checkpoint` and `suspended_anonymous_lifecycle_checkpoint`
+  (`tests/mongoose-conformance/server/`) start four tasks each and restart.
+  Every task finishes with the right result when Barn saves and Toast resumes,
+  when Toast saves and Barn resumes, and when Toast does both, on the stock pin
+  (`681328f6`) and on a `mongoose` build with #30. `1a5957f` fails both on
+  Barn's files.
+
+Earlier runs, recorded in `agent-notes/fix-toast-loadable-copy.md`, from when
+Barn wrote more tasks in its own form:
 
 - A Barn-written file holding 13 suspended tasks (6 in Toast's form, 7 in
   Barn's: path-dependent clear, `create`, `call_function("create")`,
@@ -137,10 +149,10 @@ All runs on the workstation's WSL Debian, recorded in
   task omitted for each.
 
 - The nightly `ToastReadsBarnDatabase` job also converts a fixed Barn-written
-  fixture. This exercises path-dependent variable clearing, WAIF indexed
-  assignment, and suspended `create`, `recreate`, and `recycle` callbacks,
-  directly and through `call_function`. It checks each omitted task and
-  reason against the fixture test, compares the source world's records with
+  fixture. This exercises path-dependent variable clearing, WAIF index reads
+  and assignments, and suspended `create`, `recreate`, and `recycle` callbacks,
+  directly and through `call_function`, for numbered and
+  anonymous objects. It checks each omitted task and reason against the fixture test, compares the source world's records with
   the converted world loaded by Toast, and checks that Toast loads the
   remaining task count.
 

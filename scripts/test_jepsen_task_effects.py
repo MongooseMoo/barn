@@ -14,18 +14,16 @@ SETUP = {"programmer": PROGRAMMER, "object": OBJECT, "anon_parent": 42, "waif_cl
 TASKS = [{"kind": kind, "token": 1000100 + index, "tid": 500 + index} for index, kind in enumerate(jc.TASK_KINDS)]
 
 
-# Excerpt of a Barn-written checkpoint (CI run 42974481407, gen-001/input.db,
-# suspended task 943's header and its first frame's program identity),
-# repeated for task 507 with a second frame's builtin-layout hex after it.
-FINGERPRINT = "a6ced4e1ca08e5597e8b1636ff5c9f66e1e7197f527934675ec200c28e7bef5a"
-LAYOUT_HEX = "7610940166d76da17496cc16cb010e1627fcb29d285175ecefdf9a65ff14a0d9"
+# The lines of a Barn-written checkpoint around a task suspended in the
+# :initialize its create() called on an anonymous object, numbered 13 in the file.
+STATE = "bf_create data: oid = -1014"
 
 
-def task_section(tid):
+def task_section(tid, state=STATE):
     return "\n".join([f"1794383217 {tid} 0", "0", "10", "0", "2 -1 0 50", "language version 17", "fork tid (0)",
                       "this:(args[1])(@listdelete(args, 1));", "endfork", "suspend(0);", "return tid;", ".",
-                      "3 variables", "tid", "0", str(tid), "spawn", "4", "20", "2", "__barn_vm_frame_v2", "4", "3",
-                      "0", "1", "4", "0", "2", FINGERPRINT, "4", "2", "values_body", "2", LAYOUT_HEX])
+                      "3 variables", "tid", "0", str(tid), "0 rt_stack slots in use", "-111", "2", "initialize",
+                      "initialize", "6", "9 2 8", "create", *([state] if state else [])])
 
 
 FIXTURE_TASKS = "\n".join(["0 queued tasks", "2 suspended tasks", task_section(943), task_section(507),
@@ -33,32 +31,29 @@ FIXTURE_TASKS = "\n".join(["0 queued tasks", "2 suspended tasks", task_section(9
 
 
 class InvalidateTests(unittest.TestCase):
-    def test_flips_only_the_named_tasks_first_fingerprint(self):
-        text, line = jc.invalidate_task_fingerprint(FIXTURE_TASKS, 507)
+    def test_changes_only_the_named_tasks_object(self):
+        text, line = jc.invalidate_task_object(FIXTURE_TASKS, 507)
         before, after = FIXTURE_TASKS.split("\n"), text.split("\n")
         changed = [index for index, (old, new) in enumerate(zip(before, after)) if old != new]
         self.assertEqual(changed, [line - 1])
-        self.assertEqual(before[line - 1], FINGERPRINT)
-        self.assertEqual(after[line - 1], "0" + FINGERPRINT[1:])
+        self.assertEqual(before[line - 1], STATE)
+        self.assertEqual(after[line - 1], f"bf_create data: oid = {jc.STALE_OBJECT_ADDRESS}")
         self.assertGreater(line - 1, before.index("1794383217 507 0"))
 
-    def test_refuses_a_toast_form_task_without_touching_a_later_task(self):
-        # Task 507 is in Toast's frame form (no fingerprint); task 943 after it
-        # is in Barn's form. The search must stop at 943's header and raise,
-        # never flip 943's fingerprint.
-        toast_form = "\n".join(["1794383217 507 0", "0", "10", "0", "0 0 0 5", "language version 17",
-                                "suspend(100);", ".", "1 variables", "x", "0", "1", "0 rt_stack slots in use",
-                                "-111", "1", "0", "0", "0", "0 0 6", "7 1 0"])
-        text = "\n".join(["0 queued tasks", "2 suspended tasks", toast_form, task_section(943),
-                          "0 interrupted tasks", ""])
-        with self.assertRaises(ValueError):
-            jc.invalidate_task_fingerprint(text, 507)
+    def test_refuses_another_task_without_touching_a_later_one(self):
+        # Task 507 creates nothing, or a numbered object; task 943 after it
+        # creates an anonymous one. The search must stop at 943's header.
+        for state in (None, "bf_create data: oid = 13"):
+            text = "\n".join(["0 queued tasks", "2 suspended tasks", task_section(507, state), task_section(943),
+                              "0 interrupted tasks", ""])
+            with self.assertRaises(ValueError):
+                jc.invalidate_task_object(text, 507)
 
     def test_refuses_a_missing_task_or_section(self):
         with self.assertRaises(ValueError):
-            jc.invalidate_task_fingerprint(FIXTURE_TASKS, 999)
+            jc.invalidate_task_object(FIXTURE_TASKS, 999)
         with self.assertRaises(ValueError):
-            jc.invalidate_task_fingerprint("0 queued tasks\n", 507)
+            jc.invalidate_task_object("0 queued tasks\n", 507)
 
 
 def layout_with_effects():

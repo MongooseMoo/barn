@@ -1,0 +1,62 @@
+name: suspended_anonymous_lifecycle_checkpoint
+description: Tasks suspended in the initialize or recycle verb that create() or recycle() called on an anonymous object resume after restart; create() returns that object and recycle() finishes recycling it.
+requires:
+  builtins: [create, recycle, call_function, valid, add_property, delete_property, add_verb, delete_verb, set_verb_code, verbs, suspend, dump_database]
+  config: [managed_server]
+  features: [anonymous]
+tests:
+  - name: suspended_anonymous_lifecycle_checkpoint_roundtrip
+    permission: wizard
+    timeout_ms: 30000
+    steps:
+      - run: |
+          o = create($nothing);
+          add_property(#1, "conformance_suspended_anonymous", o, {player, ""});
+          p = create($nothing);
+          add_property(o, "born", p, {player, ""});
+          add_property(p, "driver", o, {player, ""});
+          add_property(p, "name_tag", "", {player, ""});
+          q = create($nothing);
+          add_property(o, "dying", q, {player, ""});
+          add_property(q, "driver", o, {player, ""});
+          add_property(q, "name_tag", "", {player, ""});
+          add_property(o, "entered", 0, {player, ""});
+          add_property(o, "results", {0, 0, 0, 0}, {player, ""});
+          for spec in ({{p, "initialize", {"this.name_tag = args[1];", "this.driver.entered = this.driver.entered + 1;", "suspend(20);", "this.name_tag = this.name_tag + \" woke\";"}}, {q, "recycle", {"this.driver.entered = this.driver.entered + 1;", "suspend(20);", "this.driver.results[this.name_tag == \"direct\" ? 3 | 4] = {typeof(this) == ANON, this.name_tag};"}}, {o, "make", {"a = create(this.born, 1, {\"direct\"});", "this.results[1] = {typeof(a) == ANON, valid(a), a.name_tag};"}}, {o, "make_call", {"a = call_function(\"create\", this.born, 1, {\"called\"});", "this.results[2] = {typeof(a) == ANON, valid(a), a.name_tag};"}}, {o, "drop", {"a = create(this.dying, 1);", "a.name_tag = \"direct\";", "r = recycle(a);", "this.results[3] = {@this.results[3], r, valid(a)};"}}, {o, "drop_call", {"a = create(this.dying, 1);", "a.name_tag = \"called\";", "r = call_function(\"recycle\", a);", "this.results[4] = {@this.results[4], r, valid(a)};"}}})
+            {where, name, code} = spec;
+            add_verb(where, {player, "xd", name}, {"this", "none", "this"});
+            errors = set_verb_code(where, name, code);
+            if (errors) raise(E_INVARG, name, errors); endif
+          endfor
+          fork (0) o:make(); endfork
+          fork (0) o:make_call(); endfork
+          fork (0) o:drop(); endfork
+          fork (0) o:drop_call(); endfork
+          return 0;
+        expect:
+          value: 0
+      - wait: 500
+      - run: |
+          o = #1.conformance_suspended_anonymous;
+          return {o.entered, o.results};
+        expect:
+          value: [4, [0, 0, 0, 0]]
+      - run: "return dump_database();"
+        expect:
+          value: 0
+      - wait: 8000
+      - restart_server:
+          wait_ms: 300
+          checkpoint_timeout_ms: 5000
+      - wait: 14000
+      - run: |
+          o = #1.conformance_suspended_anonymous;
+          return {o.entered, o.results};
+        expect:
+          value: [4, [[1, 1, "direct woke"], [1, 1, "called woke"], [1, "direct", 0, 0], [1, "called", 0, 0]]]
+    cleanup:
+      - run: |
+          o = #1.conformance_suspended_anonymous;
+          delete_property(#1, "conformance_suspended_anonymous");
+          for x in ({o.born, o.dying, o}) while (verbs(x)) delete_verb(x, 1); endwhile recycle(x); endfor
+          return 0;

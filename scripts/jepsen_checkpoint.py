@@ -71,6 +71,7 @@ import json
 import os
 import platform
 import random
+import re
 import select
 import shutil
 import socket
@@ -924,10 +925,8 @@ TASK_VERBS = {
                           "a == held[2], a.tok, typeof(w), w == w2, w == held[3], w.tok, toint(task_perms())});"]),
     "edit_body": ("p", [f"v = suspend({HOLD_SECONDS});", "this:record(args[1], {\"edit\", \"old\", v});"]),
     "cancel_body": ("p", [f"v = suspend({HOLD_SECONDS});", "this:record(args[1], {\"cancel\", \"ran\", v});"]),
-    # The task whose saved program the harness invalidates once (invalidate_task_fingerprint).
-    # It suspends in the :initialize its create() calls on an anonymous object,
-    # a continuation Toast has no form for (vm ErrToastLosesObjectContinuation),
-    # so Barn writes it in its own form, the only form with a program fingerprint.
+    # The task whose saved state the harness invalidates once (invalidate_task_object).
+    # It suspends in the :initialize its create() calls on an anonymous object.
     "invalid_body": ("p", ["c = create(this, 1);", "this:record(args[1], {\"invalid\", c.woke});"]),
     "initialize": ("p", [f"this.woke = suspend({HOLD_SECONDS});"]),
     "recycle_body": ("p", ["h = args[2];", f"v = suspend({HOLD_SECONDS});",
@@ -1034,29 +1033,28 @@ class Receiver:
             self.thread.join(5)
 
 
-DROPPED_TASK_MESSAGE = "dropped suspended task: saved program does not match its source"
+DROPPED_TASK_MESSAGE = ("dropped suspended task: Toast create/recreate/recycle continuation "
+                        "of an anonymous object (#981)")
+STALE_OBJECT_ADDRESS = 0x7F0000001000  # what invalidate_task_object saves as the object
 # internal/isolationprobe FaultFiredMessage: an elle-build fault let through
 # something the protection it removes would have refused. Field "fault" names it.
 FAULT_FIRED_MESSAGE = "isolation fault fired"
 
 
-def invalidate_task_fingerprint(text, tid):
-    """Flip one hex digit of suspended task tid's first saved program fingerprint.
+def invalidate_task_object(text, tid):
+    """Make suspended task tid name the object it is creating the way an older
+    Toast did, by the object's memory address.
 
-    In a Barn-written checkpoint the task section starts with the line
-    "<start> <tid> <wake value...>" after "N suspended tasks". A task Toast's
-    frame form can hold is written in that form, which saves only source and
-    has no fingerprint; tid must be a task Barn writes in its own form
-    (invalid_body suspends in its create()'s :initialize for that). There each saved
-    frame's program identity list ends with its 64-hex-digit fingerprint,
-    which precedes that frame's builtin-layout hex (db/format/writer_vm.go
-    programIdentityValue). The first 64-hex line in tid's own section is
-    therefore the first frame's fingerprint. The section ends at the next
-    task's header or "N interrupted tasks"; one checkpoint may mix both
-    forms, so a Toast-form tid raises rather than flipping a later task's
-    fingerprint. Barn's loader recompiles the frame's source, finds the
-    fingerprint different and drops only that task (engine/task_load.go
-    LoadSuspendedTasks). Returns (new text, line number).
+    The task section starts with the line "<start> <tid> <wake value...>" after
+    "N suspended tasks". tid must be suspended in the :initialize its create()
+    calls on an anonymous object (invalid_body): its saved frame then ends with
+    "bf_create data: oid = N", N being -1000 less one more than the object's
+    number in the file (db/format/anonymous_state.go). Toast before
+    lisdude/toaststunt d756bd1 wrote the object's address there, a positive
+    number that names nothing after a restart. Barn's loader drops only that
+    task (engine/task_load.go LoadSuspendedTasks). The section ends at the next
+    task's header or "N interrupted tasks", so a tid with no such line raises
+    rather than changing a later task. Returns (new text, line number).
 
     A task header is exactly three integers, the first a start time in Unix
     seconds (writeSuspendedTask); a later line is taken as the next header
@@ -1083,12 +1081,10 @@ def invalidate_task_fingerprint(text, tid):
                 or ((fields := header_fields(lines[index])) is not None and fields[1] != tid
                     and abs(fields[0] - started) <= 86400)), len(lines))
     target = next((index for index in range(header + 1, end)
-                   if len(lines[index]) == 64 and all(c in "0123456789abcdef" for c in lines[index])), None)
+                   if re.fullmatch(r"bf_create data: oid = -[0-9]{4,}", lines[index])), None)
     if target is None:
-        raise ValueError(f"suspended task {tid} has no saved program fingerprint in its own section "
-                         "(it is in Toast's frame form)")
-    line = lines[target]
-    lines[target] = ("1" if line[0] == "0" else "0") + line[1:]
+        raise ValueError(f"suspended task {tid} is not creating an anonymous object in its own section")
+    lines[target] = f"bf_create data: oid = {STALE_OBJECT_ADDRESS}"
     return "\n".join(lines), target + 1
 
 
@@ -1853,8 +1849,8 @@ class Campaign:
         return {"checkpointed": generation, "generation": self.launch("checkpoint")}
 
     def invalidate(self, generation):
-        """Once per campaign: copy the verified database, flip the saved program
-        fingerprint of the latest plant's "invalid" task, and make that copy the launch source.
+        """Once per campaign: copy the verified database, make the latest
+        plant's "invalid" task name its object as an older Toast did, and make that copy the launch source.
         Barn must drop exactly that task and restore the rest (plan section 4:
         a deliberately invalid task is not a lost valid task)."""
         plant = self.plants[-1]
@@ -1864,7 +1860,7 @@ class Campaign:
         database = directory / "input.db"
         # Bytes throughout: no newline translation inside saved strings.
         original = Path(self.source["database"]).read_bytes().decode("utf-8", "surrogateescape")
-        text, line = invalidate_task_fingerprint(original, task["tid"])
+        text, line = invalidate_task_object(original, task["tid"])
         database.write_bytes(text.encode("utf-8", "surrogateescape"))
         digest = barn_process.bench.sha256_file(database)
         before = dict(self.source)

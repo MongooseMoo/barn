@@ -57,6 +57,9 @@ type Writer struct {
 	suspendedTasks    []task.Snapshot
 	interruptedTasks  []task.Snapshot
 	activeConnections []ActiveConnection
+	// recycling holds the numbers of the anonymous objects a saved task is
+	// recycling. See recyclingAnonymous.
+	recycling map[types.ObjID]struct{}
 }
 
 // checkpointBufferSize batches file I/O and accommodates ordinary long

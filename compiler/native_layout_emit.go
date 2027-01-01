@@ -321,6 +321,12 @@ func (s *nativeVector) call(node ir.Node, consumed, bytes int) {
 	}
 	s.continuations = append(s.continuations, NativeContinuation{Node: node, PC: s.rawSize, Stack: append([]NativeValueOrigin(nil), s.stack...), Controls: controls})
 }
+
+// storeIndex emits the OP_INDEXSET of target in an assignment of assigned.
+func (s *nativeVector) storeIndex(target *ir.IndexTarget, assigned ir.Expr) {
+	s.call(target, 3, 1)
+	s.continuations[len(s.continuations)-1].Assigned = assigned
+}
 func nativeRefWidth(value int) int {
 	if value <= 256 {
 		return 1

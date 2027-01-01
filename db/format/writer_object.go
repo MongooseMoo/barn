@@ -89,7 +89,11 @@ func (w *Writer) writeObject(obj *store.SnapshotObject) error {
 	}
 
 	// Flags
-	if err := w.writeInt(int(obj.Flags)); err != nil {
+	flags := obj.Flags
+	if _, recycling := w.recycling[obj.ID]; recycling && obj.Anonymous {
+		flags = flags.Set(store.FlagRecycled)
+	}
+	if err := w.writeInt(int(flags)); err != nil {
 		return err
 	}
 

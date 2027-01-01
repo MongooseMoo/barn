@@ -33,7 +33,7 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	case frame.BuiltinPC != 0 || frame.MoveContinuation != nil || frame.RecycleContinuation != nil:
 		return frame, 0, fmt.Errorf("builtin continuation has no Toast form")
 	case frame.ReturnLocal != 0:
-		return frame, 0, fmt.Errorf("WAIF setter result local has no Toast form")
+		return frame, 0, fmt.Errorf("WAIF setter result local is the caller's continuation")
 	}
 	resolved, err := c.nativeCallSite(&frame.Program, frame.IP)
 	if err != nil {
@@ -41,7 +41,7 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	}
 	compiled, lower, importing := resolved.compiled, resolved.lower, resolved.importing
 	described, offset, outer := resolved.described, resolved.offset, resolved.outer
-	node, site, siteVector := resolved.node, resolved.site, resolved.siteVector
+	site, siteVector := resolved.site, resolved.siteVector
 	layout, languageVersion := resolved.layout, resolved.languageVersion
 	// A call reached both with and without a variable unbound by Toast's
 	// OP_PUSH_CLEAR (site.ClearUnknown, with Cleared empty) is written with
@@ -52,7 +52,7 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	// the call to that store without reading it. Barn holds its value on both.
 
 	// What Barn holds, by the Toast origin it was computed from.
-	barn := importing.calls[node]
+	barn := importing.calls[site.key()]
 	held := len(frame.Stack)
 	if top {
 		held-- // the yielded builtin's resume-value slot
@@ -138,17 +138,25 @@ func (c *Compiler) ExportNativeFrame(frame task.VMFrameSnapshot, top bool) (task
 	exported.ExceptStack = nil
 	// Toast's error pc is where the instruction it is executing starts
 	// (execute.cc next_opcode: error_bv = bv): OP_BI_FUNC_CALL and its one-byte
-	// function number, or the one-byte OP_CALL_VERB.
+	// function number, or the one-byte OP_CALL_VERB, OP_REF, OP_PUSH_REF or
+	// OP_INDEXSET.
 	errorPC := site.PC - 1
-	if _, builtin := node.(*ir.BuiltinCallExpr); builtin {
+	if _, builtin := site.Node.(*ir.BuiltinCallExpr); builtin {
 		errorPC = site.PC - 2
+	}
+	temporary := types.Unbound
+	if site.Assigned != nil {
+		temporary, err = nativeOperand(NativeValueOrigin{Kind: NativeExpression, Node: site.Assigned}, values)
+		if err != nil {
+			return frame, 0, err
+		}
 	}
 	exported.Native = &task.NativeFrameSnapshot{
 		LanguageVersion: languageVersion,
 		ErrorPC:         errorPC,
 		OperandTypes:    operandTypes,
 		Sentinel:        types.NewInt(-111),
-		Temporary:       types.Unbound,
+		Temporary:       temporary,
 	}
 	return exported, site.Vector, nil
 }
@@ -376,7 +384,6 @@ type nativeCallSiteResult struct {
 	lower               *lowerer
 	importing           *barnImportLayout
 	offset, outer       int
-	node                ir.Node
 	site                *NativeContinuation
 	siteVector          *NativeVectorLayout
 	layout              *NativeProgramLayout
@@ -436,24 +443,24 @@ func (c *Compiler) nativeCallSiteWithLowering(program *bytecode.Program, ip int,
 		return nil, errNativeProgramLayoutMismatch
 	}
 
-	var node ir.Node
+	var called nativeSiteKey
 	for candidate, call := range importing.calls {
 		if call.IP != offset+ip {
 			continue
 		}
-		if node != nil {
+		if called.node != nil {
 			return nil, fmt.Errorf("instruction position %d ends two calls", ip)
 		}
-		node = candidate
+		called = candidate
 	}
-	if node == nil {
+	if called.node == nil {
 		return nil, fmt.Errorf("instruction position %d is not paused at a call", ip)
 	}
 	var site *NativeContinuation
 	var siteVector *NativeVectorLayout
 	for index := range layout.Vectors {
 		for continuation := range layout.Vectors[index].Continuations {
-			if layout.Vectors[index].Continuations[continuation].Node == node {
+			if layout.Vectors[index].Continuations[continuation].key() == called {
 				site, siteVector = &layout.Vectors[index].Continuations[continuation], &layout.Vectors[index]
 			}
 		}
@@ -462,7 +469,7 @@ func (c *Compiler) nativeCallSiteWithLowering(program *bytecode.Program, ip int,
 		return nil, fmt.Errorf("call has no Toast continuation in the frame's vector")
 	}
 	return &nativeCallSiteResult{compiled: compiled, described: described, lower: lower, importing: importing,
-		offset: offset, outer: outer, node: node, site: site, siteVector: siteVector,
+		offset: offset, outer: outer, site: site, siteVector: siteVector,
 		layout: layout, languageVersion: languageVersion}, nil
 }
 

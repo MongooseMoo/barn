@@ -30,6 +30,7 @@ func checkpointSuspendedStartSeconds(snapshot task.Snapshot) int64 {
 // SetTaskSnapshots sets queued and suspended task snapshots for serialization.
 func (w *Writer) SetTaskSnapshots(queued, suspended []task.Snapshot) {
 	w.queuedTasks = append([]task.Snapshot(nil), queued...)
+	w.recycling = recyclingAnonymous(suspended)
 	w.suspendedTasks = w.suspendedTasks[:0]
 	w.interruptedTasks = w.interruptedTasks[:0]
 	for _, snapshot := range suspended {

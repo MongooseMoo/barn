@@ -134,6 +134,53 @@ func (c *lowerer) markHeldTarget(slot int, target ir.CollectionTarget) {
 	}
 }
 
+// markIndexRead describes the OP_PUSH_REF just emitted for target to the import
+// layout. Toast still holds the property the assignment writes back, every
+// index up to target's and every collection they index.
+func (c *lowerer) markIndexRead(target *ir.IndexTarget, baseVar int, writeback *propertyWriteback, indexVars, innerVars []int) {
+	if c.importLayout == nil {
+		return
+	}
+	c.importLayout.recordTarget(c, target, false, c.heldTargetLocals(baseVar, writeback, indexVars, innerVars))
+}
+
+// markIndexStore describes the OP_INDEX_SET just emitted for targets[level] to
+// the import layout. Toast has popped that target's collection and index, and
+// Barn reads neither again, except that keyed has OP_SET_PROP_KEYED read the
+// index. It only narrows a write to the entry the same transaction read, and
+// the task's transaction ended when it was suspended, so any value serves.
+func (c *lowerer) markIndexStore(targets []*ir.IndexTarget, level, baseVar int, writeback *propertyWriteback, indexVars, innerVars []int, keyed bool) {
+	if c.importLayout == nil {
+		return
+	}
+	if level == 0 {
+		baseVar = -1
+	}
+	live := c.heldTargetLocals(baseVar, writeback, indexVars[:level], innerVars[:max(level-1, 0)])
+	if keyed {
+		live[indexVars[level]] = barnImportValue{literal: types.NewInt(0), isLiteral: true}
+	}
+	c.importLayout.recordTarget(c, targets[level], true, live)
+}
+
+// heldTargetLocals are the values the import layout gives the temporaries of
+// one collection assignment. baseVar is left out when it is negative or, with
+// no writeback, the assigned variable's own slot.
+func (c *lowerer) heldTargetLocals(baseVar int, writeback *propertyWriteback, slots ...[]int) map[int]barnImportValue {
+	c.importLayout.flush(c)
+	held := slices.Concat(slots...)
+	if writeback != nil {
+		held = append(held, baseVar, writeback.objectVar, writeback.nameVar)
+	}
+	locals := make(map[int]barnImportValue, len(held))
+	for _, slot := range held {
+		if value, ok := c.importLayout.locals[slot]; ok {
+			locals[slot] = value
+		}
+	}
+	return locals
+}
+
 // enterCollectionAssign opens one index or range assignment and returns the
 // function that closes it. Sequential collection assignments have disjoint
 // temporary lifetimes, so they reuse slots; an assignment nested anywhere in
@@ -321,6 +368,7 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 			c.emit(bytecode.OP_GET_VAR)
 			c.emitLocal(indexVars[i])
 			c.emit(bytecode.OP_PUSH_REF) // tick-free, like Toast's
+			c.markIndexRead(targets[i], baseVar, writeback, indexVars[:i+1], intermediateVars[:i])
 			intermediateVars[i] = c.collectionAssignTemp("assignintermediate", i)
 			c.emitStoreLocal(intermediateVars[i])
 			c.markHeldTarget(intermediateVars[i], targets[i])
@@ -335,6 +383,7 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 	c.emit(bytecode.OP_GET_VAR)
 	c.emitLocal(indexVars[len(indexVars)-1])
 	c.emitCollectionIndexSet(collectionVar, baseVar, writeback)
+	c.markIndexStore(targets, len(targets)-1, baseVar, writeback, indexVars, intermediateVars, keyed)
 
 	for i := len(intermediateVars) - 1; i >= 0; i-- {
 		childVar := intermediateVars[i]
@@ -347,6 +396,7 @@ func (c *lowerer) compileIndexAssign(target *ir.IndexTarget, value ir.Expr) erro
 		c.emit(bytecode.OP_GET_VAR)
 		c.emitLocal(indexVars[i])
 		c.emitCollectionIndexSet(parentVar, baseVar, writeback)
+		c.markIndexStore(targets, i, baseVar, writeback, indexVars, intermediateVars, false)
 	}
 	if keyed {
 		// OP_SET_PROP_KEYED pops obj, key, value: the key rides between them.
@@ -436,6 +486,7 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 		c.emit(bytecode.OP_GET_VAR)
 		c.emitLocal(indexVars[i])
 		c.emit(bytecode.OP_PUSH_REF) // tick-free, like Toast's
+		c.markIndexRead(targets[i], baseVar, writeback, indexVars[:i+1], collectionVars[:i])
 		collectionVars[i] = c.collectionAssignTemp("nestedrangecollection", i)
 		c.emitStoreLocal(collectionVars[i])
 		c.markHeldTarget(collectionVars[i], targets[i])
@@ -476,6 +527,7 @@ func (c *lowerer) compileNestedRangeAssign(indexTarget *ir.IndexTarget, start, e
 		c.emit(bytecode.OP_GET_VAR)
 		c.emitLocal(indexVars[i])
 		c.emitCollectionIndexSet(parentVar, baseVar, writeback)
+		c.markIndexStore(targets, i, baseVar, writeback, indexVars, collectionVars, false)
 	}
 	c.emitCollectionWriteback(baseVar, writeback)
 	return nil

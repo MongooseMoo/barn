@@ -122,7 +122,13 @@ func (c *roundTripComparison) object(a, b *store.SnapshotObject, id types.ObjID)
 	if a.Name != b.Name {
 		return mismatch("name %q != %q", a.Name, b.Name)
 	}
-	if a.Flags != b.Flags {
+	flagsA, flagsB := a.Flags, b.Flags
+	if a.Anonymous {
+		// The writer marks the object of an unfinished recycle() itself
+		// (recyclingAnonymous).
+		flagsA, flagsB = flagsA.Set(store.FlagRecycled), flagsB.Set(store.FlagRecycled)
+	}
+	if flagsA != flagsB {
 		return mismatch("flags %v != %v", a.Flags, b.Flags)
 	}
 	if a.Owner != b.Owner {

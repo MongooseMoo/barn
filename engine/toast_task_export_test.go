@@ -341,8 +341,8 @@ func TestBarnSuspendedTaskShapesCheckpointAsToastFrames(t *testing.T) {
 const (
 	toastFormProgram = "#0.log = {@#0.log, \"toast\"};\nsuspend(100);\n#0.log = {@#0.log, \"toast resumed\"};"
 	// Paused in the :initialize a create of an anonymous object calls
-	// (barnFormVerbs), a continuation Toast has no form for, so Barn keeps the
-	// task in its own frame form.
+	// (barnFormVerbs). The tests save it as captured, before the export to
+	// Toast's form: the form Barn keeps for a task Toast cannot hold.
 	barnFormProgram = "#0.other = {@#0.other, \"body\"};\ncreate(#0, 1);\n#0.other = {@#0.other, \"resumed\"};"
 )
 
@@ -350,8 +350,20 @@ const (
 // inherited :initialize suspends.
 var barnFormVerbs = map[string]string{"initialize": "suspend(100);"}
 
-// pauseMixedTasks starts one task in a shape Toast can hold and one it
-// cannot, lets both suspend, and returns the checkpoint's snapshots.
+// inBarnForm replaces task id's snapshot with one in Barn's own frame form.
+func inBarnForm(t *testing.T, rt *Runtime, snapshots []task.Snapshot, id int64) {
+	t.Helper()
+	for index := range snapshots {
+		if snapshots[index].ID == id {
+			snapshots[index] = rt.GetTask(id).PersistenceSnapshot()
+			return
+		}
+	}
+	t.Fatalf("task %d is not in the checkpoint", id)
+}
+
+// pauseMixedTasks starts two tasks, lets both suspend, and returns the
+// checkpoint's snapshots, 7201 in Toast's form and 7202 in Barn's.
 func pauseMixedTasks(t *testing.T, rt *Runtime) []task.Snapshot {
 	t.Helper()
 	ticks, seconds := backgroundTaskLimits(rt.store)
@@ -369,6 +381,7 @@ func pauseMixedTasks(t *testing.T, rt *Runtime) []task.Snapshot {
 	if len(suspended) != 2 {
 		t.Fatalf("checkpoint holds %d tasks, want both", len(suspended))
 	}
+	inBarnForm(t, rt, suspended, 7202)
 	for _, snapshot := range suspended {
 		native := snapshot.VM.Frames[0].Native != nil
 		if native != (snapshot.ID == 7201) {
@@ -436,8 +449,7 @@ func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
 		dbstore.VerbRead|dbstore.VerbExecute,
 		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"},
 		[]string{
-			// The anonymous create's :initialize suspends: Barn keeps the task in its
-			// own frame form.
+			// The anonymous create's :initialize suspends.
 			"m = 1;",
 			"create(#0, 1);",
 			"#0.log = {m, 1 / 0};",
@@ -447,10 +459,11 @@ func TestBarnFrameCheckpointPreservesDisabledVerbDebug(t *testing.T) {
 	}
 	rt := newTestRuntimeWithBuiltins(t, store)
 	suspended := pauseBarnTask(t, rt, "#0:park();")
-	rt.Stop()
 	if len(suspended) != 1 {
 		t.Fatalf("suspended tasks = %d, want 1", len(suspended))
 	}
+	inBarnForm(t, rt, suspended, suspended[0].ID)
+	rt.Stop()
 	frames := suspended[0].VM.Frames
 	if frame := frames[len(frames)-2]; frame.Verb != "park" || frame.Native != nil || frame.VerbDebug {
 		t.Fatalf("suspended frame verb=%q native=%v debug=%v, want Barn-form park without debug",

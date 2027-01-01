@@ -1,0 +1,58 @@
+name: suspended_waif_index_checkpoint
+description: Tasks suspended inside a WAIF's :_index or :_set_index resume after restart and finish the index read, the nested assignment or the assignment that called it.
+requires:
+  builtins: [create, recycle, add_property, delete_property, add_verb, delete_verb, set_verb_code, verbs, new_waif, suspend, dump_database]
+  config: [managed_server]
+  features: [waifs]
+tests:
+  - name: suspended_waif_index_checkpoint_roundtrip
+    permission: wizard
+    timeout_ms: 30000
+    steps:
+      - run: |
+          c = create($nothing);
+          add_property(#1, "conformance_suspended_waif_index", c, {player, ""});
+          add_property(c, ":data", 0, {player, ""});
+          add_property(c, "results", {0, 0, 0, 0}, {player, ""});
+          add_property(c, "entered", {}, {player, ""});
+          for spec in ({{"new", {"w = new_waif();", "w.data = args[1];", "return w;"}}, {":_index", {"c = this.class;", "c.entered = {@c.entered, verb};", "suspend(20);", "return this.data[args[1]];"}}, {":_set_index", {"{index, value} = args;", "c = this.class;", "c.entered = {@c.entered, verb};", "suspend(20);", "data = this.data;", "data[index] = value;", "this.data = data;", "return this;"}}, {"read", {"w = this:new({1, 2});", "r = {7, w[2], 8};", "this.results[1] = r;"}}, {"store", {"w = this:new({1, 2});", "x = (w[2] = 9);", "this.results[2] = {x, w.data};"}}, {"nested", {"w = this:new({1, {3, 4}});", "x = (w[2][1] = 9);", "this.results[3] = {x, w.data};"}}, {"property", {"w = this:new({1, 2});", "w.data = this:new({5, 6});", "x = (w.data[1] = 9);", "this.results[4] = {x, typeof(w.data) == WAIF, w.data.data};"}}})
+            {name, code} = spec;
+            add_verb(c, {player, "xd", name}, {"this", "none", "this"});
+            errors = set_verb_code(c, name, code);
+            if (errors) raise(E_INVARG, name, errors); endif
+          endfor
+          fork (0) c:read(); endfork
+          fork (0) c:store(); endfork
+          fork (0) c:nested(); endfork
+          fork (0) c:property(); endfork
+          return 0;
+        expect:
+          value: 0
+      - wait: 500
+      - run: |
+          c = #1.conformance_suspended_waif_index;
+          return {length(c.entered), c.results};
+        expect:
+          value: [4, [0, 0, 0, 0]]
+      - run: "return dump_database();"
+        expect:
+          value: 0
+      - wait: 8000
+      - restart_server:
+          wait_ms: 300
+          checkpoint_timeout_ms: 5000
+      - wait: 14000
+      # The nested assignment's read resumes first and its store suspends anew.
+      - wait: 21000
+      - run: |
+          c = #1.conformance_suspended_waif_index;
+          return {length(c.entered), c.results};
+        expect:
+          value: [5, [[7, 2, 8], [9, [1, 9]], [9, [1, [9, 4]]], [9, 1, [9, 6]]]]
+    cleanup:
+      - run: |
+          c = #1.conformance_suspended_waif_index;
+          delete_property(#1, "conformance_suspended_waif_index");
+          while (verbs(c)) delete_verb(c, 1); endwhile
+          recycle(c);
+          return 0;
