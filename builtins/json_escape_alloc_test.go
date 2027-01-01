@@ -3,6 +3,8 @@ package builtins
 import (
 	"strings"
 	"testing"
+
+	"github.com/MongooseMoo/barn/types"
 )
 
 func TestJSONEscapeAllocation(t *testing.T) {
@@ -20,8 +22,10 @@ func TestJSONEscapeAllocation(t *testing.T) {
 	if _, ok := decodeMOOJSONString(raw, len(want)-1); ok {
 		t.Fatal("accepted escaped string over quota")
 	}
+	g := jsonGenerator{buf: make([]byte, 0, 4096)}
 	if n := testing.AllocsPerRun(10, func() {
-		if got, tabs, ok := decodeBinaryEscapes(want[:2560], false, 2560); !ok || got != want[:2560] || len(tabs) != 0 {
+		g.buf = g.buf[:0]
+		if code := g.writeString(want[:2560]); code != types.E_NONE || len(g.buf) != 2562 {
 			t.Fatal("changed plain JSON text")
 		}
 	}); n != 0 {
