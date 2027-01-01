@@ -117,7 +117,16 @@ SEEDS = REPO / "scripts" / "testdata" / "toast-world-seeds"
 # only these three, which say how to export, are read from the save.
 EXPORT_FILE = "world.jsonl"
 EXPORTER_VALUES = ("builtin_props", "schema_version", "special_match")
-EXPORT_INPUT = f'r = $porting_utils:export("{EXPORT_FILE}"); return r["objects"];'
+# One task cannot export the Mongoose world: Toast allows a task 2147483647
+# ticks at most, and $porting_utils:export suspends when they run out, which an
+# emergency-mode input does not survive. So each input exports one range of
+# object numbers, and the last one the waiting tasks too. An exporter that takes
+# no range does everything in the first input.
+EXPORT_PARTS = 16
+EXPORT_INPUTS = [f'p = $porting_utils; ranged = index(tostr(@verb_code(p, "export")), "?first"); m = toint(max_object()); '
+                 f'r = ranged ? p:export("{EXPORT_FILE}", {f"m * {part} / {EXPORT_PARTS} + 1" if part else 0}, '
+                 f'm * {part + 1} / {EXPORT_PARTS}) | {f"""["objects" -> 0]""" if part else f"""p:export("{EXPORT_FILE}")"""}; '
+                 'return r["objects"];' for part in range(EXPORT_PARTS)]
 EXPORTER_INPUT = ('p = $porting_utils; r = {}; for v, i in (verbs(p)) r = {@r, {v, verb_args(p, i), verb_code(p, i)}}; '
                   'endfor return generate_json({r, {'
                   + ", ".join(f'{{"{name}", toliteral(p.{name})}}' for name in EXPORTER_VALUES) + '}});')
@@ -522,7 +531,7 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
     case["object headers"] = max_object + 1
     write_inputs(work / "barn_in.txt", lines, "barn")
     write_inputs(work / "toast_in.txt", [";;" + line for line in lines], "toast")
-    lines += [] if exporter is None else [*exporter, EXPORT_INPUT]
+    lines += [] if exporter is None else [*exporter, *EXPORT_INPUTS]
     keep_file = None if exporter is None else (EXPORT_FILE, private)
     write_inputs(private / "barn_in.txt", lines, "barn")
     write_inputs(private / "toast_in.txt", [";;" + line for line in lines], "toast")
@@ -531,7 +540,7 @@ def run_case(name: str, source_db: Path, work: Path, barn_bin: Path, toast: str,
                                   keep_file=keep_file)[lane] for lane in ("barn", "toast")}
     scripts["barn"] = f"export {BARN_MEMORY}; {scripts['barn']}"
     if exporter is not None and program is None:
-        write_inputs(private / "original_in.txt", [";;" + line for line in (lines[0], *exporter, EXPORT_INPUT)], "toast")
+        write_inputs(private / "original_in.txt", [";;" + line for line in (lines[0], *exporter, *EXPORT_INPUTS)], "toast")
         (private / "original").mkdir(exist_ok=True)
         scripts["original"] = lane_scripts(source_db, barn_bin, toast, private / "original_in.txt",
                                            private / "original_in.txt", keep_file=(EXPORT_FILE, private / "original"))["toast"]
