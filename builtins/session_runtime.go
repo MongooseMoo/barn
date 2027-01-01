@@ -47,8 +47,10 @@ type sessionRuntime struct {
 		entries []FinishedTask
 	}
 	background backgroundHandleTable
-	pcre       pcreStatsCache
-	curl       curlTransportCache
+	// execRunning counts the programs exec() started that have not exited.
+	execRunning atomic.Int32
+	pcre        pcreStatsCache
+	curl        curlTransportCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
