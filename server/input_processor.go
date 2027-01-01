@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -1656,6 +1657,9 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 		Lines:  make([]string, 0),
 	}
 	conn.mu.Unlock()
+	// Toast logs this when programming starts (tasks.cc start_programming).
+	name, _ := tx.ObjectName(player)
+	slog.Info(fmt.Sprintf("CODE_CHANGE: %s (#%d) set verb #%d:%s via .PROGRAM", name, player, target, verbName))
 }
 
 func (p *InputProcessor) parseProgramTarget(player, location types.ObjID, spec string) (types.ObjID, string, bool) {

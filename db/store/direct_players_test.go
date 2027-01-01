@@ -26,7 +26,7 @@ func TestDirectPlayersDoesNotWaitForPublicationLock(t *testing.T) {
 	go func() { found <- s.Players() }()
 	select {
 	case ids := <-found:
-		if want := []types.ObjID{3, 9}; !slices.Equal(ids, want) {
+		if want := []types.ObjID{9, 3}; !slices.Equal(ids, want) {
 			t.Fatalf("Players() = %v, want %v", ids, want)
 		}
 	case <-time.After(2 * time.Second):
@@ -47,12 +47,12 @@ func TestPlayersSharesOnlyCommittedMembership(t *testing.T) {
 	}
 	direct := s.DirectTxn()
 	base := direct.PlayersList()
-	if got := base.Elements(); !slices.Equal(got, []types.Value{types.NewObj(3), types.NewObj(9)}) {
+	if got := base.Elements(); !slices.Equal(got, []types.Value{types.NewObj(9), types.NewObj(3)}) {
 		t.Fatalf("loaded players = %v", got)
 	}
 	ids := direct.Players()
 	ids[0] = 100
-	if got := direct.Players(); !slices.Equal(got, []types.ObjID{3, 9}) {
+	if got := direct.Players(); !slices.Equal(got, []types.ObjID{9, 3}) {
 		t.Fatalf("Go caller changed shared players: %v", got)
 	}
 
@@ -66,7 +66,7 @@ func TestPlayersSharesOnlyCommittedMembership(t *testing.T) {
 	if ec := writer.SetObjectFlag(7, FlagUser, true); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if got := writer.Players(); !slices.Equal(got, []types.ObjID{3, 7, 9}) {
+	if got := writer.Players(); !slices.Equal(got, []types.ObjID{9, 3, 7}) {
 		t.Fatalf("staged promoted player missing: %v", got)
 	}
 	if got := direct.PlayersList(); got != base {
@@ -75,10 +75,10 @@ func TestPlayersSharesOnlyCommittedMembership(t *testing.T) {
 	if ec := writer.Commit(); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if got := direct.Players(); !slices.Equal(got, []types.ObjID{3, 7, 9}) {
+	if got := direct.Players(); !slices.Equal(got, []types.ObjID{9, 3, 7}) {
 		t.Fatalf("fresh committed players = %v", got)
 	}
-	if got := old.Players(); !slices.Equal(got, []types.ObjID{3, 9}) {
+	if got := old.Players(); !slices.Equal(got, []types.ObjID{9, 3}) {
 		t.Fatalf("historical players = %v", got)
 	}
 }

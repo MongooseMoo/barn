@@ -310,13 +310,14 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 		}
 	})
 	names := snapshotNamesOf(images, shareNames, parent, propertyNames, snapshot.nameDigests)
+	var players []playerEntry
 	for i, obj := range images {
 		snapshot.Objects[copies[i].ID] = copies[i]
 		if obj.recycled {
 			continue
 		}
 		if obj.flags.Has(FlagUser) {
-			snapshot.Players = append(snapshot.Players, copies[i].ID)
+			players = append(players, playerEntry{copies[i].ID, obj.playerSince})
 		}
 		snapshot.AllObjects = append(snapshot.AllObjects, copies[i])
 		if mayHoldRefs[i] && !obj.anonymous {
@@ -326,6 +327,10 @@ func (c *CheckpointCapture) buildSnapshot(p *anonSerializationPlan, shareNames b
 				visit(prop.value)
 			}
 		}
+	}
+	slices.SortFunc(players, comparePlayerOrder)
+	for _, player := range players {
+		snapshot.Players = append(snapshot.Players, player.id)
 	}
 	taskAnon := make(map[types.ObjID]struct{})
 	taskWaifs := make(map[types.WaifIdentity]struct{})

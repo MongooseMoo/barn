@@ -40,7 +40,7 @@ func TestAncestorsListReuse(t *testing.T) {
 	mustOK(t, snapshot.AdoptLiveRelationships(parent))
 	check(snapshot, false, parent, second)
 	mustOK(t, snapshot.SetObjectFlag(parent, FlagInvalid, true))
-	check(snapshot, false, parent)
+	check(snapshot, false)
 }
 
 func BenchmarkAncestorsListReuse(b *testing.B) {

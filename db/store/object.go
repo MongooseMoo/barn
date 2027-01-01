@@ -70,6 +70,9 @@ type Object struct {
 	// parents do (ChangeParents): a verb walk that scanned this object depends
 	// on both, and its scan mark holds this version.
 	verbVersion uint64
+	// playerSince orders players(): it grows with each object that becomes a
+	// player. It has meaning only while the object is one.
+	playerSince uint64
 }
 
 // ObjectView is a flat, read-only snapshot of an Object's scalar fields plus

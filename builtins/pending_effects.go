@@ -1,6 +1,9 @@
 package builtins
 
 import (
+	"context"
+	"log/slog"
+
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/trace"
 	"github.com/MongooseMoo/barn/types"
@@ -31,6 +34,16 @@ func publishOnCommit(ctx *Execution, builtin string, input *task.PendingInput, p
 	}
 	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish, Input: input})
 	return types.Ok(types.NewInt(0))
+}
+
+// LogOnCommit writes a server log record once the task's slice commits, in
+// order with its other output. A FlowAbortAttempt result means the attempt is
+// being abandoned. what names the caller for commit gate accounting.
+func LogOnCommit(ctx *Execution, what string, level slog.Level, message string, attrs ...slog.Attr) types.Result {
+	logger := ctx.Logger()
+	return publishOnCommit(ctx, what, nil, func() {
+		logger.LogAttrs(context.Background(), level, message, attrs...)
+	})
 }
 
 // pendingServerOptions returns the task-local view of $server_options a task
