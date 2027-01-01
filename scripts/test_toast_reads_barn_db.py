@@ -305,7 +305,7 @@ class ExporterTest(unittest.TestCase):
     def test_an_installed_exporter_never_reaches_the_output(self):
         # --out is uploaded from a public repository; the exporter is private.
         exporter = ['$porting_utils.lines = {"PRIVATE SOURCE"}; return 0;']
-        inputs = len(walk_inputs(1)) + len(exporter) + 1
+        inputs = len(walk_inputs(1)) + len(exporter) + len(toast_reads_barn_db.EXPORT_INPUTS)
 
         def attempt(out: Path, failure: str) -> dict:
             source, work = out.parent / "source.db", out / "W1"
