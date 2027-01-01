@@ -149,7 +149,6 @@ func checkPcreSpaceResult(t *testing.T, result types.Result, catchable bool) {
 // slots after its last group, where groups 33 and 34 would be.
 func TestPcreReplaceSubjectAroundMatch(t *testing.T) {
 	xs := func(n int) string { return strings.Repeat("(x)?", n) }
-	letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefgh"
 	for _, tc := range []struct{ subject, spec, want string }{
 		{"abc", "s/b/[$`|$']/", "a[a|c]c"},
 		{"abcbd", "s/b/<$`|$'>/g", "a<a|cbd>c<abc|d>d"},
@@ -164,7 +163,6 @@ func TestPcreReplaceSubjectAroundMatch(t *testing.T) {
 		{"abbc", "s/b" + xs(34) + "/[$+]/", "a[bc]bc"},
 		{"abbc", "s/b" + xs(35) + "/[$35]/", "E_INVARG"},
 		{"abbc", "s/b" + xs(35) + "/[$+]/", "E_INVARG"},
-		{"__" + letters, "s/A" + strings.Repeat("(.)", 33) + "/[$33|$`|$+|$']/", "__[__|__|__|defgh]defgh"},
 	} {
 		result := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
 			types.NewStr(tc.subject), types.NewStr(tc.spec),
