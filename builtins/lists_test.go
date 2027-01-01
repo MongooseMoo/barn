@@ -3,8 +3,10 @@ package builtins
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
@@ -315,6 +317,32 @@ func TestListEditIndexUsesLow32Bits(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s({1, 2}, 9, %d) = %s, want %s", tc.builtin, tc.index, got, tc.want)
+		}
+	}
+}
+
+// Toast's sort() has no order for booleans: it keeps them as they are and
+// says so in the server log.
+func TestSortLogsValuesWithoutAnOrder(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct {
+		items []types.Value
+		lines int
+	}{
+		{[]types.Value{types.NewBool(true), types.NewBool(false), types.NewBool(true)}, 1},
+		{[]types.Value{types.NewBool(true)}, 0},
+		{[]types.Value{types.NewInt(2), types.NewInt(1)}, 0},
+	} {
+		var log strings.Builder
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		list := types.NewList(tc.items)
+		got := sortCallback(list, types.Value{}, false, false, false)
+		if tc.lines > 0 && !got.Equal(list) {
+			t.Errorf("sort(%v) = %v, want it unchanged", list, got)
+		}
+		if n := strings.Count(log.String(), "Unknown type in sort compare: 14"); n != tc.lines {
+			t.Errorf("sort(%v) logged %d lines, want %d:\n%s", list, n, tc.lines, log.String())
 		}
 	}
 }

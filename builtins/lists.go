@@ -2,8 +2,10 @@ package builtins
 
 import (
 	"cmp"
+	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -338,6 +340,16 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 		}
 	}
 
+	switch keyType {
+	case types.TYPE_INT, types.TYPE_FLOAT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_STR:
+	default:
+		// Toast's VarCompare logs this at every comparison and leaves the
+		// values as they are; once for each call says the same.
+		if n > 1 {
+			slog.Warn("Unknown type in sort compare: " + strconv.Itoa(int(keyType)))
+		}
+	}
+
 	// Keep the small-list insertion sort and its compact index buffer.
 	if n > 12 {
 		switch {
@@ -449,7 +461,7 @@ func sortLess(a, b types.Value, natural bool) bool {
 		}
 		return strcasecmp(a.Str(), bs) < 0
 	default:
-		// Toast's VarCompare logs and returns 0 for unknown types; treat as equal.
+		// Toast's VarCompare returns 0 for other types; treat as equal.
 		return false
 	}
 }
