@@ -620,8 +620,8 @@ typeof(E_TYPE)   => 3  (ERR)
 typeof({1,2})    => 4  (LIST)
 typeof(3.14)     => 9  (FLOAT)
 typeof([])       => 10 (MAP)
-typeof(anon)     => 12 (ANON)
-typeof(waif)     => 13 (WAIF)
+typeof(create($nothing, 1))  => 12 (ANON)
+typeof(some_waif)            => 13 (WAIF), for a variable holding a WAIF
 typeof(true)     => 14 (BOOL)
 ```
 

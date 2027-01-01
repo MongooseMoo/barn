@@ -42,8 +42,8 @@ typeof(E_TYPE)    => 3
 typeof({1,2,3})   => 4
 typeof(3.14)      => 9
 typeof(["a"->1])  => 10
-typeof(anon)      => 12
-typeof(waif)      => 13
+typeof(create($nothing, 1))  => 12    // anonymous object
+typeof(some_waif)            => 13    // a variable holding a WAIF
 typeof(true)      => 14
 ```
 
@@ -89,7 +89,7 @@ tostr(#0)              => "#0"
 tostr(E_TYPE)          => "Type mismatch"
 tostr({1, 2})          => "{list}"
 tostr(["a" -> 1])      => "[map]"
-tostr(waif)            => "[[waif]]"
+tostr(some_waif)       => "[[waif]]"    // a variable holding a WAIF
 tostr(true)            => "true"
 tostr("a", 1, "b")     => "a1b"
 ```
