@@ -288,12 +288,12 @@ are read when used:
 | `protect_<builtin>` | flag | 0 | Protect a builtin function (cached; [builtins/server.md](builtins/server.md) §2.4) |
 | `protect_<property>` | flag | 0 | Protect a built-in property (cached; [builtins/properties.md](builtins/properties.md) §6) |
 | `support_numeric_verbname_strings` | flag | 0 | Accept a verb's number given as a string |
-| `max_background_threads` | INT | 20 | Most background calls that may be queued at once |
+| `max_background_threads` | INT | 20 | Most background calls that may be queued at once (negative: no limit) |
 | `curl_timeout`, `curl_max_timeout`, `curl_max_response_bytes` | INT | 60, 300, 10485760 | See [builtins/network.md](builtins/network.md) §4.1 |
-| `json_max_parse_depth` | INT | 1000 | Nesting limit for parsed JSON |
-| `file_io_max_files` | INT | 256 | Most files open at once |
-| `sqlite_max_handles` | INT | 20 | Most SQLite databases open at once |
-| `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (0 to 99 acts as 100; below 0 or above 100000000 acts as 100000000) |
+| `json_max_parse_depth` | INT | 1000 | Nesting limit for parsed JSON (a negative value acts as 0) |
+| `file_io_max_files` | INT | 256 | Most files open at once (negative: no limit) |
+| `sqlite_max_handles` | INT | 20 | Most SQLite databases open at once (negative: no limit) |
+| `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (0 to 99 acts as 100; a negative value, or one above 100000000, acts as 100000000) |
 
 `max_string_concat`, `max_list_value_bytes` and `max_map_value_bytes` have a
 minimum of 1021 and a maximum of 2147482626. A positive value below the minimum
@@ -472,7 +472,7 @@ argument, a bare port number, adds a port as `-p` does.
 | `--no-ipv6` | Make no IPv6 listeners. Otherwise each port gets an IPv4 and an IPv6 listener |
 | `-r FILE`, `--tls-cert FILE` | TLS certificate (§6.8) |
 | `-k FILE`, `--tls-key FILE` | TLS private key (§6.8) |
-| `-o`, `--outbound` | Enable outbound connections. This is the default, except in a build with the compile option `OUTBOUND_NETWORK` set to 0. A build without the compile option `OUTBOUND_NETWORK` has none, and exits with status 1 on this option |
+| `-o`, `--outbound` | Enable outbound connections. They are enabled by default, or disabled by default in a build with the compile option `OUTBOUND_NETWORK` 0. A build without `OUTBOUND_NETWORK` has none, and exits with status 1 on this option |
 | `-O`, `--no-outbound` | Disable outbound connections: `open_network_connection()` raises `E_PERM` |
 | `-i DIR`, `--file-dir DIR` | Directory for the file functions. Default `files/` |
 | `-x DIR`, `--exec-dir DIR` | Directory for `exec()`. Default `executables/` |
