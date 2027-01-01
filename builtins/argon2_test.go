@@ -18,7 +18,7 @@ func TestArgon2RejectsInvalidCosts(t *testing.T) {
 		{"negative memory", 1, -1, 1},
 		{"memory that would narrow to 64", 1, 1<<32 + 64, 1},
 		{"negative lanes", 1, 64, -1},
-		{"excess lanes", 1, 64, 256},
+		{"excess lanes", 1, 2048, 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := builtinArgon2(ctx, []types.Value{
@@ -46,6 +46,11 @@ func TestArgon2ValidationMaps(t *testing.T) {
 		{"saltsalt", 1, 7, 1, "Memory cost is too small"},
 		{"saltsalt", 1, 8, 2, "Memory cost is too small"},
 		{"saltsalt", 1, 64, 0, "Too few lanes"},
+		// Toast's library reports these before Barn's own limits apply.
+		{"saltsalt", 1, 1024, 300, "Memory cost is too small"},
+		{"saltsalt", 0, 70000, 1, "Time cost is too small"},
+		{"saltsalt", 1, 70000, 0, "Too few lanes"},
+		{"saltsalt", 1, 64, 1 << 29, "Too many lanes"},
 	} {
 		got := builtinArgon2(ctx, []types.Value{
 			types.NewStr("a"), types.NewStr(tc.salt), types.NewInt(tc.iterations),
@@ -103,7 +108,7 @@ func TestArgon2VerifyExistingHash(t *testing.T) {
 		want                int64
 	}{
 		{"hash first", hash, "pw", 1},
-		{"password first", "pw", hash, 1},
+		{"password first", "pw", hash, 0},
 		{"wrong password", hash, "wrong", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

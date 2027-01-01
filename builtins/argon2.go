@@ -18,18 +18,23 @@ const (
 	maxArgon2Iterations = 10
 )
 
-// Reject out-of-policy costs before narrowing them or multiplying by lanes.
-// A library validation error is a normal MOO error map, unlike a policy error.
+// argon2Costs checks the costs in the order libargon2 does. A library validation
+// error is a normal MOO error map, unlike a policy error, which has no message.
+// A cost that C would narrow to 32 bits is out of policy.
 func argon2Costs(memory, iterations, lanes int64) (string, bool) {
 	switch {
-	case memory < 0 || memory > maxArgon2Memory || iterations < 0 || iterations > maxArgon2Iterations || lanes < 0 || lanes > math.MaxUint8:
+	case uint64(memory) > math.MaxUint32 || uint64(iterations) > math.MaxUint32 || uint64(lanes) > math.MaxUint32:
 		return "", false
-	case memory < 8 || memory < 8*lanes:
+	case memory < 8 || uint32(memory) < 8*uint32(lanes):
 		return "Memory cost is too small", false
 	case iterations == 0:
 		return "Time cost is too small", false
 	case lanes == 0:
 		return "Too few lanes", false
+	case lanes > 0xFFFFFF:
+		return "Too many lanes", false
+	case memory > maxArgon2Memory || iterations > maxArgon2Iterations || lanes > math.MaxUint8:
+		return "", false
 	}
 	return "", true
 }
@@ -157,9 +162,6 @@ func builtinArgon2Verify(ctx *Execution, args []types.Value) types.Result {
 	}
 	hashStr := a.Str()
 	password := b.Str()
-	if !strings.HasPrefix(hashStr, "$argon2") && strings.HasPrefix(password, "$argon2") {
-		hashStr, password = password, hashStr
-	}
 	m, t, p, salt, expected, err := parseArgon2Hash(hashStr)
 	if err != nil {
 		return types.Ok(types.NewInt(0))
