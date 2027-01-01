@@ -1078,7 +1078,7 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 
 // Toast treats an unframed response on a persistent connection as empty.
 func (p *httpMessageParser) readUntilClose(header httpHeaderParseResult) bool {
-	if p.kind != "response" || !(header.close || p.http10 && !header.keepAlive) {
+	if p.kind != "response" || !header.close && (!p.http10 || header.keepAlive) {
 		return false
 	}
 	status := p.fields[0][1].Int()
