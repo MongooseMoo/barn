@@ -62,8 +62,9 @@ func TestParseHTTPHeadersReturnPaths(t *testing.T) {
 		{name: "invalid first fold", data: " a\r\n\r\n", state: "invalid", bodyStart: 4},
 		{name: "invalid missing colon", data: "X\r\n\r\n", state: "invalid", bodyStart: 3},
 		{name: "invalid empty name", data: ": a\r\n\r\n", state: "invalid", bodyStart: 5},
-		{name: "invalid name token", data: "Bad Name: a\r\n\r\n", state: "invalid", bodyStart: 13},
-		{name: "invalid after valid header", data: "X: a\r\nBad Name: b\r\n\r\n", state: "invalid", bodyStart: 19},
+		{name: "space in name", data: "A b: c\n\n", state: "complete", bodyStart: 8, contentLength: -1, headers: [][2]string{{"A b", "c"}}},
+		{name: "invalid name token", data: "Bad@Name: a\r\n\r\n", state: "invalid", bodyStart: 13},
+		{name: "invalid after valid header", data: "X: a\r\nBad@Name: b\r\n\r\n", state: "invalid", bodyStart: 19},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			parser := httpHeaderParser{pos: test.start, result: httpHeaderParseResult{contentLength: -1}}
@@ -103,7 +104,8 @@ func TestParseHTTPMessageHeaderStatesAndConsumption(t *testing.T) {
 			}{
 				{name: "incomplete header", suffix: "X: a\r"},
 				{name: "incomplete body", suffix: "Content-Length: 4\r\n\r\nabc"},
-				{name: "invalid header", suffix: "Bad Name: a\r\nREST", consumed: 13, complete: true, errorCode: "INVALID_HEADER_TOKEN"},
+				{name: "invalid header", suffix: "Bad@Name: a\r\nREST", consumed: 13, complete: true, errorCode: "INVALID_HEADER_TOKEN"},
+				{name: "invalid length", suffix: "Content-Length: x\r\n\r\n", consumed: 21, complete: true, errorCode: "INVALID_CONTENT_LENGTH"},
 				{name: "no body leaves suffix", suffix: "X: a\r\n\r\nREST", consumed: 8, complete: true},
 				{name: "length body leaves suffix", suffix: "Content-Length: 4\r\n\r\nDATAREST", consumed: 25, complete: true, body: "DATA", hasBody: true},
 				{name: "chunked body takes priority", suffix: "Content-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\nREST", consumed: 61, complete: true, body: "x", hasBody: true},
