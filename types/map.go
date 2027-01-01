@@ -579,10 +579,19 @@ func toastMapCompare(a, b Value, caseSensitive bool) int {
 		}
 		return compareFoldedASCII(a.Str(), b.Str())
 	case TYPE_FLOAT:
-		if a.Float() < b.Float() {
+		af, bf := a.Float(), b.Float()
+		if af < bf {
 			return -1
-		} else if a.Float() > b.Float() {
+		} else if af > bf {
 			return 1
+		}
+		// Toast's tree finds every other float on the low side of a NaN key.
+		// NaNs of different bits are separate entries, so they need an order.
+		if an, bn := a.IsNaN(), b.IsNaN(); an || bn {
+			if an != bn {
+				return boolOrdinal(an) - boolOrdinal(bn)
+			}
+			return cmp.Compare(a.n, b.n)
 		}
 		return 0
 	// Toast 2.8 (c0966e5) orders waifs and anonymous objects by address and
@@ -1675,12 +1684,20 @@ func (v Value) MapSet(key, val Value) Value {
 
 // MapDelete returns a new map with key removed (COW).
 func (v Value) MapDelete(key Value) Value {
-	result, _ := v.MapDeleteIfPresent(key)
+	result, _ := v.mapDeleteStored(key)
 	return result
 }
 
-// MapDeleteIfPresent returns the updated map and whether key was present.
+// MapDeleteIfPresent returns the updated map and whether key was present, as
+// mapdelete() looks it up: NaN is no map's key.
 func (v Value) MapDeleteIfPresent(key Value) (Value, bool) {
+	if key.IsNaNFloat() {
+		return v, false
+	}
+	return v.mapDeleteStored(key)
+}
+
+func (v Value) mapDeleteStored(key Value) (Value, bool) {
 	if v.n != 0 {
 		entries := v.flatMap().entries()
 		at := flatSliceFind(entries, key)
@@ -1882,9 +1899,9 @@ func (v Value) AppendPairs(dst [][2]Value) [][2]Value {
 	slices.SortFunc(pairs, func(a, b [2]Value) int { return toastMapCompare(a[0], b[0], false) })
 	for i := 1; i < len(pairs); i++ {
 		if toastMapCompare(pairs[i-1][0], pairs[i][0], false) >= 0 {
-			// Two keys the tree order does not separate (a NaN float
-			// compares equal to every float): toastLookupInsert keeps only
-			// the first of them, so walk an uncached tree built the same way.
+			// Two keys the tree order does not separate (two lists, which
+			// MOO code cannot use as keys): toastLookupInsert keeps only the
+			// first of them, so walk an uncached tree built the same way.
 			var root *toastLookupNode
 			if v.n != 0 {
 				for _, entry := range v.flatMap().entries() {
@@ -2072,9 +2089,10 @@ func (v Value) GetWithCase(key Value, caseSensitive bool) (Value, bool) {
 	case TYPE_INT, TYPE_OBJ, TYPE_BOOL, TYPE_ANON, TYPE_WAIF:
 		return v.MapGet(key)
 	case TYPE_FLOAT:
-		if !key.IsNaN() && !v.hasMapLookupHazard(mapNaNKey) {
-			return v.MapGet(key)
+		if key.IsNaN() {
+			return None, false
 		}
+		return v.MapGet(key)
 	case TYPE_ERR:
 		if key.n <= uint64(E_INTRPT) && !v.hasMapLookupHazard(mapUnknownErrorKey) {
 			return v.MapGet(key)
@@ -2089,8 +2107,7 @@ func (v Value) GetWithCase(key Value, caseSensitive bool) (Value, bool) {
 type mapLookupHazard uint8
 
 const (
-	mapNaNKey mapLookupHazard = 1 << iota
-	mapUnknownErrorKey
+	mapUnknownErrorKey mapLookupHazard = 1 << iota
 	mapInvalidKey
 	mapBoolKey
 )
@@ -2102,10 +2119,6 @@ func mapKeyLookupHazard(key Value) mapLookupHazard {
 	switch key.Type() {
 	case TYPE_BOOL:
 		return mapBoolKey
-	case TYPE_FLOAT:
-		if key.IsNaN() {
-			return mapNaNKey
-		}
 	case TYPE_ERR:
 		if key.n > uint64(E_INTRPT) {
 			return mapUnknownErrorKey
@@ -2117,7 +2130,7 @@ func mapKeyLookupHazard(key Value) mapLookupHazard {
 // MapStorageMatchesTree reports whether every stored pair can be counted
 // independently. Exceptional keys can displace other entries in the tree.
 func (v Value) MapStorageMatchesTree() bool {
-	return !v.hasMapLookupHazard(mapNaNKey | mapUnknownErrorKey | mapInvalidKey)
+	return !v.hasMapLookupHazard(mapUnknownErrorKey | mapInvalidKey)
 }
 
 func (v Value) hasMapLookupHazard(hazard mapLookupHazard) bool {
@@ -2165,8 +2178,8 @@ func (v Value) KeyPosition(key Value) int64 {
 	if !IsValidMapKey(key) || key.Type() == TYPE_FLOAT || key.Type() == TYPE_ERR ||
 		(key.Type() == TYPE_STR && (root.nonASCIIStringKey || strings.IndexFunc(key.Str(), func(r rune) bool { return r < ' ' || r == '~' || r >= 0x80 }) >= 0)) {
 		// Range endpoints match by Equal. Unicode folding and escaped control
-		// characters can match a key outside the tree search path. Float
-		// comparison with NaN and extreme error codes can also break search.
+		// characters can match a key outside the tree search path. Extreme
+		// error codes can also break search, and NaN equals no key.
 		return int64(root.equalPosition(key))
 	}
 	position := 0
@@ -2204,9 +2217,10 @@ func (n *toastLookupNode) equalPosition(key Value) int {
 
 // deleteKeyCheck is mapdelete()'s check of a key before the lookup. Toast
 // raises E_TYPE only for a list or map key; its TYPE_NONE (Barn's Unbound,
-// which ^ and $ push for an empty map) is no map's key, so it is not found.
+// which ^ and $ push for an empty map) is no map's key, so it is not found,
+// and neither is NaN, which Toast's compare() (utils.cc) never finds equal.
 func deleteKeyCheck(key Value, validate bool) ErrorCode {
-	if key.IsUnbound() {
+	if key.IsUnbound() || validate && key.IsNaNFloat() {
 		return E_RANGE
 	}
 	if validate && !IsValidMapKey(key) {

@@ -295,7 +295,7 @@ func (a *propertyAssignment) executeLocal(vm *VM, f *StackFrame, pc int, base ty
 			if i < last {
 				var ok bool
 				base, ok = base.MapGet(x.at)
-				if !ok {
+				if !ok || x.at.IsNaNFloat() {
 					return 0
 				}
 			}
