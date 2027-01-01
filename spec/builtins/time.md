@@ -25,25 +25,30 @@ time()   => 1703419200 (varies)
 
 **Signature:** `ftime([clock_type]) → FLOAT`
 
-**Description:** Returns current time with sub-second precision.
+**Description:** Returns a clock reading in seconds with sub-second precision
+(numbers.cc `bf_ftime`).
 
 **Parameters:**
 - `clock_type` (optional INT): Clock source
-  - 0 or omitted: Real-time clock (wall clock time)
-  - 1: Monotonic clock (time since system boot, not affected by time adjustments)
-  - 2: Monotonic raw clock (monotonic, not adjusted by NTP)
+  - omitted: Real-time clock (wall clock time since the Unix epoch)
+  - 2: Raw monotonic clock (`CLOCK_MONOTONIC_RAW`, not adjusted by NTP)
+  - any other integer, including 0: Monotonic clock (`CLOCK_MONOTONIC`, not
+    affected by changes to the system time; on Linux, time since boot)
 
 **Examples:**
 ```moo
-ftime()      => 1703419200.123456  (realtime)
-ftime(0)     => 1703419200.123456  (realtime)
+ftime()      => 1703419200.12346   (real time)
 ftime(1)     => 433501.445197      (monotonic)
-ftime(2)     => 433635.761586      (monotonic raw)
+ftime(2)     => 433635.761586      (raw monotonic)
 ```
 
 **Notes:**
 - Monotonic clocks are useful for measuring elapsed time intervals
-- Realtime clock can jump backwards if system time is adjusted
+- The real-time clock can jump backwards if system time is adjusted
+- On macOS every integer argument selects the system clock
+
+**Errors:**
+- E_TYPE: `clock_type` is not an integer
 
 ---
 
@@ -53,7 +58,8 @@ ftime(2)     => 433635.761586      (monotonic raw)
 
 **Signature:** `ctime([time]) → STR`
 
-**Description:** Converts Unix timestamp to human-readable local time string.
+**Description:** Converts Unix timestamp to human-readable local time string
+(numbers.cc `bf_ctime`).
 
 **Parameters:**
 - `time` (optional INT): Unix timestamp. If omitted, uses current time.
@@ -61,83 +67,42 @@ ftime(2)     => 433635.761586      (monotonic raw)
 **Returns:** String in format `"Www Mmm dd hh:mm:ss yyyy TZ"` where:
 - Www = day of week (3 chars)
 - Mmm = month (3 chars)
-- dd = day of month (2 digits, space-padded)
+- dd = day of month (2 characters, space-padded)
 - hh:mm:ss = time in 24-hour format
-- yyyy = year (4 digits)
-- TZ = timezone name (system-dependent)
+- yyyy = year, without padding (years before 1000 or after 9999 have fewer or
+  more digits, and years before 0 have a minus sign)
+- TZ = timezone abbreviation of the server's local time zone at that time
 
-**Examples:**
+**Examples** (server in US Mountain time):
 ```moo
-ctime()              => "Sun Jan  4 00:10:54 2026 Mountain Standard Time"
-ctime(1000000000)    => "Sat Sep  8 19:46:40 2001 Mountain Daylight Time"
+ctime()              => "Sun Jan  4 00:10:54 2026 MST"
+ctime(1000000000)    => "Sat Sep  8 19:46:40 2001 MDT"
 ctime(time())        => current time string
 ```
 
 **Notes:**
 - Uses local timezone (result varies by server location)
-- Format is system-dependent
-- Years beyond max int are clamped to prevent overflow
+- A timestamp above 67723044291792000 (2147483647 years of 365 days) is treated
+  as that value
 
 **Errors:**
 - E_TYPE: Non-integer timestamp
+- E_INVARG: The system cannot represent the time as a date, for example
+  `ctime(-9223372036854775807)`
 
 ---
 
 ## 3. Timing
 
-### 3.1 ticks_left
-
-**Signature:** `ticks_left() → INT`
-
-**Description:** Returns remaining ticks for current task.
-
-See [tasks.md](tasks.md).
-
----
-
-### 3.2 seconds_left
-
-**Signature:** `seconds_left() → INT`
-
-**Description:** Returns remaining time for current task.
-
-See [tasks.md](tasks.md).
+`ticks_left()` and `seconds_left()` are documented in [tasks.md](tasks.md)
+§4.1 and §4.2.
 
 ---
 
 ## 4. Idle Time
 
-### 4.1 idle_seconds
-
-**Signature:** `idle_seconds(player) → INT`
-
-**Description:** Returns seconds since player's last input.
-
-**Examples:**
-```moo
-idle_seconds(player)   => 120 (2 minutes idle)
-```
-
-**Errors:**
-- E_TYPE: Argument is not an object
-- E_INVARG: Not a connected player
-
----
-
-### 4.2 connected_seconds
-
-**Signature:** `connected_seconds(player) → INT`
-
-**Description:** Returns seconds since player connected.
-
-**Examples:**
-```moo
-connected_seconds(player)   => 3600 (1 hour connected)
-```
-
-**Errors:**
-- E_TYPE: Argument is not an object
-- E_INVARG: Not a connected player
+`idle_seconds()` and `connected_seconds()` are documented in
+[network.md](network.md).
 
 ---
 
@@ -145,34 +110,6 @@ connected_seconds(player)   => 3600 (1 hour connected)
 
 | Error | Condition |
 |-------|-----------|
-| E_TYPE | Non-numeric timestamp |
-| E_INVARG | Invalid format/components |
-
----
-
-## 6. Go Implementation Notes
-
-```go
-import "time"
-
-func builtinTime(args []Value) (Value, error) {
-    return IntValue(time.Now().Unix()), nil
-}
-
-func builtinFtime(args []Value) (Value, error) {
-    now := time.Now()
-    secs := float64(now.Unix()) + float64(now.Nanosecond())/1e9
-    return FloatValue(secs), nil
-}
-
-func builtinCtime(args []Value) (Value, error) {
-    var t time.Time
-    if len(args) > 0 {
-        ts, _ := toInt(args[0])
-        t = time.Unix(ts, 0)
-    } else {
-        t = time.Now()
-    }
-    return StringValue(t.Format(time.ANSIC)), nil
-}
-```
+| E_TYPE | Argument is not an integer |
+| E_INVARG | `ctime()` of a time that cannot be represented |
+| E_ARGS | Wrong argument count |

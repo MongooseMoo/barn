@@ -8,7 +8,7 @@ MOO has 11 operator precedence levels. This document specifies the exact semanti
 
 ## 1. Precedence Table (Low to High)
 
-This is ToastStunt's `parser.y` precedence declaration block (lines 104-113).
+This is the precedence declaration block of ToastStunt's `parser.y`.
 
 | Level | Operator | Associativity | Name |
 |-------|----------|---------------|------|
@@ -21,8 +21,8 @@ This is ToastStunt's `parser.y` precedence declaration block (lines 104-113).
 | 7 | `+ -` | Left | Additive |
 | 8 | `* / %` | Left | Multiplicative |
 | 9 | `^` | Right | Power |
-| 10 | `! ~ -` | Right | Unary |
-| 11 | `. : [ ]` | Left | Postfix |
+| 10 | `! ~ -` | Prefix | Unary |
+| 11 | `. : [ ]` | Left | Postfix (applied left to right) |
 
 The catch expression `` `expr ! codes => default' `` is bracketed and is an
 atom, not a precedence level. `@` is not an operator: it only prefixes an
@@ -40,6 +40,10 @@ a || b && c           // Equivalent to: (a || b) && c
 x == y |. z           // Equivalent to: x == (y |. z)
 a |. b &. c           // Equivalent to: (a |. b) &. c
 
+// Unary binds tighter than power, postfix binds tighter than unary
+-2 ^ 2                // Equivalent to: (-2) ^ 2 = 4
+-x[1]                 // Equivalent to: -(x[1])
+
 // Mixed arithmetic/power
 2 + 3 * 4 ^ 5         // Equivalent to: 2 + (3 * (4 ^ 5))
                       // Power (9) > Multiply (8) > Add (7)
@@ -47,6 +51,10 @@ a |. b &. c           // Equivalent to: (a |. b) &. c
 // Right-associative chains
 2 ^ 3 ^ 2             // Equivalent to: 2 ^ (3 ^ 2) = 2 ^ 9 = 512
 a = b = c             // Equivalent to: a = (b = c) - both get c's value
+
+// The ternary does not chain without parentheses
+a ? b | c ? d | e     // Syntax error; write a ? b | (c ? d | e)
+a ? b ? c | d | e     // Legal: a ? (b ? c | d) | e
 
 // Comparison chains (C-style, not Python)
 1 < 2 < 3             // Equivalent to: (1 < 2) < 3 = 1 < 3 = 1
@@ -88,8 +96,12 @@ if (x = 0)            // x becomes 0, condition is false
 ```
 
 **Errors:**
-- `E_TYPE`: Invalid lvalue type
-- `E_PERM`: Property not writable
+- An invalid target such as `1 = 2` or `x + 1 = 2` is a compile error (Section
+  2.4), not a run-time error
+- Assigning a property raises `E_TYPE` if the base is not an OBJ, ANON or WAIF
+  or the name is not a string; `E_INVIND` if the object is not valid; `E_PROPNF`
+  if the property does not exist; `E_PERM` if it is not writable. Built-in
+  properties also check the value's type (`#0.name = 5` raises `E_TYPE`)
 
 ### 2.2 Indexed Assignment
 
@@ -101,7 +113,13 @@ map[key] = value
 **Semantics:**
 - For lists: replaces element at 1-based index
 - For maps: sets or adds key-value pair
-- For strings: replaces character (returns new string)
+- For strings: replaces one character
+- The value of the expression is the assigned value, not the collection
+
+The base must be a variable or property, possibly indexed itself:
+`x[1][2] = v` stores into the nested value. Only the last index can be into a
+string; `s[1][1] = "x"` on a string `s` raises E_TYPE. An inner index must
+already exist: `m = []; m[1][2] = 5` raises E_RANGE.
 
 **Maps:** assigning to a key that is not in the map adds it; it is not an
 error. `t = ["a" -> 1]; t["b"] = 2;` gives `["a" -> 1, "b" -> 2]`. A key that
@@ -112,13 +130,17 @@ spelling is kept: after `u = ["First" -> 1]; u["fIRST"] = 2;`, `mapkeys(u)` is
 `language/equality.yaml` `map_equal_key_replacement_preserves_new_key`).
 
 **Errors:**
-- `E_RANGE`: Index outside `1..length` (lists and strings). Maps never raise
-  E_RANGE here.
+- `E_RANGE`: Index outside `1..length` (lists and strings), or `^` or `$` on an
+  empty map. Any other new map key is added.
 - `E_TYPE`: Base is not a LIST, STR or MAP; a list or string index is not an
   INT; a map key is a LIST or MAP; or a string element is assigned a non-STR
 - `E_INVARG`: A string element is assigned a string whose length is not 1
 - `E_QUOTA`: The resulting list or map exceeds `max_list_value_bytes` /
-  `max_map_value_bytes`
+  `max_map_value_bytes` (types.md Section 2.6)
+
+Type errors are checked first, then the range, then the string length.
+
+WAIF bases are described in Section 14.3.
 
 ### 2.3 Range Assignment
 
@@ -157,7 +179,15 @@ s[-9223372036854775807 - 1..2] = "X";   // "Xcdef"
 ```
 
 **Bounds (maps).** Both endpoints must be keys present in the map, otherwise
-E_RANGE.
+E_RANGE. The result holds the entries before `start`, the entries of the
+replacement, and the entries after `end`, in key order. Where keys collide, an
+entry after `end` wins over the replacement, and the replacement wins over an
+entry before `start`. If `start` orders after `end` nothing is deleted.
+
+```moo
+m = [1 -> 1, 2 -> 2, 3 -> 3];
+m[2..2] = [1 -> "n", 3 -> "z"];   // [1 -> "n", 3 -> 3]
+```
 
 **Examples:**
 ```moo
@@ -172,39 +202,25 @@ list[2..2] = 5;             // E_TYPE (not a list)
 - `E_TYPE`: Replacement type differs from the base, base is not a LIST, STR or
   MAP, or a list/string bound is not an INT
 - `E_RANGE`: Bounds as above
+- `E_QUOTA`: The result exceeds the size limit for its type (types.md Section 2.6)
 
-### 2.4 Semantic Assignment Targets
+### 2.4 Assignment Targets
 
-Every semantic assignment contains a right-hand-side expression and one target
-from the sealed `verb.Target` family:
+The left side of `=` must be one of:
 
-| Target variant | Meaning |
-|----------------|---------|
-| Variable | Assign a local variable |
-| Property | Assign a static or dynamic property of an object expression |
-| Index | Assign one element of a collection expression |
-| Range | Assign an inclusive range of a collection expression |
-| Destructuring | Assign an ordered sealed family of variable bindings |
+| Target | Example |
+|--------|---------|
+| Variable | `x` |
+| Property | `obj.name`, `obj.(expr)`, `$name` |
+| Index | `target[i]`, where `target` is a variable, a property or an index of one |
+| Range | `target[i..j]`, likewise |
+| Scatter | `{a, ?b = 1, @rest}` (Section 6) |
 
-Targets are not expressions. Every constructed target is valid by shape, and
-bytecode compilation exhaustively lowers target variants rather than accepting
-an arbitrary expression and rejecting invalid lvalue types later.
-
-The target family does not change source-language evaluation order, errors, or
-the rule that assignment evaluates to the assigned value.
-
-A destructuring target contains only members from the sealed `verb.Binding`
-family:
-
-| Binding variant | Payload |
-|-----------------|---------|
-| Required | Variable name |
-| Optional | Variable name and optional default expression; no default means the MOO zero value |
-| Rest | Variable name |
-
-Bindings cannot contain property, index, range, destructuring, or other general
-assignment targets. At most one rest binding is permitted, and binding order is
-the source order.
+Anything else is the compile error `Illegal expression on left side of
+assignment.` Scatter targets may only be variables (`Scattering assignment
+targets must be simple variables.`), must not be empty (`Empty list in
+scattering assignment.`), may include at most one `@` target (``More than one `@'
+target in scattering assignment.``), and may number at most 255.
 
 ---
 
@@ -221,6 +237,8 @@ condition ? true_expr | false_expr
 
 **Short-circuit:** Only one branch is evaluated.
 
+Objects, errors, anonymous objects and WAIFs are always falsy (Section 17).
+
 **Examples:**
 ```moo
 // Basic ternary
@@ -229,7 +247,8 @@ valid(obj) ? obj.name | "invalid"
 
 // Ternary with assignment (ternary binds tighter than =)
 result = flag ? "yes" | "no"      // Assigns "yes" or "no" to result
-flag ? x = 1 | y = 2              // Assigns to x OR y based on flag
+flag ? x = 1 | (y = 2)            // Assigns to x OR y based on flag
+flag ? x = 1 | y = 2              // Compile error: parsed as (flag ? x = 1 | y) = 2
 ```
 
 ---
@@ -244,13 +263,15 @@ flag ? x = 1 | y = 2              // Assigns to x OR y based on flag
 **Semantics:**
 1. Evaluate `expression`
 2. If no error, return result
-3. If error matches `error_codes`, return error (or `default`)
+3. If the raised value equals one of `error_codes` (compared as `==` does),
+   return `default` if there is one, else the raised value
 4. If error doesn't match, propagate error
 
 **Error code forms:**
 - `ANY` - Catch all errors (keyword in any letter case; must be the only code)
 - `E_TYPE, E_RANGE` - Specific errors (comma = OR, not AND)
-- `@list_expr` - Dynamic error list
+- `@list_expr` - Dynamic error list; a non-list raises E_TYPE. Without the `@`, a
+  list is a single code that no error equals
 - Any other expression - matched against the raised value, so
   `` `raise(1) ! 1 => "caught"' `` returns `"caught"`
 
@@ -300,6 +321,7 @@ including an assignment: `{@ret = {1, 2}}` assigns `ret` and yields `{1, 2}`.
 {1, @{2, 3}, 4}           => {1, 2, 3, 4}
 {@{1}, @{2, 3}}           => {1, 2, 3}
 {1, @"string", 3}         => E_TYPE (cannot splice non-list)
+{@[1 -> 2]}               => E_TYPE (a map is not a list)
 
 // In function calls (mixed with regular args)
 func(@{1, 2, 3})          // Calls func(1, 2, 3)
@@ -312,6 +334,7 @@ func(@list1, @list2)      // Concatenates both lists as args
 
 **Errors:**
 - `E_TYPE`: Expression is not a LIST
+- `E_QUOTA`: The resulting list exceeds `max_list_value_bytes` (types.md Section 2.6)
 
 ---
 
@@ -325,10 +348,6 @@ func(@list1, @list2)      // Concatenates both lists as args
 - Required: `var` - Must have value
 - Optional: `?var` or `?var = default` - Uses default if missing
 - Rest: `@var` - Collects remaining elements
-
-Scatter syntax lowers to the destructuring member of the same sealed semantic
-assignment-target family. It does not create a second statement-only target
-model or a parallel assignment path.
 
 **Semantics:**
 1. Evaluate right side (must be list)
@@ -349,7 +368,7 @@ See statements.md Section 11 for the full binding order and error messages.
 // Optional targets
 {a, ?b = 0} = {1}                  // a=1, b=0 (default)
 {a, ?b = 0} = {1, 2}               // a=1, b=2 (value provided)
-{a, ?b} = {1}                      // a=1, b unchanged
+{a, ?b} = {1}                      // a=1, b unchanged (still unset if it was unset)
 
 // Rest target
 {a, @rest} = {1, 2, 3, 4}          // a=1, rest={2,3,4}
@@ -395,9 +414,10 @@ left || right
 "" || "default"     => "default"
 0 || ""             => ""      // Both falsy, returns right
 "" || 0             => 0       // Both falsy, returns right
+#0 || 5             => 5       // Every object is falsy
 
 // Side effects - RIGHT NEVER CALLED
-valid(obj) || crash()          // crash() not called if valid(obj) is truthy
+valid(obj) || obj:crash()      // verb not called if valid(obj) is truthy
 1 || (x = 5)                   // x not assigned, returns 1
 0 || (x = 5)                   // x assigned 5, returns 5
 ```
@@ -419,6 +439,7 @@ left && right
 ```moo
 1 && 2          => 2
 0 && 2          => 0
+#0 && 5         => #0      // Every object is falsy
 "hi" && "bye"   => "bye"
 
 // Chained short-circuit
@@ -440,17 +461,19 @@ valid(obj) && obj:risky_verb()           // Verb only called if valid
 - Returns `1` if expression is falsy
 - Returns `0` if expression is truthy
 
+`!obj` is `1` for every object, valid or not; use `!valid(obj)`.
+
 ---
 
 ## 8. Bitwise Operators
 
-All bitwise operators require INT operands.
+All bitwise operators require INT operands; any other type, BOOL included,
+raises `E_TYPE`. There are no function forms.
 
 ### 8.1 Bitwise OR (`|.`)
 
 ```moo
 left |. right
-bitor(left, right)  // Function form
 ```
 
 **Semantics:** Binary OR of integer bits
@@ -458,14 +481,12 @@ bitor(left, right)  // Function form
 **Examples:**
 ```moo
 12 |. 10        => 14      // 1100 | 1010 = 1110
-bitor(12, 10)   => 14
 ```
 
 ### 8.2 Bitwise XOR (`^.`)
 
 ```moo
 left ^. right
-bitxor(left, right)  // Function form
 ```
 
 **Semantics:** Binary XOR of integer bits
@@ -473,14 +494,12 @@ bitxor(left, right)  // Function form
 **Examples:**
 ```moo
 12 ^. 10        => 6       // 1100 ^ 1010 = 0110
-bitxor(12, 10)  => 6
 ```
 
 ### 8.3 Bitwise AND (`&.`)
 
 ```moo
 left &. right
-bitand(left, right)  // Function form
 ```
 
 **Semantics:** Binary AND of integer bits
@@ -488,14 +507,12 @@ bitand(left, right)  // Function form
 **Examples:**
 ```moo
 12 &. 10        => 8       // 1100 & 1010 = 1000
-bitand(12, 10)  => 8
 ```
 
 ### 8.4 Bitwise NOT (`~`)
 
 ```moo
 ~expression
-bitnot(expression)  // Function form
 ```
 
 **Semantics:** Binary NOT (ones complement) of integer
@@ -505,53 +522,58 @@ bitnot(expression)  // Function form
 ~0              => -1      // All zeros → all ones
 ~(-1)           => 0       // All ones → all zeros
 ~5              => -6      // 00000101 → 11111010 (two's complement)
-bitnot(0)       => -1
 ```
 
 ### 8.5 Left Shift (`<<`)
 
 ```moo
 value << count
-bitshl(value, count)  // Function form (ToastStunt)
 ```
 
-**Semantics:** Shift bits left, fill with zeros
+**Semantics:** Shift bits left, fill with zeros. Bits shifted out are lost.
 
 **Examples:**
 ```moo
 1 << 4          => 16
-bitshl(1, 4)    => 16
+1 << 63         => -9223372036854775808
+1 << 64         => 0
+1 << 65         => E_INVARG
 ```
 
 **Errors:**
-- `E_INVARG`: Negative shift count
+- `E_TYPE`: Non-integer operand
+- `E_INVARG`: Shift count negative or greater than 64
 
 ### 8.6 Right Shift (`>>`)
 
 ```moo
 value >> count
-bitshr(value, count)  // Function form (ToastStunt)
 ```
 
-**Semantics:** Arithmetic right shift (preserves sign)
+**Semantics:** Logical right shift: zeros enter at the top, so shifting a negative
+number by 1 or more gives a non-negative result (Toast `execute.cc`
+`EOP_BITSHR`).
 
 **Examples:**
 ```moo
-8 >> 1          => 4       // Positive: fills with 0
--8 >> 1         => -4      // Negative: sign-extended (fills with 1)
--1 >> 10        => -1      // All-ones pattern remains all-ones
-bitshr(16, 4)   => 1
+8 >> 1          => 4
+-8 >> 1         => 9223372036854775804
+-1 >> 10        => 18014398509481983
+-1 >> 63        => 1
+-1 >> 0         => -1
+-1 >> 64        => 0
 ```
 
 **Errors:**
 - `E_TYPE`: Non-integer operand
-- `E_INVARG`: Negative shift count
+- `E_INVARG`: Shift count negative or greater than 64
 
 ---
 
 ## 9. Comparison Operators
 
-All comparison operators return `1` (true) or `0` (false).
+`==`, `!=`, `<`, `<=`, `>` and `>=` return INT `1` (true) or `0` (false), never
+BOOL. `in` returns an INT position.
 
 ### 9.1 Equality (`==`, `!=`)
 
@@ -561,12 +583,15 @@ left != right
 ```
 
 **Semantics:**
-- Same type required for equality
-- Different types are never equal
+- Different types are never equal, except BOOL and INT: `true` equals `1` and
+  `false` equals `0`
+- Any two values can be compared; `==` and `!=` raise no errors
 - Lists/maps compared by value (deep)
-- WAIFs compare by reference identity: aliases are equal and separately created WAIFs are unequal
+- WAIFs and ANONs compare by reference identity: aliases are equal, separately created ones are unequal
 
-**Type strictness:** Equality requires **exact type match**. INT and FLOAT are never equal.
+**Type strictness:** INT and FLOAT are never equal. The BOOL and INT rule applies
+inside lists and maps too (`{1} == {true}` is 1); no INT other than `0` and `1`
+equals a BOOL (Toast `utils.cc` `equality`).
 
 **String case:** `==` and `!=` compare strings case-insensitively, including
 strings nested in lists and maps: `"a" == "A"` is 1 and `{"a"} == {"A"}` is 1.
@@ -575,15 +600,16 @@ conformance `language/string_comparison_case.yaml`
 (`equality_operator_is_also_case_insensitive`) pins it. Use `equal()` or
 `strcmp()` for a case-sensitive test.
 
-**List equality:** List equality is **recursive structural comparison**. Two lists are equal if they have the same length and all corresponding elements are equal (using `==` recursively). **Comparison is O(n)** in total element count including nested lists. This is not reference equality - two separately created lists with the same values are equal.
+**List equality:** Two lists are equal if they have the same length and all
+corresponding elements are equal under these same rules.
 
-**Map equality:** Two maps are equal if they have the **same set of (key, value) pairs**:
-- **Iteration order is IGNORED** (order is implementation-defined)
-- Key and value comparison uses deep equality recursively
-- **Comparison is O(n)** in total entry count including nested structures
+**Map equality:** Two maps are equal if they have the same number of entries and,
+taken in key order, equal keys and equal values. The order in which entries were
+inserted does not matter.
 
 ```moo
 ["a" -> 1, "b" -> 2] == ["b" -> 2, "a" -> 1]   => 1 (true)
+["a" -> 1] == ["A" -> 1]                       => 1 (strings ignore case)
 ["a" -> 1] == ["a" -> 1.0]                     => 0 (value types differ)
 ```
 
@@ -592,15 +618,17 @@ conformance `language/string_comparison_case.yaml`
 // Basic equality
 1 == 1              => 1
 1 == 1.0            => 0 (different types!)
-"a" == "a"          => 1
+"a" == "A"          => 1
+true == 1           => 1
+true == 2           => 0
 
 // Deep equality for collections
 {1,2} == {1,2}      => 1
 {1, {2, 3}} == {1, {2, 3}}   => 1      // Recursive deep comparison
 ["a" -> 1] == ["a" -> 1]     => 1      // Maps compared by value
 
-// Float equality (bitwise, no epsilon tolerance)
-1.0 == 1.0          => 1      // Exact bitwise match
+// Float equality (numeric, no epsilon tolerance)
+0.0 == -0.0         => 1
 0.1 + 0.2 == 0.3    => 0      // Float precision issue
                               // Use abs(a - b) < epsilon for tolerance
 
@@ -618,21 +646,23 @@ left > right
 left >= right
 ```
 
-**Valid types:** INT, FLOAT, STR, plus the WAIF special case below.
+**Valid types:** INT, FLOAT, OBJ (by object number), ERR (by error number) and
+STR, plus the special case below.
 
-**Type strictness:** Both operands must be the **same type**. No INT/FLOAT coercion.
-
-**String comparison:** Lexicographic after ASCII case folding. The relational
-operators therefore compare strings case-insensitively, as `==` and `!=` do;
-`equal()` and `strcmp()` are case-sensitive. This distinction is verified
-against Toast by
-`../moo-conformance-tests/src/moo_conformance/_tests/language/string_comparison_case.yaml`.
-
-**WAIF comparison:** Relational comparison of two WAIFs uses the default zero
-ordering result independently of reference equality. Thus `a < b` and `a > b`
-are false, while `a <= b` and `a >= b` are true, even for distinct WAIFs.
-This does not make WAIFs sortable: using WAIF values as `sort()` keys raises
+**Type strictness:** Both operands must be the **same type**. No INT/FLOAT
+coercion, and BOOL does not compare with INT. LIST and MAP operands always raise
 `E_TYPE`.
+
+**String comparison:** Lexicographic by byte after folding ASCII letters to lower
+case (C `strcasecmp`). The relational operators therefore compare strings case-insensitively, as `==` and `!=` do;
+`equal()` and `strcmp()` are case-sensitive. (Conformance
+`language/string_comparison_case.yaml`.)
+
+**BOOL, ANON and WAIF:** Two values of one of these types always order as equal,
+whatever they are: `<` and `>` are 0, `<=` and `>=` are 1. So `false < true` is 0
+and `true <= false` is 1. This says nothing about `==` and does not make them
+sortable: WAIF or ANON values as `sort()` keys raise `E_TYPE`. (Toast
+`execute.cc` `OP_LT`, default case.)
 
 **Examples:**
 ```moo
@@ -640,6 +670,8 @@ This does not make WAIFs sortable: using WAIF values as `sort()` keys raises
 1 < 2           => 1
 1.0 < 2.0       => 1
 1 < 1.0         => E_TYPE  // Type mismatch
+#1 < #2         => 1
+E_TYPE < E_DIV  => 1       // 1 < 2
 
 // Relational string comparison folds ASCII case before ordering
 "A" < "a"       => 0       // Equal after case folding
@@ -653,7 +685,8 @@ This does not make WAIFs sortable: using WAIF values as `sort()` keys raises
 ```
 
 **Errors:**
-- `E_TYPE`: Incompatible types (including INT vs FLOAT); the WAIF/WAIF special case does not raise
+- `E_TYPE`: Operands of different types (including INT vs FLOAT), or two LISTs or
+  two MAPs
 
 ### 9.3 Membership (`in`)
 
@@ -665,47 +698,44 @@ element in collection
 
 | Collection | Returns |
 |------------|---------|
-| LIST | 1-based index if found, 0 if not |
-| MAP | 1 if key exists, 0 if not |
-| STR | 1-based index of substring, 0 if not |
+| LIST | 1-based index of the first equal element, 0 if none |
+| MAP | 1-based position, in key order, of the first entry whose **value** is equal, 0 if none |
+| STR | 1-based index of the first occurrence of the left string, 0 if none |
+
+Lists and maps compare with the rules of `==`, so strings ignore case and `true`
+matches `1`. The string search also ignores case. `in` does not look at map keys;
+use `maphaskey()` (builtins/maps.md). `is_member()` is the case-sensitive form
+for lists and maps.
 
 **Examples:**
 ```moo
-// List membership (returns index)
-2 in {1, 2, 3}        => 2 (index)
-5 in {1, 2, 3}        => 0 (not found)
+// List membership
+2 in {1, 2, 3}        => 2
+"A" in {"b", "a"}     => 2
+5 in {1, 2, 3}        => 0
 
-// Map membership (returns boolean)
-"key" in ["key" -> 1] => 1 (key exists)
-1 in [1 -> "one"]     => 1 (integer keys supported)
-"x" in [1 -> "one"]   => 0 (key type must match)
+// Map membership searches values
+"b" in [1 -> "a", 2 -> "b"]  => 2
+"key" in ["key" -> 1]        => 0
+1 in ["key" -> 1]            => 1
 
-// String membership (returns index)
-"bc" in "abcd"        => 2 (index of substring)
-"z" in "abcd"         => 0 (not found)
+// String membership
+"BC" in "abcd"        => 2
+"z" in "abcd"         => 0
+"" in "abcd"          => 1
 ```
+
+**Errors:**
+- `E_TYPE`: Right operand is not a LIST or MAP, unless both operands are STR
+  (`1 in "123"` raises E_TYPE)
+
+(Toast `execute.cc` `OP_IN`, `collection.cc` `ismember`.)
 
 ---
 
 ## 10. Shift Operators
 
-```moo
-value << count
-value >> count
-```
-
-**Semantics:**
-- `<<`: Left shift, fill with zeros
-- `>>`: Arithmetic right shift (sign-extended)
-
-**Operands:** Both must be INT
-
-**Examples:**
-```moo
-1 << 4      => 16
-16 >> 2     => 4
--8 >> 1     => -4 (sign preserved)
-```
+See Sections 8.5 and 8.6.
 
 ---
 
@@ -726,6 +756,7 @@ left + right
 | INT | FLOAT | `E_TYPE` (no coercion) |
 | STR | STR | STR (concatenation) |
 | LIST | LIST | LIST (concatenation) |
+| LIST | any other type | LIST (the value appended as one element) |
 
 **Examples:**
 ```moo
@@ -733,13 +764,21 @@ left + right
 1.5 + 2.5          => 4.0
 "hello" + " world" => "hello world"
 {1, 2} + {3, 4}    => {1, 2, 3, 4}
+{1, 2} + 3         => {1, 2, 3}
+{1, 2} + {{3}}     => {1, 2, {3}}
+3 + {1, 2}         => E_TYPE
+"a" + 1            => E_TYPE
 ```
 
 **Errors:**
-- `E_TYPE`: Incompatible types
-- `E_QUOTA`: List concatenation whose result is larger than
-  `$server_options.max_list_value_bytes` (strictly greater raises; Toast
-  `execute.cc` `OP_ADD`)
+- `E_TYPE`: Any other combination, including two MAPs
+- `E_FLOAT`: Float result not finite
+- `E_QUOTA`: List result larger than `$server_options.max_list_value_bytes`, or
+  string result longer than `$server_options.max_string_concat` (strictly
+  greater raises; see types.md Section 2.6 for the default, which aborts the task
+  instead; Toast `execute.cc` `OP_ADD`)
+
+INT results wrap on overflow (types.md Section 2.1).
 
 ### 11.2 Subtraction (`-`)
 
@@ -755,6 +794,10 @@ left - right
 | FLOAT | FLOAT | FLOAT |
 | INT | FLOAT | `E_TYPE` (no coercion) |
 
+**Errors:**
+- `E_TYPE`: Any other combination
+- `E_FLOAT`: Float result not finite
+
 ### 11.3 Multiplication (`*`)
 
 ```moo
@@ -768,13 +811,17 @@ left * right
 | INT | INT | INT |
 | FLOAT | FLOAT | FLOAT |
 | INT | FLOAT | `E_TYPE` (no coercion) |
-| STR | INT | STR (repeated) |
 
 **Examples:**
 ```moo
 3 * 4       => 12
-"ab" * 3    => "ababab"
+1.5 * 2.0   => 3.0
+"ab" * 3    => E_TYPE
 ```
+
+**Errors:**
+- `E_TYPE`: Any other combination
+- `E_FLOAT`: Float result not finite
 
 ### 11.4 Division (`/`)
 
@@ -807,6 +854,8 @@ wrap, so the most negative integer divided by `-1` is itself
 `do_divide`; conformance `builtins/math.yaml`, `minint_*`).
 
 **Errors:**
+- `E_TYPE`: Operands of different types, or not numbers; checked before the
+  divisor, so `1 / 0.0` raises E_TYPE
 - `E_DIV`: Division by zero (int or float)
 - `E_FLOAT`: Float quotient not finite
 
@@ -822,7 +871,8 @@ left % right
 (right operand). Modulus by `-1` is `0` for every dividend, and divisors near
 the integer limits do not overflow (Toast `numbers.cc` `do_modulus`;
 conformance `builtins/math.yaml`, `int_modulus_*`, `float_modulus_*`,
-`modulus_*_64bit`).
+`modulus_*_64bit`). The float result is `fmod(fmod(a, b) + b, b)`, unchecked:
+when `fmod(a, b) + b` overflows the result is NaN, and no error is raised.
 
 **Examples:**
 ```moo
@@ -836,7 +886,8 @@ conformance `builtins/math.yaml`, `int_modulus_*`, `float_modulus_*`,
 ```
 
 Because `/` truncates toward zero while `%` floors, `(a / b) * b + (a % b) == a`
-does not hold when the operands have different signs.
+does not hold when the operands have different signs and the division is not
+exact.
 
 **Errors:**
 - `E_DIV`: Modulo by zero (int or float)
@@ -855,6 +906,7 @@ base ^ exponent
 - FLOAT ^ INT → FLOAT (float exponentiation)
 - FLOAT ^ FLOAT → FLOAT (float exponentiation)
 - INT ^ FLOAT → `E_TYPE` (no mixed type exponentiation)
+- Any other combination → `E_TYPE`
 - Right-associative: `2^3^2` = `2^(3^2)` = `2^9` = `512`
 
 **Examples:**
@@ -879,6 +931,7 @@ base ^ exponent
 2 ^ (-1)        => 0       // Any other nonzero base truncates to 0
 (-2) ^ -1       => 0
 0 ^ -1          => E_DIV
+0.0 ^ -1        => E_FLOAT // FLOAT base: not E_DIV
 2.0 ^ (-1)      => 0.5     // FLOAT base supports negative exponents
 
 // Type mixing
@@ -896,15 +949,15 @@ base ^ exponent
 ```
 
 **Integer exponentiation** with a non-negative exponent is repeated
-multiplication in 64-bit integers. With a negative exponent
+multiplication in 64-bit integers, wrapping on overflow (`2 ^ 63` is
+`-9223372036854775808`, `2 ^ 64` is `0`). With a negative exponent
 the result is `1` for base `1`, `-1` or `1` for base `-1` (odd or even
 exponent), E_DIV for base `0`, and `0` for every other base (Toast
 `numbers.cc` `do_power`; conformance `basic/types.yaml`, `power_*`).
 
 **Float exponentiation** calls C `pow()` and raises E_FLOAT when `pow()` sets
-`errno` or the result is not finite. glibc sets `ERANGE` when a finite nonzero
-base underflows to zero, so such results raise E_FLOAT; subnormal results and a
-zero base do not (conformance `language/float_pow_underflow.yaml`).
+`errno` or the result is not finite. A finite nonzero base whose result underflows
+to zero raises E_FLOAT; subnormal results and a zero base do not (conformance `language/float_pow_underflow.yaml`).
 
 ---
 
@@ -924,7 +977,7 @@ Returns `1` if falsy, `0` if truthy.
 ~expression
 ```
 
-Returns ones complement. Requires INT.
+Returns ones complement. Requires INT; other types raise `E_TYPE`.
 
 ### 13.3 Negation (`-`)
 
@@ -932,7 +985,8 @@ Returns ones complement. Requires INT.
 -expression
 ```
 
-Returns numeric negation. Requires INT or FLOAT.
+Returns numeric negation. Requires INT or FLOAT; other types raise `E_TYPE`. The
+most negative integer is its own negation.
 
 ---
 
@@ -944,6 +998,8 @@ Returns numeric negation. Requires INT or FLOAT.
 object.property
 object.(expression)
 ```
+
+The base may be an OBJ, ANON or WAIF.
 
 **Semantics:**
 - Access property on object
@@ -960,9 +1016,11 @@ object.(expression)
 ```
 
 **Errors:**
-- `E_INVIND`: Invalid object (checked first)
+- `E_TYPE`: Base is not an OBJ, ANON or WAIF, or the name is not a string (checked
+  first, so `#-1.(5)` raises E_TYPE)
+- `E_INVIND`: Invalid object
 - `E_PROPNF`: Property not found
-- `E_PERM`: Property not readable
+- `E_PERM`: Property not readable by the current programmer
 
 ### 14.2 Waif Property Access (`.`)
 
@@ -973,10 +1031,14 @@ waif.property
 **Semantics:** Access or assign a property on a WAIF. Copies of the same WAIF
 are aliases, so a property assignment through one alias is visible through all
 of them. Assigning the WAIF to one of its own properties, directly or through
-a list or map, raises `E_RECMOVE`.
+a list, map or other WAIF, raises `E_RECMOVE`.
 
-`waif.class` returns its class object, `waif.wizard` and `waif.programmer`
-return `0`, and assigning `waif.class` raises `E_PERM`.
+`waif.class` returns its class object and `waif.owner` its owner; `waif.wizard`
+and `waif.programmer` return `0`. Assigning any of these four raises `E_PERM`.
+Every other name `p` refers to the property `:p` defined on the class, and obeys
+that property's `r` and `w` flags. If it has the `c` flag, the WAIF's owner
+counts as the property's owner; otherwise the property's own owner does (Toast
+`waif.cc` `waif_property_allows`).
 
 ### 14.3 Indexing (`[ ]`)
 
@@ -986,45 +1048,40 @@ collection[start..end]
 ```
 
 **Semantics:**
-- Single index: get element (1-based)
-- Range: get sublist/substring (inclusive)
+- Single index: get element (1-based), or the value stored under a map key
+- Range: get sublist, substring or the part of a map between two keys (inclusive;
+  types.md Section 5.2)
 
 **Special indices:**
-- `^` = 1 (first)
-- `$` = length (last)
+- `^` = first: `1` for a non-empty list or string, `0` for an empty one, the first
+  key of a map
+- `$` = last: the length of a list or string, the last key of a map
 
-MOO `^` and `$` are frontend spellings. In index or range position, the parser
-lowers them directly to language-neutral **first** and **last** semantic
-boundary expressions. Parser tokens and source marker spelling do not cross
-into verb IR or bytecode compilation.
-
-For a list or string, first resolves to one when the value is non-empty and to
-zero when it is empty, and last resolves to the current length at the point the
-index or range is evaluated. So `""[^..$]` and `{}[^..$]` are `[0..0]` and
-raise E_RANGE, while `""[1..$]` is `""` (Toast `execute.cc` `EOP_FIRST`;
-conformance `language/caret_empty_sequence.yaml`). For a map, first and last
-resolve to the map's first and last keys in key order, in index and range
-position alike (`EOP_FIRST`/`EOP_LAST`; conformance `builtins/map.yaml`,
-`first_last_index`). `^` and `$` are legal only inside index or range brackets.
-Single indexing remains one-based, ranges remain inclusive, and all bounds and
-error behavior remain as specified here and in `types.md`.
+They refer to the innermost bracketed value, evaluated when the index is, and
+are legal only inside index or range brackets, at any depth; elsewhere they are
+a compile error. So `""[^..$]` and `{}[^..$]` are `[0..0]` and raise E_RANGE,
+while `""[1..$]` is `""`. On an empty map `[^]`, `[$]` and `[^..$]` raise
+E_RANGE. (Toast `execute.cc` `EOP_FIRST`/`EOP_LAST`; conformance `language/caret_empty_sequence.yaml`,
+`builtins/map.yaml` `first_last_index`.)
 
 **Errors:**
-- `E_RANGE`: Index out of bounds
-- `E_TYPE`: Invalid index type
+- `E_TYPE`: Base is not a LIST, STR, MAP or WAIF; a list or string index or bound
+  is not an INT; or a map key or bound is a LIST or MAP
+- `E_RANGE`: List or string index out of bounds, or map key not present
 
 **WAIF indexing:** A WAIF whose valid class is owned by a wizard may dispatch
 indexed access to executable class handlers. `waif[key]` calls `:_index` with
-the key. `waif[key] = value` calls `:_set_index` with the key and value; the
-handler's return value replaces the indexed base, so a handler returning `this`
-preserves a local WAIF variable.
+the key as its only argument and returns its result. `waif[key] = value` calls
+`:_set_index` with the key and value; the handler's return value replaces the indexed base, so a handler returning `this`
+preserves a local WAIF variable. `waif[a][b] = value` calls `:_index` with `a`,
+stores into the result, and passes that to `:_set_index`. Ranges, `^` and `$` are
+not supported on a WAIF and raise `E_TYPE`.
 
 If the required handler is absent, or the WAIF class is not wizard-owned,
 indexing raises `E_TYPE`. If the class has been recycled, indexing raises
 `E_INVIND`.
 
-These WAIF operator semantics are frozen by
-[`waif_authority.yaml`](../../moo-conformance-tests/src/moo_conformance/_tests/language/waif_authority.yaml).
+(Conformance `language/waif_authority.yaml`.)
 
 ### 14.4 Verb Call (`:`)
 
@@ -1038,9 +1095,24 @@ object:(expression)(args)
 - Dynamic form evaluates expression to verb name
 
 **Errors:**
-- `E_VERBNF`: Verb not found
-- `E_PERM`: Verb not executable
-- `E_INVIND`: Invalid object
+- `E_TYPE`: Verb name is not a string, or the base is a value with no handler
+  (below)
+- `E_INVIND`: Invalid object, or a WAIF whose class has been recycled
+- `E_VERBNF`: No verb of that name with the `x` flag; a verb without `x` counts as
+  not found
+- `E_MAXREC`: Verb calls nested too deeply
+
+**Verbs on other values:** When the base is an INT, FLOAT, STR, ERR, LIST or MAP,
+the verb is looked up on the object held in `#0.int_proto`, `#0.float_proto`,
+`#0.str_proto`, `#0.err_proto`, `#0.list_proto` or `#0.map_proto`, and runs with
+`this` set to the value. An OBJ that is not valid uses `#0.obj_proto` the same
+way. If the property is missing or does not hold a valid object, the call raises
+`E_TYPE` (`E_INVIND` for an OBJ). BOOL has no such property and always raises
+`E_TYPE`. (Toast `execute.cc` `OP_CALL_VERB`.)
+
+**WAIFs:** `waif:name(args)` calls the verb `:name` on the WAIF's class, with
+`this` set to the WAIF. The callee's `verb` variable holds `name` without the
+colon.
 
 ---
 
@@ -1065,12 +1137,14 @@ list[$]     // Last element (same as list[length(list)])
 list[^..$]  // Entire list; E_RANGE when list is empty
 ```
 
-These are MOO spellings for the semantic first and last boundary operations
-defined in Section 14.3, not bytecode or VM token values.
+See Section 14.3 for their exact meaning.
 
 ---
 
 ## 16. Operator Summary by Type
+
+Comparison operators return INT. Operators not listed for a type raise `E_TYPE`,
+except `&&`, `||`, `!`, `? |`, `==` and `!=`, which accept every type.
 
 ### 16.1 INT Operations
 
@@ -1078,7 +1152,7 @@ defined in Section 14.3, not bytecode or VM token values.
 |----------|--------|
 | `+ - * / %` | INT (`/` truncates, `%` floors) |
 | `^` | INT |
-| `< <= > >= == !=` | BOOL |
+| `< <= > >= == !=` | INT |
 | `\|. &. ^. ~ << >>` | INT |
 
 ### 16.2 FLOAT Operations
@@ -1086,34 +1160,41 @@ defined in Section 14.3, not bytecode or VM token values.
 | Operator | Result |
 |----------|--------|
 | `+ - * / % ^` | FLOAT |
-| `< <= > >= == !=` | BOOL |
+| `< <= > >= == !=` | INT |
 
 ### 16.3 STR Operations
 
 | Operator | Result |
 |----------|--------|
 | `+` | STR (concat) |
-| `*` (with INT) | STR (repeat) |
-| `< <= > >= == !=` | BOOL |
-| `in` | INT (index) |
-| `[ ]` | STR (substring) |
+| `< <= > >= == !=` | INT |
+| `in` (STR in STR) | INT (index) |
+| `[ ]` | STR (character or substring) |
 
 ### 16.4 LIST Operations
 
 | Operator | Result |
 |----------|--------|
-| `+` | LIST (concat) |
-| `== !=` | BOOL |
+| `+` | LIST (concat or append) |
+| `== !=` | INT |
 | `in` | INT (index) |
-| `[ ]` | Value or LIST |
+| `[ ]` | Value (index) or LIST (range) |
 
 ### 16.5 MAP Operations
 
 | Operator | Result |
 |----------|--------|
-| `== !=` | BOOL |
-| `in` | BOOL |
-| `[ ]` | Value |
+| `== !=` | INT |
+| `in` | INT (position of a value) |
+| `[ ]` | Value (key) or MAP (range) |
+
+### 16.6 OBJ, ERR, BOOL, ANON and WAIF Operations
+
+| Operator | Result |
+|----------|--------|
+| `== != < <= > >=` | INT (BOOL, ANON and WAIF always order as equal) |
+| `.` | Property value (OBJ, ANON, WAIF) |
+| `[ ]` | Result of the class's `:_index` verb (WAIF) |
 
 ---
 
@@ -1121,11 +1202,17 @@ defined in Section 14.3, not bytecode or VM token values.
 
 | Value | Truthy? |
 |-------|---------|
-| `0` | No |
-| `0.0` | No |
+| INT `0` | No |
+| FLOAT `0.0`, `-0.0` | No |
 | `""` | No |
 | `{}` | No |
 | `[]` | No |
 | `false` | No |
-| WAIF | No |
-| Everything else | Yes |
+| Any OBJ, valid or not | No |
+| Any ERR | No |
+| Any ANON | No |
+| Any WAIF | No |
+| Any other INT, FLOAT, STR, LIST or MAP | Yes |
+| `true` | Yes |
+
+(Toast `utils.cc` `is_true`.)
