@@ -732,6 +732,9 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			readerID = reader.ID
 		}
 	}
+	if readerID != 0 && killStaged(ctx, readerID) {
+		readerID, parsing = 0, false
+	}
 	var backgroundUsage int64
 	var activeBackground bool
 	if observe := hostOf(ctx).BackgroundQueueUsage; observe != nil {
@@ -807,6 +810,15 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 	return (ctx.Task != nil && t == ctx.Task) || (ctx.Context != nil && ctx.TaskID != 0 && t.ID == ctx.TaskID)
 }
 
+// killStaged reports whether this slice has killed the task and not committed.
+func killStaged(ctx *Execution, id int64) bool {
+	if ctx.StoreTxn == nil {
+		return false
+	}
+	row, staged := ctx.StoreTxn.StagedTaskRow(id)
+	return staged && !row.Live()
+}
+
 func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID, visit func(types.ObjID)) {
 	for _, t := range tasks.GetQueuedTasks(player) {
 		if isCallingTask(ctx, t) || t.WaitsOffQueue() {
@@ -816,10 +828,8 @@ func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID
 		if !matches {
 			continue
 		}
-		if ctx.StoreTxn != nil {
-			if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue
-			}
+		if killStaged(ctx, t.ID) {
+			continue
 		}
 		visit(entry.Programmer)
 	}
