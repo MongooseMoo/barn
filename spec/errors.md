@@ -2,42 +2,39 @@
 
 ## Overview
 
-ToastStunt has 19 error codes (`structures.h` `enum error`). Each error has a numeric value, a symbolic name, a default message, and specific conditions that trigger it.
+The error values of ToastStunt are numbered 0 to 18.
 
 ---
 
 ## 1. Error Code Table
 
-The default message is the text Toast's `unparse_error()` (`unparse.cc`) gives
-the error; it is the second element of a caught error when no more specific
-message was supplied (for example, scatter E_ARGS reports `Incorrect number of
-arguments`; conformance `language/scatter_error_messages.yaml`).
+`toint()` gives an error's value and `tostr()` its default message. The default
+message is also the second element of a caught error when the operation supplied no
+other message.
 
-| Code | Name | Value | Category | Default message |
-|------|------|-------|----------|-----------------|
-| E_NONE | No error | 0 | Success | `No error` |
-| E_TYPE | Type mismatch | 1 | Type | `Type mismatch` |
-| E_DIV | Division by zero | 2 | Arithmetic | `Division by zero` |
-| E_PERM | Permission denied | 3 | Security | `Permission denied` |
-| E_PROPNF | Property not found | 4 | Object | `Property not found` |
-| E_VERBNF | Verb not found | 5 | Object | `Verb not found` |
-| E_VARNF | Variable not found | 6 | Runtime | `Variable not found` |
-| E_INVIND | Invalid indirection | 7 | Object | `Invalid indirection` |
-| E_RECMOVE | Recursive move | 8 | Object | `Recursive move` |
-| E_MAXREC | Too many verb calls | 9 | Runtime | `Too many verb calls` |
-| E_RANGE | Range error | 10 | Collection | `Range error` |
-| E_ARGS | Wrong argument count | 11 | Call | `Incorrect number of arguments` |
-| E_NACC | Move refused by destination | 12 | Security | `Move refused by destination` |
-| E_INVARG | Invalid argument | 13 | Call | `Invalid argument` |
-| E_QUOTA | Resource limit exceeded | 14 | Resource | `Resource limit exceeded` |
-| E_FLOAT | Float error | 15 | Arithmetic | `Floating-point arithmetic error` |
-| E_FILE | File error | 16 | I/O | `File error` |
-| E_EXEC | Exec error | 17 | I/O | `Exec error` |
-| E_INTRPT | Interrupted | 18 | Task | `Interrupted` |
+| Code | Value | Default message |
+|------|-------|-----------------|
+| E_NONE | 0 | `No error` |
+| E_TYPE | 1 | `Type mismatch` |
+| E_DIV | 2 | `Division by zero` |
+| E_PERM | 3 | `Permission denied` |
+| E_PROPNF | 4 | `Property not found` |
+| E_VERBNF | 5 | `Verb not found` |
+| E_VARNF | 6 | `Variable not found` |
+| E_INVIND | 7 | `Invalid indirection` |
+| E_RECMOVE | 8 | `Recursive move` |
+| E_MAXREC | 9 | `Too many verb calls` |
+| E_RANGE | 10 | `Range error` |
+| E_ARGS | 11 | `Incorrect number of arguments` |
+| E_NACC | 12 | `Move refused by destination` |
+| E_INVARG | 13 | `Invalid argument` |
+| E_QUOTA | 14 | `Resource limit exceeded` |
+| E_FLOAT | 15 | `Floating-point arithmetic error` |
+| E_FILE | 16 | `File error` |
+| E_EXEC | 17 | `Exec error` |
+| E_INTRPT | 18 | `Interrupted` |
 
-The server supplies a more specific message, and often a value, for these errors
-(`execute.cc`, `functions.cc` `call_bi_func`); the value is 0 where none is
-given:
+These errors have a more specific message, and some have a value:
 
 | Error | Message | Value |
 |-------|---------|-------|
@@ -48,13 +45,11 @@ given:
 | Missing verb | `Verb not found: #0:nosuch()` | `{#0, "nosuch"}` |
 | Unset variable | `Variable not found: x` | `{#-1, "x"}` |
 
+In the expected codes, STR, LIST, MAP, ANON and WAIF are their `typeof()` values
+plus 128. The actual code is the `typeof()` value.
+
 Some operations raise E_TYPE with only the default message, for example
 `{1}["a"]` and `length(5)`.
-
-**Error names in source** are keywords matched in any letter case, as whole
-identifiers only: `e_type` and `E_Type` are `E_TYPE`, while `E_TYPEx` and
-`E_IN3ARG` are ordinary variables (grammar.md Section 9.1; conformance
-`language/error_name_case.yaml`).
 
 ---
 
@@ -62,15 +57,14 @@ identifiers only: `e_type` and `E_Type` are `E_TYPE`, while `E_TYPEx` and
 
 ### 2.1 E_NONE (0) - No Error
 
-**Description:** An ordinary error value that names success. The operators never
-raise it, but `raise(E_NONE)` does, and it can be caught like any other error.
-`sqlite_open()` raises it when `sqlite3_open` fails (builtins/sqlite.md).
+`raise(E_NONE)` raises it, and it can be caught like any other error. `sqlite_open()` raises it when the database file cannot
+be opened (builtins/sqlite.md).
 
 ---
 
 ### 2.2 E_TYPE (1) - Type Mismatch
 
-**Description:** An operation received the wrong type of value.
+An operation received the wrong type of value.
 
 | Context | Example | Trigger |
 |---------|---------|---------|
@@ -104,24 +98,24 @@ raise it, but `raise(E_NONE)` does, and it can be caught like any other error.
 
 ### 2.4 E_PERM (3) - Permission Denied
 
-**Description:** The permissions the verb runs with (its programmer, or the
+The permissions the verb runs with (its programmer, or the
 object named by `set_task_perms()`) do not allow the operation.
 
 | Context | Condition |
 |---------|-----------|
-| Property read | Property lacks `r`; caller is neither its owner nor a wizard |
-| Property write | Property lacks `w`; caller is neither its owner nor a wizard |
-| Built-in property write | For example `.name` by someone other than the object's owner or a wizard, or `.wizard` by a non-wizard |
-| `create()`, `chparent()` | Parent lacks the `f` flag and is not owned by the caller |
-| `recycle()`, `move()` | Object not owned by the caller |
-| Adding or changing verbs and properties | Object, verb or property neither owned by the caller nor writable |
-| `eval()`, `set_verb_code()` | Caller is not a programmer |
-| `set_task_perms()` | Non-wizard naming another object |
-| Wizard-only builtins | `shutdown()`, `exec()`, `file_open()` and others |
+| Property read | The property lacks `r`; the programmer is neither its owner nor a wizard |
+| Property write | The property lacks `w`; the programmer is neither its owner nor a wizard |
+| Built-in property write | `.name` by someone other than the object's owner or a wizard; `.wizard` by a non-wizard |
+| `create()`, `chparent()` | The new parent lacks the `f` flag and is not owned by the programmer |
+| `recycle()`, `move()` | The object is not owned by the programmer |
+| Adding a verb or property | The programmer does not own the object, and the object lacks the `w` flag |
+| Changing a verb or property | The programmer does not own the verb or property, and it lacks the `w` flag; `set_property_info()` also needs ownership when the owner changes |
+| `eval()`, `set_verb_code()` | The programmer's `programmer` flag is false, even if it is a wizard |
+| `set_task_perms()` | A non-wizard names another object |
+| `shutdown()`, `exec()`, `file_open()` | The programmer is not a wizard |
 | Protected builtins | `$server_options.protect_NAME` is true, no `#0:bf_NAME` verb exists, the caller is not `#0` and the programmer is not a wizard |
 
-Wizards pass all of these checks. Calling a verb that lacks the `x` flag raises
-E_VERBNF, not E_PERM.
+A wizard passes every check in this table except that of the `programmer` flag.
 
 ---
 
@@ -146,14 +140,14 @@ Reading and writing search the object and its ancestors.
 | `pass()` | No ancestor defines the verb |
 | Verb builtins | `verb_info(obj, "missing")`, `verb_code(obj, "missing")` |
 
-A verb call searches the object and its ancestors. The verb builtins look only
+A verb call searches the object and its ancestors. `verb_info()` and `verb_code()` look only
 at the object itself.
 
 ---
 
 ### 2.7 E_VARNF (6) - Variable Not Found
 
-**Description:** A variable was read before it was assigned. This is always a
+A variable was read before it was assigned. This is always a
 run-time error; a program that reads a variable it never assigns compiles.
 
 | Context | Example |
@@ -167,7 +161,7 @@ run-time error; a program that reads a variable it never assigns compiles.
 
 ### 2.8 E_INVIND (7) - Invalid Indirection
 
-**Description:** A property or verb was looked up on an invalid object (never
+A property or verb was looked up on an invalid object (never
 created, recycled, or negative).
 
 | Context | Example |
@@ -175,11 +169,11 @@ created, recycled, or negative).
 | Property access | `#99999.name`, `#-1.name` |
 | Verb call | `#99999:verb()`, unless `#0.obj_proto` is a valid object, which then receives the call |
 | `pass()` | The object that defines the running verb has no parent |
-| Waif | Property access when the waif's class is invalid |
+| Waif | The waif's class is invalid, and the property is not `owner`, `class`, `wizard` or `programmer` |
 | Some builtins | `object_bytes(#99999)`, `locations(#99999)`, `owned_objects(#99999)` |
 
-Most builtins raise E_INVARG for an invalid object, among them `parent()`,
-`children()`, `properties()` and `move()`. `valid(#99999)` returns 0.
+`parent(#99999)`, `children(#99999)`, `properties(#99999)` and
+`move(#99999, #0)` raise E_INVARG instead. `valid(#99999)` returns 0.
 
 ---
 
@@ -195,13 +189,14 @@ Most builtins raise E_INVARG for an invalid object, among them `parent()`,
 
 ### 2.10 E_MAXREC (9) - Too Many Verb Calls
 
-**Description:** A verb call, `pass()` or `eval()` would exceed the task's
+A verb call, `pass()` or `eval()` would exceed the task's
 maximum stack depth. The limit is `$server_options.max_stack_depth`; the default
-is 50 (`DEFAULT_MAX_STACK_DEPTH`), and a smaller setting has no effect. A change
+is 50, and a smaller setting has no effect. A change
 applies to tasks that start after `load_server_options()`, not to the running one.
 
-`pcre_match()` raises it with the message "Too many iterations of matching loop:
-N" when a global match passes `$server_options.pcre_match_max_iterations`.
+`pcre_match()` raises it when a global match reaches
+`$server_options.pcre_match_max_iterations` matches. With that option at 100, the message is
+`Too many iterations of matching loop: 100`.
 
 ---
 
@@ -217,7 +212,7 @@ N" when a global match passes `$server_options.pcre_match_max_iterations`.
 | Builtins | `listdelete({}, 1)`, `listset({1}, 2, 5)`, `mapdelete([1 -> 2], 3)` |
 
 A range whose end is before its start is empty, not an error:
-`{1, 2, 3}[5..3]` is `{}`. `random(0)` and `random(-1)` raise E_INVARG.
+`{1, 2, 3}[5..3]` is `{}`.
 
 ---
 
@@ -228,7 +223,7 @@ A range whose end is before its start is empty, not an error:
 | Builtin, too few or too many | `length()`, `length("a", "b")` |
 | Scatter assignment | `{a, b} = {1}`, `{a} = {1, 2}` |
 
-Verbs have no declared argument count. A verb call never raises E_ARGS itself;
+A verb call never raises E_ARGS itself, whatever the number of arguments;
 the scatter on `args` inside the verb does.
 
 ---
@@ -237,14 +232,14 @@ the scatter on `args` inside the verb does.
 
 | Context | Condition |
 |---------|-----------|
-| `move()` | The programmer is not a wizard and the destination's `:accept` verb returned a false value or does not exist (`objects.cc` `do_move`) |
-| `memory_usage()` | `/proc/self/statm` cannot be parsed (`server.cc`) |
+| `move()` | The programmer is not a wizard and the destination's `:accept` verb returned a false value or does not exist |
+| `memory_usage()` | `/proc/self/statm` cannot be parsed |
 
 ---
 
 ### 2.14 E_INVARG (13) - Invalid Argument
 
-**Description:** An argument has the right type but not an acceptable value.
+An argument has the right type but not an acceptable value.
 
 | Context | Example |
 |---------|---------|
@@ -255,7 +250,7 @@ the scatter on `args` inside the verb does.
 | File mode | `file_open(path, "r")` |
 | Parsing | `parse_json("not json")` |
 | Math domain | `sqrt(-1.0)`, `asin(2.0)`, `acos(1.5)` |
-| `random()` | `random(0)` |
+| `random()` | `random(0)`, `random(-1)` |
 | `exec()` | `exec({"no_such_program"})`, message "Does not exist" |
 
 `create(#-1)` is valid: it makes an object without a parent.
@@ -266,21 +261,23 @@ the scatter on `args` inside the verb does.
 
 | Context | Condition |
 |---------|-----------|
-| `fork`, `suspend()` | The programmer has `queued_task_limit` queued tasks (tasks.md) |
-| String, list and map building | The result would exceed `$server_options.max_string_concat`, `max_list_value_bytes` or `max_map_value_bytes`, and `$server_options.max_concat_catchable` is true. When it is false, the default, the task is aborted as out of seconds instead |
-| `file_open()` | Too many files open |
-| `sqlite_open()` | Too many connections open |
-| `exec()` | 256 processes already running (`EXEC_MAX_PROCESSES`) |
-| Builtins run in background threads | `$server_options.max_background_threads` (default 20) calls are already queued |
+| `fork`, `suspend()` | The programmer already has as many queued tasks as `queued_task_limit` allows (tasks.md) |
+| String, list and map building | The result would exceed `$server_options.max_string_concat`, `max_list_value_bytes` or `max_map_value_bytes`, and `$server_options.max_concat_catchable` is true |
+| `file_open()` | As many files are open as `$server_options.file_io_max_files` allows (default 256); message "Too many files open" |
+| `sqlite_open()` | As many databases are open as `$server_options.sqlite_max_handles` allows (default 20); message "Too many database connections open." |
+| `exec()` | 256 processes are already running |
+| Builtins run in background threads | As many calls are queued as `$server_options.max_background_threads` allows (default 20) |
 | `listen()` | The address cannot be bound |
 | `create()`, `recreate()` | The owner's `ownership_quota` is used up; only in a server compiled with `OWNERSHIP_QUOTA`, which is off by default |
+
+When `max_concat_catchable` is false, the default, building too large a string, list or map aborts
+the task as out of seconds instead.
 
 ---
 
 ### 2.16 E_FLOAT (15) - Floating-Point Arithmetic Error
 
-**Description:** The result of a FLOAT operation is not a finite number. Infinity
-and NaN are never returned by arithmetic.
+The result of a FLOAT operation is not a finite number.
 
 | Context | Example |
 |---------|---------|
@@ -288,26 +285,23 @@ and NaN are never returned by arithmetic.
 | Undefined result | `-8.0 ^ 0.5` |
 | Infinite result | `0.0 ^ -1`, `log(0.0)` |
 
-`0.0 / 0.0` raises E_DIV, and `asin(2.0)` raises E_INVARG.
-
 ---
 
 ### 2.17 E_FILE (16) - File Error
 
-**Description:** A file operation failed in the operating system. The message is
-the system's error text, and the value names the builtin: `file_open("missing.txt",
-"r-tn")` raises `{E_FILE, "No such file or directory", "file_open"}`. See
-builtins/fileio.md. `memory_usage()` raises it when `/proc/self/statm` cannot be
-read.
+A file operation failed in the operating system. The message is the system's error
+text: `file_open("missing.txt", "r-tn")` raises `{E_FILE, "No such file or directory",
+"file_open"}` and `file_remove("missing.txt")` raises `{E_FILE, "No such file or directory",
+"missing.txt"}` (builtins/fileio.md). `memory_usage()` raises E_FILE when
+`/proc/self/statm` cannot be opened.
 
 ---
 
 ### 2.18 E_EXEC (17) - Exec Error
 
-**Description:** `exec()` could not create the process or its pipes, or could not
+`exec()` could not create the process or its pipes, or could not
 write the given input to it, for example because the input does not fit in the
-pipe and the program has not read it (`exec.cc` `exec_waiter_suspender`). A missing
-program raises E_INVARG. There is no time limit.
+pipe and the program has not read it.
 
 ---
 
@@ -315,8 +309,8 @@ program raises E_INVARG. There is no time limit.
 
 | Context | Behavior |
 |---------|----------|
-| Interrupted task restored from a database | A task that was waiting in `read()`, `read_http()`, `exec()` or a background thread when the database was written resumes after the restart, and the call raises `E_INTRPT` (`tasks.cc` `write_task_queue`, `read_task_queue`; `execute.cc` `resume_from_previous_vm`) |
-| `curl()` aborted by server shutdown | Returns an `E_INTRPT` error map, "Transfer aborted: server is shutting down" (`curl.cc`) |
+| Interrupted task restored from a database | A task that was waiting in `read()`, `read_http()`, `exec()` or a background thread when the database was written resumes after the restart, and the call raises `E_INTRPT` |
+| `curl()` aborted by server shutdown | Returns an `E_INTRPT` error map, "Transfer aborted: server is shutting down" |
 
 ---
 
@@ -324,22 +318,19 @@ program raises E_INVARG. There is no time limit.
 
 ### 3.0 Raising Versus Returning
 
-Whether an error raised by an operation unwinds the task depends on the
+Whether an operation's error is raised depends on the
 running verb's `d` (debug) flag. In a verb with the flag, the error is raised:
-it propagates to the nearest matching handler or aborts the task. In a verb
-without the flag, the error code is pushed as the value of the failing
-operation and execution continues with the next operation (Toast
-`execute.cc` `PUSH_ERROR` / `RAISE_ERROR`, gated on the activation's `debug`
-field set from `VF_DEBUG`).
+it goes to the nearest matching handler or aborts the task (Section 3.3). In a verb
+without the flag, the error code becomes the value of the failing
+operation and the verb goes on with the next operation.
 
 Only the failing operation is replaced; the surrounding expression is intact.
 In a non-debug verb, `return {99, this.no_such_prop["k"], 77};` returns
 `{99, E_TYPE, 77}`: the missing property yields `E_PROPNF` as a value, indexing
-that error value yields `E_TYPE`, and the list is still built. A caller of that
-verb receives the list as an ordinary return value (conformance
-`language/nondebug_keyed_property_error.yaml`).
+that error value yields `E_TYPE`, and the list is still built.
 
 Further consequences in a non-debug verb:
+
 - `try`/`except` and catch expressions do not see the verb's own errors:
   `` `1/0 ! ANY => 5' `` is `E_DIV`, not 5.
 - `raise()` and other builtins return the error code as their value.
@@ -371,49 +362,50 @@ See statements.md Section 9.
 result = `this:risky() ! E_TYPE => default_value';
 ```
 
-Without `=> default_value` the result is the error code. See operators.md.
+Without `=> default_value` the result is the error code.
+
+See [operators.md](operators.md).
 
 ### 3.3 Error Propagation
 
 A raised error goes to the innermost handler whose codes contain it, in the
 running verb first and then in its callers. Finally blocks between the error and
-the handler run first, innermost first. If there is no handler, all pending
-finally blocks run and the task is aborted:
+the handler run first, innermost first.
+
+If there is no handler, all pending finally blocks run (statements.md Section 10) and the task is aborted:
 
 1. `#0:handle_uncaught_error(code, message, value, stack, traceback)` is called.
    `traceback` is the printed text below as a list of strings.
 2. If that verb does not exist, or returns a false value, the traceback is
    printed to the task's player.
 
-A task that runs out of ticks or seconds cannot catch that, and its finally
-blocks do not run. `#0:handle_task_timeout("ticks" or "seconds", stack,
-traceback)` is called in the same way. tasks.md Sections 10.3 and 12 describe
-both hooks.
+A task that runs out of ticks or seconds cannot catch that.
+`#0:handle_task_timeout("ticks" or "seconds", stack,
+traceback)` is called in the same way.
 
 ### 3.4 Caught Errors and Stack Frames
 
 The `except` variable is `{code, message, value, traceback}`. `traceback` is a
 list of frames, from the frame where the error was raised to the frame that
 handles it; the `stack` argument of the hooks has the same form and covers the
-whole stack (`execute.cc` `make_stack_list`).
+whole stack.
 
 - A verb frame is `{this, verb name, programmer, verb location, player, line}`.
 - A builtin that called a verb or `eval()` has its own frame, `{#-1, builtin
-  name, #-1, #-1, player, n}`, where `n` is an internal position, not a line.
+  name, #-1, #-1, player, n}`, where `n` is not a line number.
 - If `$server_options.include_rt_vars` is true (default false), each frame has a
   seventh element, a map of the frame's variables.
 
 Line numbers refer to the program as `verb_code()` lists it, which can differ
-from the text that was compiled (conformance
-`language/traceback_line_numbering.yaml`).
+from the text that was compiled.
 
-The printed form has one line per frame (`execute.cc` `print_error_backtrace`):
+The printed form has one line per frame:
 
 ```
-#15:inner, line 2:  Division by zero
+#14:inner, line 2:  Division by zero
 ... called from #-1:Input to EVAL (this == #-1), line 1
 ... called from built-in function eval()
-... called from #16:mid (this == #16), line 1
+... called from #15:mid (this == #15), line 1
 ... called from #12:test (this == #12), line 2
 (End of traceback)
 ```
@@ -427,4 +419,4 @@ seconds`.
 
 `raise(code [, message [, value]])` raises any value as an error, not only ERR
 values: `raise("foo")` is caught by `except ("foo")`. The default message is
-`tostr(code)` and the default value is 0. See builtins/tasks.md.
+`tostr(code)` and the default value is 0 (builtins/tasks.md).
