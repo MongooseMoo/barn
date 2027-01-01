@@ -384,9 +384,8 @@ func builtinTime(ctx *Execution, args []types.Value) types.Result {
 
 // builtinFtime implements ftime([time])
 // Returns current time as float (seconds since epoch with fractional seconds)
-// If an argument is provided, Toast returns its monotonic process clock.
-var ftimeEpoch = time.Now()
-
+// If an argument is provided, Toast returns a clock counting from boot: 2 is
+// CLOCK_MONOTONIC_RAW, any other integer CLOCK_MONOTONIC.
 func builtinFtime(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 0 {
 		now := time.Now()
@@ -396,7 +395,7 @@ func builtinFtime(ctx *Execution, args []types.Value) types.Result {
 		if args[0].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		return types.Ok(types.NewFloat(time.Since(ftimeEpoch).Seconds()))
+		return types.Ok(types.NewFloat(secondsSinceBoot(args[0].Int() == 2)))
 	}
 	return types.Err(types.E_ARGS)
 }
@@ -413,16 +412,17 @@ func builtinCtime(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	const maxCtime = int64(2147483647) * 31536000
-	if timestamp < -maxCtime {
+	t := time.Unix(min(timestamp, maxCtime), 0)
+	// C counts the year from 1900 in an int; localtime() fails before the first
+	// second, local time, of the earliest such year.
+	const firstSecond = -67768040609740800
+	if _, offset := t.Zone(); timestamp < firstSecond-int64(offset) {
 		return types.Err(types.E_INVARG)
 	}
-	if timestamp > maxCtime {
-		timestamp = maxCtime
-	}
-	t := time.Unix(timestamp, 0)
 	// MOO format matches Toast's ctime: "Sun Dec 26 22:30:00 2025 MST" — the
-	// local timezone abbreviation is appended. Go's _2 gives a space-padded day.
-	return types.Ok(types.NewStr(t.Format("Mon Jan _2 15:04:05 2006 MST")))
+	// local timezone abbreviation is appended. Go's _2 gives a space-padded day;
+	// its 2006 would zero-pad the year.
+	return types.Ok(types.NewStr(t.Format("Mon Jan _2 15:04:05 ") + strconv.Itoa(t.Year()) + t.Format(" MST")))
 }
 
 // builtinServerVersion implements server_version([key])
@@ -832,7 +832,13 @@ func builtinDumpDatabase(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
-	delay := args[1].Int()
+	result, delay := types.NewStr("Hello, world."), int64(5)
+	if len(args) > 0 {
+		result = args[0]
+	}
+	if len(args) > 1 {
+		delay = args[1].Int()
+	}
 	if delay < 0 {
 		return types.Err(types.E_INVARG)
 	}
@@ -840,7 +846,7 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 	if delay == 0 || !threadedCall(ctx) {
-		return types.Ok(args[0])
+		return types.Ok(result)
 	}
 	if delay > math.MaxInt64/int64(time.Second) {
 		return types.Err(types.E_INVARG)
@@ -851,7 +857,6 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		runtimeContext = context.Background()
 	}
 	duration := time.Duration(delay) * time.Second
-	result := args[0]
 	return runInBackground(ctx, func() types.Result {
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
@@ -921,7 +926,7 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 
 func systemDescriptors() []Descriptor {
 	return []Descriptor{
-		function("background_test", Ambient, builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
+		function("background_test", Ambient, builtinBackgroundTest, 0, 2, 2, 0).withCapability(config.BackgroundTasks),
 		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
 		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
 		function("getenv", Ambient, builtinGetenv, 1, 1, 2).repeatable(),

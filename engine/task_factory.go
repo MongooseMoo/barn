@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"sort"
 	"time"
@@ -213,6 +212,9 @@ type serverHookOptions struct {
 	system, login bool
 	onStart       func(int64)
 	onComplete    func(types.Result)
+	// reports is the task whose run the hook reports. Toast runs the hook as
+	// that task: it has the same number and task_local() value.
+	reports *Task
 }
 
 func (s *Runtime) escapeServerHookArguments(args []types.Value) {
@@ -252,9 +254,20 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	if len(diagnostics) > 0 {
 		return nil, types.Result{}, fmt.Errorf("compile %s on #%d: %s", verbName, defObjID, diagnostics[0].Error())
 	}
-	taskID := s.newTaskID()
+	reports := options.reports
+	var taskID int64
+	if reports != nil && s.giveUpTaskNumber(reports) {
+		taskID = reports.ID
+	} else {
+		taskID = s.newTaskID()
+	}
 	ticks, seconds := foregroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, player, program, ticks, seconds)
+	if reports != nil {
+		local := reports.GetTaskLocal()
+		s.store.MarkFinalizersEscaped(local)
+		t.SetTaskLocal(local)
+	}
 	s.populateContextDependencies(t.Context)
 	t.StartTime = time.Now()
 	t.Programmer = verb.Owner
@@ -337,10 +350,11 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 	if forkProg == nil {
 		return nil
 	}
-	firstLine := 1
-	if line := forkProg.LineForIP(0); line > 0 {
-		firstLine = line
+	firstLine := forkProg.LineForIP(0)
+	if firstLine <= 0 && forkInfo.Body != nil {
+		firstLine = forkInfo.Body.FirstLine() // an empty body has no lines of its own
 	}
+	firstLine = max(firstLine, 1)
 
 	ticks, seconds := backgroundTaskLimits(s.store)
 	t := NewTaskFull(taskID, forkInfo.Player, nil, ticks, seconds)
@@ -348,15 +362,7 @@ func (s *Runtime) registerForkedTask(parent *task.State, forkInfo *types.ForkInf
 
 	now := time.Now()
 	delay := forkInfo.Delay
-	if math.IsNaN(delay) || math.IsInf(delay, 1) {
-		// Stock 64-bit Toast's fork timer converts NaN and +Inf to the
-		// minimum signed seconds offset. The nonfinite microsecond
-		// conversion never rounds that visible deadline up as a finite
-		// timer's ordinary fractional component can.
-		t.StartTime = time.Unix(now.Unix()+math.MinInt64, 0)
-	} else {
-		t.StartTime = task.StartAfter(now, delay)
-	}
+	t.StartTime = task.StartAfter(now, delay)
 	t.Kind = task.TaskForked
 	t.IsForked = true
 	t.ForkInfo = forkInfo
