@@ -146,6 +146,13 @@ func backgroundValue(ctx *Execution, work func() types.Value, held ...types.Valu
 // is suspended, where the task's own state no longer shows them, so they
 // escape (escapeFinalizers).
 func runInBackground(ctx *Execution, operation func() types.Result, held ...types.Value) types.Result {
+	return runInBackgroundStarting(ctx, func() {}, operation, held...)
+}
+
+// runInBackgroundStarting is runInBackground that calls started, which must
+// not block, when the slice is published and before any other task can see it.
+// An inline call does not call it.
+func runInBackgroundStarting(ctx *Execution, started func(), operation func() types.Result, held ...types.Value) types.Result {
 	if !threadedCall(ctx) {
 		return operation()
 	}
@@ -162,6 +169,7 @@ func runInBackground(ctx *Execution, operation func() types.Result, held ...type
 	}
 	background := &ctx.Session.runtime.background
 	start := func() {
+		started()
 		handle, release := background.acquireBackgroundHandle()
 		t.SetThreadHandle(gen, handle)
 		go func() {

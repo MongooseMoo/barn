@@ -94,48 +94,6 @@ func (h *mooFileHandle) canWrite() bool {
 	return h.mode[0] == 'w' || h.mode[0] == 'a'
 }
 
-func sanitizeFilePath(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("empty path")
-	}
-	// Toast's file_resolve_path strips a leading "/" rather than rejecting it,
-	// rooting the path inside files/ (so "/tmp/foo" → "files/tmp/foo").
-	if len(path) > 0 && path[0] == '/' {
-		path = path[1:]
-	}
-	// Toast's file_verify_path uses Unix semantics: only "/" separates path
-	// components and a backslash is an ordinary filename character. Reject the
-	// same forward-slash traversal patterns Toast rejects, but treat backslash
-	// literally (so "foo\..\bar" is a plain — and almost certainly missing —
-	// filename, yielding E_FILE rather than a traversal rejection).
-	// Reject if it starts with "..".
-	if len(path) > 1 && path[0] == '.' && path[1] == '.' {
-		return "", fmt.Errorf("path traversal disallowed")
-	}
-	// Reject if it contains "/." anywhere (catches "../", "./", and hidden
-	// files like ".hidden").
-	if strings.Contains(path, "/.") {
-		return "", fmt.Errorf("path traversal disallowed")
-	}
-	clean := filepath.Clean(path)
-	// Defense in depth on platforms where "\" is also a path separator
-	// (Windows): ensure the resolved path cannot escape the files/ root even
-	// though we no longer reject backslashes outright.
-	root, err := filepath.Abs("files")
-	if err != nil {
-		return "", err
-	}
-	full, err := filepath.Abs(resolveFilePath(clean))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(root, full)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes files root")
-	}
-	return clean, nil
-}
-
 func resolveFilePath(rel string) string {
 	return filepath.Join("files", rel)
 }
