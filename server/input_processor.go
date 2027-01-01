@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -1491,7 +1492,11 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 		if !programmer || !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 			return false
 		}
-		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
+		if len(cmd.Args) != 1 {
+			_ = conn.sendCommandResponse("Usage:  .program object:verb", cmd.Diagnostic)
+			return true
+		}
+		p.startProgrammingMode(conn, player, location, cmd.Args[0], cmd.Diagnostic)
 		return true
 	case command.IntrinsicPrefix, command.IntrinsicSuffix:
 		if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, cmd.Verb) {
@@ -1581,15 +1586,22 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	}
 	tx := p.store.BeginSnapshot(0)
 	defer tx.Release()
+	if !tx.Valid(mode.Target) {
+		_ = conn.sendCommandResponse("That object appears to have disappeared ...", diagnostic)
+		return true
+	}
 	if errCode := checkProgrammingTarget(tx, mode.Player, mode.Target, mode.Verb); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
 		return true
 	}
 	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(mode.Lines)
+	for _, problem := range diagnostics {
+		_ = conn.sendCommandResponse(problem.Error(), diagnostic)
+	}
+	count := fmt.Sprintf("%d error(s).", len(diagnostics))
 	if len(diagnostics) > 0 {
-		for _, problem := range diagnostics {
-			_ = conn.sendCommandResponse(problem.Error(), diagnostic)
-		}
+		_ = conn.sendCommandResponse(count, diagnostic)
+		_ = conn.sendCommandResponse("Verb not programmed.", diagnostic)
 		return true
 	}
 	if errCode := tx.SetVerbCode(mode.Target, mode.Verb, mode.Lines); errCode != types.E_NONE {
@@ -1598,7 +1610,10 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	}
 	if errCode := p.commitProgramming(conn, mode, tx); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
+		return true
 	}
+	_ = conn.sendCommandResponse(count, diagnostic)
+	_ = conn.sendCommandResponse("Verb programmed.", diagnostic)
 	return true
 }
 
@@ -1633,15 +1648,11 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 }
 
 func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location types.ObjID, spec string, diagnostic *metrics.Command) {
-	target, verbName, ok := p.parseProgramTarget(player, location, spec)
-	if !ok {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
-		return
-	}
 	tx := p.store.BeginSnapshot(0)
 	defer tx.Release()
-	if errCode := checkProgrammingTarget(tx, player, target, verbName); errCode != types.E_NONE {
-		sendProgrammingError(conn, errCode, diagnostic)
+	target, verbName, message, ok := p.findVerbForProgramming(tx, player, location, spec)
+	if !ok {
+		_ = conn.sendCommandResponse(message, diagnostic)
 		return
 	}
 	conn.mu.Lock()
@@ -1656,33 +1667,48 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 		Lines:  make([]string, 0),
 	}
 	conn.mu.Unlock()
+	_ = conn.sendCommandResponse(message, diagnostic)
 }
 
-func (p *InputProcessor) parseProgramTarget(player, location types.ObjID, spec string) (types.ObjID, string, bool) {
-	spec = strings.TrimSpace(spec)
-	colon := strings.LastIndex(spec, ":")
-	if colon < 0 {
-		return types.ObjNothing, "", false
+// findVerbForProgramming resolves the argument of .program and returns the
+// line the player is told, as find_verb_for_programming in tasks.cc does.
+func (p *InputProcessor) findVerbForProgramming(tx *dbstore.StoreTxn, player, location types.ObjID, spec string) (target types.ObjID, verbName, message string, ok bool) {
+	objText, verbName, _ := strings.Cut(spec, ":")
+	if verbName == "" {
+		return types.ObjNothing, "", "You must specify a verb; use the format object:verb.", false
 	}
-	objText := strings.TrimSpace(spec[:colon])
-	verbName := strings.TrimSpace(spec[colon+1:])
-	if objText == "" || verbName == "" {
-		return types.ObjNothing, "", false
-	}
-
-	target := types.ObjFailedMatch
-	if strings.HasPrefix(objText, "$") && len(objText) > 1 {
-		if value, errCode := p.store.DirectTxn().PropertyValue(0, objText[1:]); errCode == types.E_NONE &&
-			(value.Type() == types.TYPE_OBJ || value.Type() == types.TYPE_ANON) {
+	if property, system := strings.CutPrefix(objText, "$"); system {
+		target = types.ObjNothing
+		if value, errCode := tx.PropertyValue(0, property); errCode == types.E_NONE && value.Type() == types.TYPE_OBJ {
 			target = value.ID()
 		}
 	} else {
 		target = command.MatchObject(p.store, player, location, objText)
 	}
-	if target < 0 {
-		return types.ObjNothing, "", false
+	if !tx.Valid(target) {
+		switch target {
+		case types.ObjFailedMatch:
+			message = fmt.Sprintf("I don't see \"%s\" here.", objText)
+		case types.ObjAmbiguous:
+			message = fmt.Sprintf("I don't know which \"%s\" you mean.", objText)
+		default:
+			message = fmt.Sprintf("\"%s\" is not a valid object.", objText)
+		}
+		return target, verbName, message, false
 	}
-	return target, verbName, true
+	switch checkProgrammingTarget(tx, player, target, verbName) {
+	case types.E_NONE:
+	case types.E_VERBNF:
+		return target, verbName, "That object does not have that verb definition.", false
+	default:
+		return target, verbName, "Permission denied.", false
+	}
+	verb, err := tx.FindVerbOnObject(target, verbName)
+	if err != nil {
+		return target, verbName, "That object does not have that verb definition.", false
+	}
+	name, _ := tx.ObjectName(target)
+	return target, verbName, fmt.Sprintf("Now programming %s:%s.  Use \".\" to end.", name, strings.Join(verb.Names, " ")), true
 }
 
 func checkProgrammingTarget(tx *dbstore.StoreTxn, player, target types.ObjID, name string) types.ErrorCode {
@@ -1710,7 +1736,7 @@ func sendProgrammingError(conn *Connection, code types.ErrorCode, diagnostic *me
 	message := code.String()
 	switch code {
 	case types.E_VERBNF, types.E_INVIND:
-		message = "Verb not found"
+		message = "That verb appears to have disappeared ..."
 	case types.E_PERM:
 		message = "Permission denied."
 	}

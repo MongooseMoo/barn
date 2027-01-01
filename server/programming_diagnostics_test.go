@@ -34,7 +34,7 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 	}
 	start := func() {
 		t.Helper()
-		cmd := &command.ParsedCommand{Verb: ".program", Argstr: "#3:probe"}
+		cmd := &command.ParsedCommand{Verb: ".program", Args: []string{"#3:probe"}}
 		if !processor.executeBeforeDoCommandIntrinsic(connection, player, types.ObjNothing, cmd) || connection.programming == nil {
 			t.Fatalf("programming session was not opened: %q", transport.writtenLines())
 		}
@@ -47,7 +47,7 @@ func TestInteractiveProgrammingKeepsOrderedDiagnosticsAndOldBody(t *testing.T) {
 		}
 	}
 	checkReaders()
-	want := []string{"Line 1:  No enclosing loop for `break' statement", "Line 2:  No enclosing loop for `continue' statement"}
+	want := []string{`Now programming test:probe.  Use "." to end.`, "Line 1:  No enclosing loop for `break' statement", "Line 2:  No enclosing loop for `continue' statement", "2 error(s).", "Verb not programmed."}
 	if got := transport.writtenLines(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
@@ -83,7 +83,7 @@ func TestProgrammingRequiresCurrentVerbAuthority(t *testing.T) {
 	transport := newRecordingTransport("programming authority")
 	conn := NewConnection(1, transport)
 	t.Cleanup(conn.cancel)
-	cmd := &command.ParsedCommand{Verb: ".pr", Argstr: "#3:probe"}
+	cmd := &command.ParsedCommand{Verb: ".pr", Args: []string{"#3:probe"}}
 	conn.SetPlayer(visitor)
 	if processor.executeBeforeDoCommandIntrinsic(conn, visitor, types.ObjNothing, cmd) || conn.programming != nil {
 		t.Fatal("non-programmer entered the programming intrinsic")
@@ -105,7 +105,7 @@ func TestProgrammingRequiresCurrentVerbAuthority(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) || conn.programming != nil {
 		t.Fatalf("programming after permission revocation: %+v, %v", view, err)
 	}
-	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{"Permission denied.", "Permission denied."}) {
+	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{"Permission denied.", `Now programming test:probe.  Use "." to end.`, "Permission denied."}) {
 		t.Fatalf("permission responses = %q", got)
 	}
 }
@@ -138,7 +138,7 @@ func TestProgrammingDiscardsOversizedSource(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(view.Code, []string{"return 99;"}) {
 		t.Fatalf("oversized submission changed body: %+v, %v", view, err)
 	}
-	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{"Programming source limit exceeded"}) {
+	if got := transport.writtenLines(); !reflect.DeepEqual(got, []string{`Now programming test:probe.  Use "." to end.`, "Programming source limit exceeded"}) {
 		t.Fatalf("limit responses = %q", got)
 	}
 }
