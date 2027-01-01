@@ -853,11 +853,11 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {
 	measure := hostOf(ctx).DatabaseDiskSize
 	if measure == nil {
-		return types.Err(types.E_QUOTA)
+		return types.Raise(types.NewErr(types.E_QUOTA), "No database file(s) available", types.NewInt(0))
 	}
 	size, err := measure()
 	if err != nil {
-		return types.Err(types.E_QUOTA)
+		return types.Raise(types.NewErr(types.E_QUOTA), "No database file(s) available", types.NewInt(0))
 	}
 	return types.Ok(types.NewInt(size))
 }
