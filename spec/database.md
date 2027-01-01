@@ -1,195 +1,325 @@
-# MOO database format and current Barn codec
+# MOO database file format
 
-## Status and authority
+This document describes the file ToastStunt reads at startup and writes at every
+checkpoint.
 
-The database file is a durable MOO-observable contract. Freshly verified Toast
-source and managed Toast behavior are authoritative. Barn's Go structs and
-codec limitations describe current implementation status; they do not redefine
-the format.
+The format is owned by these ToastStunt source files:
 
-The verified WSL source identity, executable, profile, wrapper, and exact
-managed command are recorded in
-`../../banteng/docs/reports/toast-oracle-identity-2026-07-14.md`. The managed
-workflow is owned by
-`plans/barn-toast-mongoose-convergence-workstreams.md`. In the verified Toast
-checkout:
+- `src/include/version.h` and `src/version.cc`: the format version numbers;
+- `src/db_file.cc`: version dispatch, section order, object records, anonymous
+  batches, the verb-program section, validation, and dump files;
+- `src/db_io.cc`: numbers, floats, strings, tagged values, and program text;
+- `src/db_objects.cc`: object slots and anonymous-object numbers;
+- `src/waif.cc`: WAIF records;
+- `src/server.cc`: values pending finalization and active connections;
+- `src/tasks.cc`: queued, suspended, and interrupted tasks;
+- `src/eval_vm.cc`: a saved VM; and
+- `src/execute.cc`: a saved activation.
 
-- `src/db_file.cc` owns the top-level version dispatch, section order, object
-  records, anonymous-object batches, and verb-program section;
-- `src/db_io.cc` owns line, number, float, string, tagged-value, activation, and
-  program IO;
-- `src/db_objects.cc`, `src/db_properties.cc`, and `src/db_verbs.cc` own the
-  corresponding world records and anonymous references;
-- `src/waif.cc` owns WAIF creation/reference records;
-- `src/eval_vm.cc` owns suspended VM read/write; and
-- `src/tasks.cc` owns clocks, queued tasks, suspended tasks, interrupted tasks,
-  and active-connection task state.
+The commit of the stock Toast oracle is recorded in
+`profiles/toast/stock-wsl-testdb.json`.
 
-These paths are relative to `/root/src/toaststunt` at the recorded source SHA.
-The stock oracle is now ToastStunt 2.8.0_7, upstream commit
-`03af4fa2b53b418999f03566b646ee42bc7ea647`, plus the fixes for loading tasks suspended
-inside `create()`, `recycle()` and `move()` (lisdude/toaststunt#122 and, for
-anonymous objects, d756bd1) and inside a WAIF's `:_index` and `:_set_index`
-(lisdude/toaststunt#130): commit
-`681328f6bc826064dafac3d4b4cfda393837153f` of MongooseMoo/toaststunt
-(`profiles/toast/stock-wsl-testdb.json`). The `file:line` citations below are
-to upstream `origin/master`, which contains the upstream commit, and every
-cited line is the same at both.
-`../../../src/lambdamoo-db-py` is useful for structural inspection and
-differential round trips, but it does not override verified Toast.
+The file is a sequence of lines ending in a newline. Strings are bytes: the
+format records no character encoding, and nothing converts or checks one.
 
-## 1. Supported versions
+## 1. Versions
 
-Toast's `DB_Version` enum in `src/include/version.h` is append-only and its
-numeric value is written in the header. Relevant milestones are:
-
-| Version | Toast enum milestone | Relevant format effect |
-|---|---|---|
-| 4 | `DBV_BFBugFixed` | Last pre-next-generation object layout; includes floats and exception-era VM data |
-| 5 | `DBV_NextGen` | Next-generation object layout and locality |
-| 6 | `DBV_TaskLocal` | Task-local value in suspended VM data |
-| 7 | `DBV_Map` | Map values |
-| 10 | `DBV_Interrupt` | Interrupted task section |
-| 11 | `DBV_This` | Typed `this` value in saved activations |
-| 13 | `DBV_Anon` | Pending finalizations, early task sections, repeated object batches, anonymous objects |
-| 14 | `DBV_Waif` | WAIF values |
-| 15 | `DBV_Last_Move` | `last_move` object field |
-| 16 | `DBV_Threaded` | Activation thread-mode persistence |
-| 17 | `DBV_Bool` | Boolean values; current Toast output version |
-
-Toast reads the version with `scanf("** LambdaMOO Database, Format Version %u
-**\n")`; a file without that header is `DBV_Prehistory`. A version
-`check_db_version()` rejects logs `READ_DB_FILE: Unknown DB version number: N`
-and the load fails (`src/db_file.cc:848-855`). Below `DBV_Anon` the header is
-followed by four counts: objects, verb programs, an ignored number, and users.
-From `DBV_Anon` on only the user count follows; object counts come later
-(`src/db_file.cc:863-875`).
-
-The required Barn contract is to read LambdaMOO v4 and Toast v17 and to write
-v17. Current `db/format/reader.go` also dispatches v5. It accepts only the
-three complete header lines for versions 4, 5 and 17 (outer whitespace
-trimmed); any other header, including a numeric prefix such as `Version 170`,
-is an unsupported format. Current `db/format/writer.go` writes only v17.
-
-## 2. Version 17 top-level order
-
-The header is:
+The header line is:
 
 ```text
-** LambdaMOO Database, Format Version 17 **
+** LambdaMOO Database, Format Version <N> **
 ```
 
-The top-level data then appears in this order:
+`<N>` is the numeric value of a `DB_Version` enumerator. The enumeration is only
+ever appended to. Toast reads versions 0 through 17 and writes 17.
 
-1. player count and player object IDs;
-2. values pending finalization;
-3. obsolete clocks;
-4. queued fork tasks;
-5. suspended tasks;
-6. interrupted tasks;
-7. formerly active connections;
-8. a count followed by the permanent object records;
-9. zero or more later object batches containing anonymous objects, terminated
-   by a count of zero;
+| Version | Enumerator | Change |
+|---:|---|---|
+| 0 | `DBV_Prehistory` | No header line; a file whose first line does not match the header is read as this version |
+| 1 | `DBV_Exceptions` | `try`, `except`, `finally`, `endtry` |
+| 2 | `DBV_BreakCont` | `break`, `continue` |
+| 3 | `DBV_Float` | `FLOAT` and `INT` variables, `E_FLOAT`, and the `language version` line on each saved activation |
+| 4 | `DBV_BFBugFixed` | No layout change; turns off a repair of builtin states saved by version 3 servers |
+| 5 | `DBV_NextGen` | Object records carry tagged lists for location, contents, parents, and children |
+| 6 | `DBV_TaskLocal` | Task-local value in a saved VM |
+| 7 | `DBV_Map` | `MAP` variable and map values |
+| 8 | `DBV_FileIO` | `E_FILE` |
+| 9 | `DBV_Exec` | `E_EXEC` |
+| 10 | `DBV_Interrupt` | `E_INTRPT` and the interrupted-task section |
+| 11 | `DBV_This` | Tagged `this` in a saved activation |
+| 12 | `DBV_Iter` | Map iterator |
+| 13 | `DBV_Anon` | `ANON` variable, anonymous objects, values pending finalization, and the version 13 section order |
+| 14 | `DBV_Waif` | `WAIF` variable and WAIF values |
+| 15 | `DBV_Last_Move` | `last_move` in each object record |
+| 16 | `DBV_Threaded` | Thread mode in a saved activation |
+| 17 | `DBV_Bool` | `BOOL`, `true`, and `false` variables, and boolean values |
+
+A version above 17 logs `READ_DB_FILE: Unknown DB version number: N` and the
+load fails (`read_db_file()` in `db_file.cc`, `check_db_version()` in
+`version.cc`).
+
+The version is also a language version. `parse_program()` in `parser.y` parses
+each verb program with the version of the file, and each saved activation with
+the version on its own `language version` line, or the file's version before
+version 3. A program parsed at an older version has only the names that version
+had:
+
+- A type name or constant added later, such as `MAP` in a version 4 file, is an
+  ordinary variable with no value, and reading it raises `E_VARNF`
+  (`new_builtin_names()` in `sym_table.cc`).
+- A keyword added later, such as `E_EXEC` in a version 4 file, is an ordinary
+  identifier. The parser warns `Renaming old use of new keyword: E_EXEC`, and a
+  local variable with such a name gets underscores appended until it is unique
+  (`E_EXEC_`).
+
+`disassemble()` shows the version as `Language version number`. Toast writes
+program text only, under the version 17 header, so after one dump and load every
+verb program is parsed at version 17.
+
+## 2. Section order
+
+From version 13 the sections are:
+
+1. player count, then one object number per line;
+2. `<N> values pending finalization`, then N tagged values;
+3. `<N> clocks`, then N lines of three integers, which are ignored;
+4. `<N> queued tasks`, then the records of section 6;
+5. `<N> suspended tasks`, then the records of section 6;
+6. `<N> interrupted tasks`, then the records of section 6;
+7. `<N> active connections with listeners`, then N lines `<player> <listener>`;
+8. a count, then that many object records, covering every permanent object
+   number from 0;
+9. zero or more further counts, each followed by that many anonymous-object
+   records, then a count of `0`;
 10. verb-program count; and
-11. verb-program headers and source.
+11. the verb programs. Anything after the last one is ignored.
 
-`write_task_queue()` in `src/tasks.cc` owns items 3 through 6. The repeated
-object-count loop in `src/db_file.cc` owns both the first permanent batch and
-later anonymous batches; the zero is the loop terminator, not a second
-independent single-count section.
+Before version 13 the order is:
+
+1. four numbers: object count, verb-program count, an ignored number, and player
+   count;
+2. player object numbers;
+3. object records;
+4. verb programs;
+5. clocks, queued tasks, suspended tasks and, from version 10, interrupted
+   tasks; and
+6. active connections.
+
+A reader of the older order accepts end of file in place of the suspended-task
+header, the interrupted-task header, or the active-connection header, and treats
+that section as empty.
+
+Toast always writes `0 clocks`.
+
+**Values pending finalization** are the anonymous objects and WAIFs that lost
+their last reference but have not yet been recycled. After the load their
+`:recycle` verbs are called. A value of any other type in this section is ignored
+(`write_values_pending_finalization()` and `main_loop()` in `server.cc`).
+
+**Order of first reference.** An anonymous object must be referred to somewhere
+before its record: by a pending value, a task, or an object in an earlier batch
+or earlier in the same batch. A record for a number that nothing has referred to
+crashes the server while it loads.
+
+**Active connections** are the players connected at the dump and the object each
+was listening on. An older form of the header, `<N> active connections`, is
+followed by player numbers alone, and the listener is `#0`. After the load Toast
+uses the list to report each of these connections as disconnected
+(`read_active_connections()` in `server.cc`; the hook is described in
+[login.md](login.md) section 4.3).
+
+### 2.1 Dump files
+
+`dump_database()` in `db_file.cc` writes to `<output>.#<G>#`, where `<output>`
+is the output database named on the command line and `<G>` is a number that
+starts at 1 and grows by one at every dump. Before it writes, it removes the file
+with the previous number, if there is one. When the new file is complete it is
+synced, `<output>` is removed, and the new file is renamed to `<output>`. A panic
+dump is written to `<output>.PANIC` and is not renamed.
+
+The log line begins with `CHECKPOINTING` for a checkpoint, `DUMPING` for the
+dump at shutdown, and `PANIC-DUMPING` for a panic dump.
+
+A checkpoint is written by a forked child process. Defining the compile option
+`UNFORKED_CHECKPOINTS` (not defined by default) makes the server write it
+itself. A dump that fails while writing removes its unfinished file. A failed
+checkpoint is then abandoned. A failed shutdown or panic dump is tried again
+every 60 seconds, a shutdown dump under the next number. A file that cannot be
+opened is not tried again.
 
 ## 3. Tagged values
 
-Outside enclosing record headers, `dbio_write_var()` writes a numeric type tag
-line and then the type-specific payload. Containers recursively contain tagged
-values. The accepted database tags are:
+A tagged value is a type number on one line, followed by the payload. Lists and
+maps contain tagged values (`dbio_read_var()` and `dbio_write_var()` in
+`db_io.cc`).
 
 | Code | Type | Payload |
 |---:|---|---|
 | 0 | INT | integer line |
-| 1 | OBJ | signed object-number line, without a required `#` prefix |
-| 2 | STR | one raw newline-terminated string line |
-| 3 | ERR | numeric error-code line |
-| 4 | LIST | length, then that many tagged values |
-| 5 | CLEAR | no payload |
-| 6 | NONE | no payload |
-| 7 | CATCH | numeric internal VM marker |
-| 8 | FINALLY | numeric internal VM marker |
-| 9 | FLOAT | textual floating-point line |
-| 10 | MAP | pair count, then tagged key/value pairs |
-| 11 | ITER | accepted on read as a following tagged value; current Toast output writes an iterator's current value or CLEAR instead |
-| 12 | ANON | numeric anonymous-object serialization ID |
-| 13 | WAIF | creation or reference record owned by `src/waif.cc` |
-| 14 | BOOL | numeric 0 or 1 |
+| 1 | OBJ | object-number line, without `#` |
+| 2 | STR | one line of bytes |
+| 3 | ERR | error-number line |
+| 4 | LIST | length line, then that many tagged values |
+| 5 | CLEAR | none |
+| 6 | NONE | none |
+| 7 | CATCH | integer line; an operand-stack marker |
+| 8 | FINALLY | integer line; an operand-stack marker |
+| 9 | FLOAT | floating-point line |
+| 10 | MAP | pair count, then a tagged key and a tagged value for each pair |
+| 11 | ITER | read as the tagged value that follows; never written |
+| 12 | ANON | anonymous-object number line |
+| 13 | WAIF | WAIF record |
+| 14 | BOOL | `0` or `1` |
 
-Toast writes floats with `DBL_DIG + 4` significant digits. A MAP's pairs are
-written in the map's traversal order (`mapforeach`) and read back by
-inserting each pair in file order (`src/db_io.cc:187-195`, `:379-381`). A
-string payload, and every other string line read with `dbio_read_string()`,
-loses only its terminating newline; a carriage return before it stays in the
-value (`src/db_io.cc:113-138`). A WAIF creation uses
-`c <index>`, class, owner, indexed non-clear properties, `-1`, and `.`; a later
-reference uses `r <index>` and `.`. Every reference to one index reloads as the
-same WAIF identity, including after dump and managed restart; mutation through
-one alias is therefore visible through every other alias. Anonymous values
-allocate or reuse an above-permanent-range serialization ID and write that
-number.
+- An ITER operand is written as the iterator's current key, or as CLEAR when the
+  iterator is finished.
+- In a version 0 file, type number -1 is read as NONE.
+- An unknown type number is logged as `DBIO_READ_VAR: Unknown type` and read as
+  the integer 0. The load continues.
+- A number line that is not a whole number is logged as `DBIO_READ_NUM: Bad
+  number`, and a floating-point line as `DBIO_READ_FLOAT: Bad number`. The value
+  is the number the line begins with, or 0 if it begins with none (`12x` is 12,
+  `abc` is 0). The load continues.
+- Only the low 32 bits of the number after an ERR are used.
+- A BOOL number other than 0 is true.
+- Floats are written with `DBL_DIG + 4` (19) significant digits
+  (`dbio_write_float()`).
+- A map's pairs are written in key order and inserted one by one on load.
+- A string loses only its terminating newline. A carriage return before the
+  newline stays in the value (`dbio_read_string()`).
 
-## 4. Next-generation object records
+**Anonymous objects.** The number of an anonymous object exists only in the
+file. The first reference written gives the object the next number above every
+permanent object, and later references reuse it. A reference to an invalid
+anonymous object is written as `-1` and loads as an invalid anonymous object
+(`db_anonymous_to_id()` and `db_anonymous_from_id()` in `db_objects.cc`).
 
-A live object record written by `ng_write_object()` has this sequence:
+**WAIFs.** The first time a WAIF is written it has a creation record:
 
 ```text
-#<object-id>
+c <index>
+<class>
+<owner>
+<property-definition count>
+<property index>           repeated for each property that is not clear
+<tagged value>
+-1
+.
+```
+
+`<index>` counts creation records in file order from 0, and a property index
+counts from 0. Every later occurrence is a reference record:
+
+```text
+r <index>
+.
+```
+
+All references to one index load as the same WAIF, so a change made through one
+is visible through the others. A creation record with the wrong index or a
+reference to an index not yet created panics the server (`write_waif()` and
+`read_waif()` in `waif.cc`). After the load, WAIFs that refer to themselves
+through their own properties are made invalid and counted in a log line.
+
+The command-line option `--waif-type N` (`-w N`) makes the loader read type
+number N as WAIF.
+
+## 4. Object records
+
+### 4.1 Version 5 and later
+
+```text
+#<object number>
 name
 flags
 owner
-<tagged location value>
-<tagged last_move value>
-<tagged contents value>
-<tagged parents value>
-<tagged children value>
-verb-definition count
+<tagged location>
+<tagged last_move>                       from version 15
+<tagged contents>
+<tagged parents>
+<tagged children>
+verb count
 <verb definitions>
-local property-definition count
-<local property names>
+property-definition count
+<property names, one per line>
 property-value count
 <property values>
 ```
 
-Each verb definition is `name`, owner object number, permissions, and
-preposition code. Each property value is a tagged value, owner object number,
-and permissions. The property-value sequence covers local and inherited
-properties; only locally defined names appear in the preceding property-name
-list. A property-definition name line keeps a carriage return that precedes
-its newline, so a name `tail` plus CR loads as five characters and is written
-back unchanged by every checkpoint
-(`server/startup_propdef_trailing_cr.yaml`).
+- A verb definition is four lines: names, owner, permissions, and preposition.
+  The permissions number holds r 1, w 2, x 4, and d 8, plus the direct-object
+  specifier times 16 and the indirect-object specifier times 64. A specifier is
+  0 for `none`, 1 for `any`, and 2 for `this`. The preposition is -1 for `none`,
+  -2 for `any`, or an index into the preposition table.
+- A property value is a tagged value, an owner line, and a permissions line
+  (r 1, w 2, c 4). CLEAR marks a value inherited from the parent.
+- Property values cover the object's own definitions first, in order, and then
+  those of its ancestors. Only names defined on the object itself are listed.
+- Parents is an OBJ when the object has one parent or none (`#-1`), and a LIST
+  when it has several.
+- Names and property names are string lines. A property name `tail` followed by a
+  carriage return loads as five characters and is written back unchanged
+  (`server/startup_propdef_trailing_cr.yaml`).
+- A property defined with the name of a built-in property loads with the log
+  line `DB_WARNING: Property #N.name has a reserved name`.
 
-`last_move` is written with `dbio_write_var()` (`src/db_file.cc:420`), so an
-anonymous object referenced only from a `last_move` value is serialized and
-reloaded like one referenced from a property value; it remains a valid
-anonymous object after `dump_database()` and restart
-(`server/last_move_anon_checkpoint.yaml`). Before `DBV_Last_Move` the field is
-absent and loads as an empty map.
+`last_move` is an ordinary tagged value, so an anonymous object referenced only
+there is saved and loaded like any other (`server/last_move_anon_checkpoint.yaml`).
+Before version 15 the field is absent and loads as an empty map. The
+command-line option `--clear-move` (`-m`) reads the field, discards it, and sets
+`last_move` to 0; an object from a file before version 15 still gets the empty
+map. While the option is on, new objects also get 0 and moves are not recorded.
 
-How a numbered record is placed depends on the version
-(`src/db_file.cc:917-929`):
+A recycled object number has a one-line record. Toast writes it with a space
+before the number, and its reader accepts it with or without the space:
 
-- below `DBV_NextGen`, `v4_read_object()` requires the record's `#N` to be the
-  last used ID plus one (`src/db_file.cc:231`). Any other label fails the
-  load: Toast logs `READ_DB_FILE: Bad object #I.`, where `I` is the record's
-  zero-based position, and the server exits 1
-  (`server/startup_object_label_v4.yaml`);
-- from `DBV_NextGen` on, `ng_read_object(0)` reads a numbered record's label
-  and ignores it: the record takes the next slot by position
-  (`dbpriv_new_object(-1)`, `src/db_file.cc:316-321`). A record labelled `#9`
-  in position 2 loads as `#2`, and `#9` is not created
-  (`server/startup_object_label_v5.yaml`). Records in the later anonymous
-  batches are found by their label.
+```text
+# 9 recycled
+```
 
-Object flag bit positions are defined by `src/include/db.h`:
+A recycled record still uses up its number. Recycled numbers above the highest
+valid object survive a load: `max_object()` counts them and `create()` continues
+after them (`dbpriv_new_recycled_object()` and `db_last_used_objid()` in
+`db_objects.cc`).
+
+**Placement.** A permanent object takes the next number by position. The number
+on its `#` line is read and ignored, so a record labelled `#9` in position 2
+loads as `#2` (`server/startup_object_label_v5.yaml`). A record in an anonymous
+batch is placed by its label (`ng_read_object()` in `db_file.cc`).
+
+### 4.2 Version 4 and earlier
+
+```text
+#<object number>
+name
+<ignored string line>
+flags
+owner
+location
+first object in contents
+next object in the same contents
+parent
+first child
+next sibling
+verb count
+<verb definitions>
+property-definition count
+<property names, one per line>
+property-value count
+<property values>
+```
+
+Location, contents, next, parent, child, and sibling are plain object-number
+lines; -1 ends a chain. The loader turns the chains into the lists of section
+4.1 (`v4_read_object()` and `v4_upgrade_objects()` in `db_file.cc`). Verb
+definitions and property values have the same form as in section 4.1, and a
+recycled number has the same one-line record.
+
+The number on the `#` line must be the next object number. Any other number
+fails the load with `READ_DB_FILE: Bad object #I.`, where `I` is the record's
+zero-based position (`server/startup_object_label_v4.yaml`).
+
+### 4.3 Flags
 
 | Bit | Flag |
 |---:|---|
@@ -201,254 +331,257 @@ Object flag bit positions are defined by `src/include/db.h`:
 | 5 | WRITE |
 | 6 | obsolete |
 | 7 | FERTILE |
-| 8 | ANONYMOUS |
-| 9 | INVALID anonymous object |
-| 10 | RECYCLED anonymous object pending storage release |
+| 8 | ANONYMOUS: the `a` property, which lets others create anonymous children; it does not mark an anonymous object |
+| 9 | INVALID: an anonymous object that is no longer valid; never in a file, because a reference to such an object is written as `-1` |
+| 10 | RECYCLED: an anonymous object whose `:recycle` has been called but whose storage is not yet free |
 
-A recycled permanent slot is a structural record; it is not encoded by setting
-the anonymous lifecycle flags in a normal object record. Toast writes it with
-`printf("#% d recycled\n")`, giving `# 9 recycled` with a space before the
-number (`src/db_file.cc:407-409`); the reader scans `#%d`, which accepts the
-number with or without that space. A recycled slot still occupies an ID:
-`dbpriv_new_recycled_object()` advances the object count
-(`src/db_objects.cc:262-266`), and `max_object()` returns that count minus one
-(`src/objects.cc:301-309`). Recycled slots above the highest valid object
-therefore survive a load: `max_object()` still counts them, and `create()`
-allocates the next ID after them (`db_create_object(-1)`,
-`src/objects.cc:390`; `src/db_objects.cc:226-230`).
+These are the `FLAG_` values of `db.h`. A recycled permanent object is the
+one-line record above, not a flag.
+
+### 4.4 Validation
+
+After the object records are read, the loader checks the hierarchy
+(`db_file.cc`):
+
+- A location, contents entry, parent, or child that names an object that does
+  not exist is logged on a `VALIDATE:` line and replaced by `#-1` or removed
+  from its list.
+- A location, contents, parents, or children value of the wrong type fails the
+  load.
+- A cycle among parents, children, or locations fails the load.
+- Parents and children, or location and contents, that disagree fail the load.
+
+A failure logs `READ_DB_FILE: Errors in object hierarchies.`
 
 ## 5. Anonymous batches and verb programs
 
-The object-count loop first writes all permanent slots through the current
-maximum object ID. Serializing anonymous references can allocate later
-serialization IDs, so the loop writes additional batches until the maximum no
-longer grows, then writes `0`. A reader must continue through every batch; it
-must not treat the first count after permanent objects as the whole anonymous
-section.
+Writing an object can give numbers to anonymous objects that it refers to. After
+the permanent objects the writer therefore writes a count and the records of the
+objects numbered since, and repeats until a batch gives out no new numbers. It
+then writes `0`. Objects numbered while the earlier sections were written are in
+the first of these batches.
 
-After the zero terminator, each verb program has a zero-based header followed by
-source terminated by a line containing `.`:
+Each verb program is a header, the source, and a line holding only `.`:
 
 ```text
-#<object-id>:<zero-based-verb-index>
+#<object number>:<verb index>
 <source lines>
 .
 ```
 
-The verb metadata record and the later program record are distinct. A verb with
-no installed program has metadata but no program-section entry.
+The verb index counts the object's verb definitions from 0. Programs of
+permanent and anonymous objects are in the same section. A verb whose program
+was never set has a definition and no entry here. A header for an object or verb
+that does not exist, or source that does not parse, fails the load.
 
-Toast writes every program in the file (verb programs, saved activations, and
-queued fork bodies) as `unparse_program()` output, fully parenthesized and not
-indented, followed by `.` (`src/db_io.cc:410-421`). An empty program is the
-`.` line alone. On read, a `.` at the start of any line ends the program; the
-character after it is skipped (`my_getc`, `src/db_io.cc:254-268`). Toast never
-writes a source line that starts with `.`, because unparsed code cannot begin
-with one.
+Every program in the file, including saved activations and queued forks, is the
+output of `unparse_program()` with full parentheses and no indentation, followed
+by `.` (`dbio_write_program()` and `dbio_write_forked_program()` in `db_io.cc`).
+An empty program is the `.` line alone. Float literals are spelled with 15
+significant digits, so a literal that needs more is rounded by a dump and load.
 
-The loader parses programs with a warning callback. A call to a builtin the
-server does not have still compiles: the parser replaces it with
-`call_function("name", @args)` and reports a warning (`src/parser.y:496-515`),
-which the loader logs as `PARSER: Warning in #N:verb:` followed by
-`Line L:  Unknown built-in function: name` (`src/db_io.cc:246-251`). The verb
-loads, `verb_code()` shows the `call_function(...)` form, and reaching the
-call raises `{E_INVARG, "Unknown built-in function", "name"}`.
-`set_verb_code()` still rejects the same call
-(`server/startup_unknown_builtin_load.yaml`). Current Barn applies the same
-rewrite to every loaded verb before building the store, on the server,
-inspection, and `moo` load paths (`db/format/unknown_builtins.go`).
+On read, a `.` at the start of any line ends the program, and the character after
+it, normally the newline, is skipped (`my_getc()` in `db_io.cc`).
+Toast never writes a source line that starts with `.`, because unparsed code
+cannot begin with one.
+
+A call to a builtin the server does not have still loads, in verb programs,
+saved activations, and queued forks alike. The parser replaces it with
+`call_function("name", @args)` and warns. The loader logs
+`PARSER: Warning in #N:verb:` and then `Line L:  Unknown built-in function: name`.
+`verb_code()` shows the `call_function(...)` form, and running the call raises
+`{E_INVARG, "Unknown built-in function", "name"}`. `set_verb_code()` rejects the
+same call (`server/startup_unknown_builtin_load.yaml`).
 
 ## 6. Task persistence
 
-`write_task_queue()` (`src/tasks.cc:1927-2006`) writes `0 clocks`, then
-`N queued tasks` and the queued records, `N suspended tasks` and the suspended
-records, and `N interrupted tasks` and the interrupted records. Within each
-section it writes the waiting list, which is ordered by start time, then each
-active task queue's background tasks. On load, `enqueue_waiting()` places a
-task after every task with the same start time (`src/tasks.cc:1183-1205`), so
-file order is the run order of tasks due at the same moment.
+`write_task_queue()` in `tasks.cc` writes each section in two parts: first the
+waiting tasks in order of start time, then the tasks already in a background
+queue. On load a task is placed after every task with the same start time
+(`enqueue_waiting()`), so file order is the run order of tasks due at the same
+moment. The behavior of restored tasks is described in [tasks.md](tasks.md)
+section 11.4.
 
-A queued fork record is (`write_forked_task()`, `src/tasks.cc:1904-1913`):
+Start times are whole seconds since 1970. A fraction above half a second is
+rounded up (`ROUND` in `tasks.cc`).
+
+A header line, program, or VM that cannot be read fails the whole load.
+
+### 6.1 Queued fork
 
 ```text
-0 <first-line> <start-time> <task-id>
-<programmer-interface activation>
-<N variables, then each name and tagged value>
-<fork program, terminated by .>
+0 <first line> <start time> <task ID>
+<activation header>
+<environment>
+<fork body, ended by .>
 ```
 
-- `<first-line>` is the verb line where the fork body starts
-  (`find_line_number(program, f_index, 0)`); `<start-time>` is rounded to the
-  second.
-- The program is the unparse of the fork vector alone, fully parenthesized and
-  not indented (`dbio_write_forked_program()`); no text is cut from the verb's
+- `<first line>` is the line of the verb on which the fork body starts.
+- The body is the unparsed fork vector alone. No text is cut from the verb's
   source. An empty `fork ... endfork` body is the `.` line alone, and the empty
   task survives repeated dumps and restarts
-  (`server/empty_fork_checkpoint_restart.yaml`). Bodies ending in a block
-  statement, and bodies whose `try` has computed except codes, reload and run
+  (`server/empty_fork_checkpoint_restart.yaml`). Bodies that end in a block
+  statement, and bodies whose `try` has computed except codes, load and run
   completely (`server/fork_trailing_block_checkpoint_restart.yaml`,
   `server/fork_try_computed_codes_checkpoint_restart.yaml`).
-- For `fork name (...)`, the saved environment already binds `name` to the
-  child's own task ID: `enqueue_forked_task2()` stores the ID before copying
-  the environment (`src/tasks.cc:1283-1289`). The restored task sees that ID,
-  not the parent's earlier value
-  (`server/fork_variable_checkpoint_restart.yaml`).
-- On load, `read_task_queue()` reorders the variables by name to the compiled
-  program and sets `program->first_lineno` to `<first-line>`
-  (`src/tasks.cc:2063-2071`), so line numbers in the restored task count from
-  the verb line, not from 1. Nothing else sets `first_lineno`: a new program
-  starts at 1 (`src/program.cc:33`), and an activation is saved as its program
-  text alone (`write_activ()`, `src/execute.cc:4004-4011`) and reparsed on
-  load (`src/execute.cc:4067-4068`). A restored queued fork that then suspends
-  and is saved again therefore loses its first line; after the next load its
-  line numbers count from 1 (`find_line_number()` starts from
-  `first_lineno`, `src/decompile.cc:1071`).
+- For `fork name (...)` the environment already binds `name` to the child's own
+  task ID, because `enqueue_forked_task2()` stores the ID before it copies the
+  environment (`server/fork_variable_checkpoint_restart.yaml`).
+- The thread mode in the header is always the default, `DEFAULT_THREAD_MODE`
+  (true), whatever mode the parent had. It is set to the default again when the
+  fork starts, so the saved number has no effect.
+- On load the variables are matched by name to the newly compiled body, and line
+  numbers count from `<first line>`. They count the lines of the unparsed
+  program, as `verb_code()` returns them. Nothing else in a file carries a first line.
+  A restored fork that suspends and is saved again is written as a suspended
+  task, and after the next load its line numbers count from 1.
 
-The programmer-interface activation (`write_activ_as_pi()`,
-`src/execute.cc:3848-3866`) is a tagged INT `-111`; typed `this` (from
-`DBV_This`); typed verb location (from `DBV_Anon`); the thread mode (from
-`DBV_Threaded`); the numeric row `recv -7 -8 player -9 progr vloc -10 debug`;
-the four strings `No`, `More`, `Parse`, `Infos`; then the verb name and the
-full verb-name string. The reader takes each typed field only from its version
-on (`src/execute.cc:3869-3895`), so in a v4 file the numeric row follows the
-`-111` value directly.
-
-A suspended record is:
+### 6.2 Suspended and interrupted tasks
 
 ```text
-<start-time> <task-id> <tagged resume value>
+<start time> <task ID> <tagged resume value>
 <VM>
 ```
 
-A missing resume value reads as `0`. `src/eval_vm.cc:86-135` writes the VM as
-the tagged task-local value (from `DBV_TaskLocal`); a header holding top
-activation index, root vector, builtin continuation ID, and maximum stack size
-(optional on read); then every activation, bottom first. The bottom activation
-runs in the root vector, the others in the main vector. Interrupted records
-use `<task-id> <status>` plus the same VM; a task waiting in `read()` or
-`read_http()` is written as `<task-id> interrupted reading task`. On load,
-Toast queues interrupted tasks for immediate resumption with `E_INTRPT`.
+The type number of the resume value is on the same line as the task ID. If the
+line ends after the task ID, the resume value is 0. A task suspended without a
+time limit has start time 9223372036854775807. A negative start time means the
+same.
 
-Each activation (`write_activ()`, `src/execute.cc:4004-4027`) is:
+An interrupted task was waiting for something that does not survive a restart:
 
 ```text
-language version <n>
-<program, terminated by .>
-<N variables, then each name and tagged value>
-<N> rt_stack slots in use
-<that many tagged operand values>
-<programmer-interface activation>
-<tagged temporary value>
-<pc> <bi_func_pc> <error_pc>
-[builtin name and its saved state, only when bi_func_pc is not 0]
+<task ID> <status>
+<VM>
 ```
 
-The reader accepts the pc line without `<error_pc>`, which then equals `<pc>`.
-`check_pc_validity()` requires `<pc>` to follow an `OP_CALL_VERB` or
-`OP_BI_FUNC_CALL` in the activation's own vector (`src/execute.cc:4029-4042`).
-A bad pc, an unknown builtin name, or bad builtin state fails
-`read_task_queue()`, and with it the whole database load.
+`<status>` is the rest of the line and is ignored on load. Toast writes the
+command for a task in `exec()`, `waiting on thread <N>` for a task in a
+background thread, and `interrupted reading task` for a task in `read()` or
+`read_http()`. On load each becomes a suspended task that is due at once and
+resumes by raising `E_INTRPT`.
 
-The saved operand stack holds Toast's own operands at that call:
+### 6.3 VM
 
-- **Builtin continuations live on the callee.** When a builtin pushes a verb or
-  eval activation, `OP_BI_FUNC_CALL` stores the builtin's ID, resume pc and
-  data on the activation now running, which is the pushed one
-  (`src/execute.cc:2285-2289`). A task suspended inside `eval()` code saves
-  builtin `eval`, pc 2, no data, on the eval activation; when that activation
-  returns, `bf_eval` resumes at 2 and returns `{1, value}`
-  (`src/verbs.cc:604-650`). A task suspended in a `move()` hook saves builtin
-  `move` on the hook verb's activation, with pc 2 for `:accept`, 3 for
-  `:exitfunc` and 4 for `:enterfunc`, and the state line
-  `bf_move data: what = N, where = N, position = N`
-  (`src/objects.cc:117-200`, `:234-250`).
-- **A finally body runs on two operands:** the reason it was entered and a
-  value (`src/execute.cc:264-276`). The reasons are `FIN_FALL_THRU` 0,
-  `FIN_RAISE` 1, `FIN_UNCAUGHT` 2, `FIN_RETURN` 3 and `FIN_EXIT` 5 (break or
-  continue). For `FIN_UNCAUGHT` the value is `0`: the `handle_uncaught_error`
-  arguments are held outside the task (`src/execute.cc:545-563`) and cleared
-  whenever the interpreter starts or resumes a task
-  (`src/execute.cc:3119-3120`, `:3279-3303`). A task that suspends inside a
-  finally body entered for an uncaught error therefore ends, when the body
-  finishes, without calling `#0:handle_uncaught_error`, live or after a
-  checkpoint.
-- **A range loop's lower bound is an ordinary operand** while its upper bound
-  is evaluated: the code is lower bound, upper bound, `OP_FOR_RANGE`
-  (`src/code_gen.cc:1030-1037`).
-- **Computed except codes are saved state.** A task suspended inside a `try`
-  or catch expression whose codes are variables keeps the evaluated codes and
-  catches with them after restart
-  (`server/suspended_computed_codes_checkpoint_restart.yaml`). A task
-  suspended in a catch expression's handler resumes at the catch's entry
-  stack depth: the guarded expression's result is gone and the enclosing
-  operands remain (`server/catch_handler_suspend_checkpoint_restart.yaml`).
+```text
+<tagged task-local value>                from version 6
+<top> <root vector> <function ID> <maximum stack size>
+<activations 0 through top>
+```
 
-Current Barn reads and writes all three task sections:
+Activation 0 is the one that started the task. `<root vector>` is the code
+vector it runs: -1 for the main vector or the index of a fork body. All other
+activations run the main vector. `<function ID>` is always 0. The maximum stack
+size may be absent and is then `DEFAULT_MAX_STACK_DEPTH` (50). Before version 6
+the task-local value is an empty map (`write_vm()` and `read_vm()` in
+`eval_vm.cc`).
 
-- **Queued forks.** The saved code is the compiler's unparse of the fork body,
-  fully parenthesized and not indented (`bytecode.Program.ForkSources`). It
-  spells floats exactly rather than with Toast's `%.15g`, a deliberate
-  difference so values survive the checkpoint. The header's first line is kept
-  and applied to the compiled body (`Program.WithFirstLine`); an empty body is
-  written as `.` with first line 1; the fork variable holds the child's task ID.
-- **Suspended and interrupted VMs.** `engine.Runtime.TaskSnapshots()` returns
-  tasks in scheduler order (ready time, enqueue order, task ID) and exports
-  each frame to Toast's form (`compiler/native_export.go`): pc, error pc,
-  operand stack, and fork vector, covering the eval and move continuations,
-  finally reasons, range-loop bounds and catch handlers above. A task with a frame that has no Toast form is kept
-  whole in Barn's own frame form, with a warning that Toast could not load the
-  checkpoint. A Barn-form frame writes its raw source, variables and stack, a
-  tagged list marked `__barn_vm_frame_v2` (`__barn_vm_frame_v3` when the frame
-  also saves a caller value) in the temporary slot naming the program's origin
-  and SHA-256 fingerprint, and the pc line `<ip> 0 <ip>`.
-  On load Barn recompiles each frame's source; a fingerprint mismatch drops
-  that task with an ERROR log and boot continues. Toast-form frames are
-  imported through `compiler/native_import.go`; a builtin continuation other
-  than eval or move still fails startup.
-- **Raw source lines.** Because Barn-form frames carry raw source, a source
-  line starting with `.` is written with one leading space, and Barn's readers
-  end a program only at a line that is exactly `.`
-  (`server/dot_source_line_checkpoint_restart.yaml`).
+### 6.4 Activation
 
-## 7. Current Barn IO and checkpoint behavior
+```text
+language version <n>                     from version 3
+<program, ended by .>
+<environment>
+<N> rt_stack slots in use
+<N tagged operands, bottom first>
+<activation header>
+<tagged temporary value>
+<pc> <builtin pc> <error pc>
+<builtin name>                           only when builtin pc is not 0
+<builtin state>                          only for some builtins
+```
 
-`db/format` reads through `bufio.Reader` and writes through `bufio.Writer` while
-building a full in-memory `Database` or consuming a full `db/store` snapshot.
-It does not transcode or validate character encoding: database string bytes are
-carried in Go strings and written back as bytes. Treat the durable format as
-Latin-1-compatible byte data; do not apply Unicode normalization or implicit
-UTF-8 conversion.
+The program is the whole verb, even when the activation runs a fork body. The
+error pc may be absent and is then equal to the pc.
 
-Barn writes each verb's stored code, not a fresh unparse. Toast unparses verb
-programs at every checkpoint and spells float literals with `%.15g`
-(`src/list.cc:461-463`), so in Toast a literal that needs more digits reloads
-as its 15-digit value; Barn keeps the exact value.
+The pc must be just after an instruction that can call a verb: `OP_CALL_VERB`,
+`OP_BI_FUNC_CALL`, or, for a WAIF's `:_index` and `:_set_index`, `OP_REF`,
+`OP_PUSH_REF`, or `OP_INDEXSET` (`check_pc_validity()` in `execute.cc`).
 
-A loaded recycled slot is counted by Barn's object allocator
-(`store.Store.AddRecycledSlot`), so `max_object()` and `create()` match Toast
-after a load. An anonymous object referenced only from `last_move` is a
-reachability root, so the collector keeps it for the next checkpoint; a
-dangling anonymous reference in `last_move` of any numbered object the dump
-writes is written as `#-1`.
+The environment is:
 
-`db/format/checkpoint.go` writes `<path>.tmp`, syncs it, and publishes it as
-`<path>.new` with one atomic rename; it never replaces `<path>`. An
-ordinary periodic or `dump_database()` checkpoint pauses tasks only for a short
-capture at one store timestamp; the object walk, serialization and publication
-run while tasks continue. Shutdown and panic dumps keep tasks paused through
-publication.
+```text
+<N> variables
+<name>                                   repeated N times
+<tagged value>
+```
 
-The release contract remains functional v4/v17 input and v17 output. A round
-trip must preserve MOO-visible world, source, value, topology, task, and
-connection state required by the selected profile. Repeated WAIF references
-must remain one identity across round trip and restart; textual byte identity
-is not required. Narrow object-only or value-only round trips do not prove the
-full database contract.
+It includes the built-in variables. A variable with no value is NONE.
 
-## 8. Verification boundary
+### 6.5 Activation header
 
-Use the managed WSL Toast profile for bootability and MOO-observable behavior.
-Use `../../../src/lambdamoo-db-py` for structural differential reads and writes.
-Focused Go codec tests can prove local parsing and output mechanics, but they do
-not replace Toast boot, managed restart/task rows, or full functional round
-trips. Never run a tracked fixture in place.
+`write_activ_as_pi()` in `execute.cc` writes:
+
+```text
+0
+-111
+<tagged this>                            from version 11
+<tagged verb location>                   from version 13
+<thread mode, 0 or 1>                    from version 16
+<recv> -7 -8 <player> -9 <programmer> <verb location> -10 <debug>
+No
+More
+Parse
+Infos
+<verb name as called>
+<all names of the verb>
+```
+
+`<recv>` is the object whose verb was called: the object itself, the class of a
+WAIF, or the prototype object of a value such as a string. It is -1 for a verb
+called on an anonymous object. Before version 11 it is also
+`this`, and before version 13 the verb location in the numeric row is the one
+used. The first value and the four fixed words are ignored on load.
+
+Toast does not save the debug flag. The writer passes the verb location to
+`printf` as a whole value rather than as an object number, so the number in the
+`<debug>` position is the type number of the verb location: 1 for an ordinary
+object. Every type a verb location can have is nonzero, so every task loaded from
+a checkpoint runs with debug on, whatever the `d` flag of its verbs
+(`server/fork_debug_flag.yaml`, `server/suspended_debug_flag.yaml`).
+
+### 6.6 Builtin continuations
+
+A builtin that calls a verb or runs `eval()` code continues when that activation
+returns. The builtin's name, pc, and state are saved on the activation it
+called, not on the caller.
+
+| Builtin | Builtin pc | State line |
+|---|---|---|
+| `eval` | 2 | none |
+| `move` | 2 during `:accept`, 3 during `:exitfunc`, 4 during `:enterfunc` | `bf_move data: what = <N>, where = <N>, position = <N>` |
+| `create` | 2 during `:initialize` | `bf_create data: oid = <N>` |
+| `recreate` | 2 during `:initialize` | `bf_create data: oid = <N>` |
+| `recycle` | 2 during `:recycle` or `:exitfunc` | `bf_recycle data: oid = <N>, cont = 0` |
+| `call_function` | the pc of the builtin it called | `bf_call_function data: fname = <name>`, then the state of that builtin |
+
+In the `create`, `recreate`, and `recycle` lines an anonymous object with file
+number N is written as -1000 - (N + 1). `pass()` hands its call over completely
+and saves no continuation. An unknown builtin name or a malformed state line
+fails the load.
+
+### 6.7 Operand stack
+
+The saved operands are the ones on the stack at the call. Their layout follows
+from the compiled code ([vm.md](vm.md) sections 3 and 5):
+
+- **A `finally` body runs above two operands**: the reason it was entered and a
+  value. The reasons are 0 fell through, 1 raise, 2 uncaught error, 3 return, and
+  5 loop exit. For an uncaught error the value is 0. The arguments for
+  `#0:handle_uncaught_error` are held outside the task and are cleared whenever
+  the interpreter starts or resumes a task, so a task that suspends inside a
+  `finally` body entered for an uncaught error ends without calling the handler,
+  with or without a restart.
+- **The lower bound of a range loop** is an ordinary operand while the upper
+  bound is evaluated.
+- **Except codes** are operands below the CATCH marker. A task suspended inside
+  a `try` or catch expression whose codes were computed keeps the computed codes
+  (`server/suspended_computed_codes_checkpoint_restart.yaml`). A task suspended
+  in a catch expression's handler resumes with the operands that were below the
+  catch (`server/catch_handler_suspend_checkpoint_restart.yaml`).
+
+## 7. Verification boundary
+
+Loading and dumping are checked with the managed conformance suite against the
+Toast oracle, which works on a disposable copy of each database. A test of any
+other reader or writer does not establish the format.

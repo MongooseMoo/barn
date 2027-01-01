@@ -629,9 +629,10 @@ Sources: `server/server_started_callback_context.yaml`,
 `server/connection_callback_context.yaml`,
 `server/deferred_callback_context.yaml`. Further pinned details:
 - `do_start_script` receives a `--start-line` argument as a one-element list
-  and a `--start-script` file as one element per line (blank lines kept); with
-  several options it is called once per option in command-line order, and every
-  call precedes `server_started`. With no callable `do_start_script` the
+  and a `--start-script` file as one element per line (blank lines kept); a
+  repeated option keeps only its last value, so there are at most two calls. The
+  file goes first if a `--start-script` comes before any `--start-line`,
+  otherwise the line does. Every call precedes `server_started`. With no callable `do_start_script` the
   argument is not executed as code.
 - `server_started` runs once per boot whatever it returns, raises, or
   suspends. `checkpoint_started` and `checkpoint_finished` outcomes do not stop
@@ -840,25 +841,3 @@ Background task errors don't affect parent:
 - The child aborts independently and uses the same handler/traceback path as
   other task entry points.
 
----
-
-## 13. Barn Design Differences (non-normative)
-
-Sections 1-12 describe ToastStunt. Barn differs on purpose in these places:
-
-- **Task IDs** come from a counter that starts above the highest loaded ID,
-  wraps to 1 after 2147483647 and skips IDs still in use
-  (`engine/runtime.go` `newTaskID`), not from a PRNG.
-- **Concurrent slices.** Barn runs several task slices at once, each in an MVCC
-  transaction; a commit that read stale data is retried. It keeps Toast's order
-  only among tasks that share an order (`task/order.go`,
-  `engine/task_order.go`): what one slice forks or resumes, tasks taking turns
-  with equal suspensions, and what one player's commands leave behind. Other
-  tasks may run side by side where Toast would run them one after another.
-- **`queued_tasks()`** also lists forked or resumed tasks that are running in
-  another slice at that moment, never the caller. In Toast only the caller can
-  be running.
-- **`yin()`** yields for 0 seconds, even when the thresholds are not reached, in a
-  task that was not forked, whose current slice started after a suspension and
-  has run at least 10000 ticks, and that is not holding back a task it has made
-  ready (`builtins/tasks.go` `builtinYin`). The yield commits the slice.
