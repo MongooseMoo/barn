@@ -8,9 +8,6 @@ A wrong number of arguments is `E_ARGS`. An `info`, `args` or `code` argument
 that is not a list is `E_TYPE`. Both are checked before anything in the error
 lists below.
 
-Source: Toast `verbs.cc`, `db_verbs.cc`, `execute.cc`, `unparse.cc` and
-`disassemble.cc`.
-
 ---
 
 ## 1. Verb Calling

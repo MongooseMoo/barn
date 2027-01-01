@@ -4,9 +4,6 @@
 
 This document defines the formal grammar of the MOO programming language as implemented in ToastStunt. The grammar is presented in Extended Backus-Naur Form (EBNF).
 
-**Source:** ToastStunt `src/parser.y` (grammar, precedence declarations, and the
-hand-written lexer `yylex`) and `src/keywords.gperf`.
-
 ---
 
 ## Notation

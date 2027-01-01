@@ -50,9 +50,8 @@ Each builtin is described in one of these files.
 
 ## What settles a question
 
-1. The ToastStunt source, at the commit recorded in
-   [`profiles/toast/stock-wsl-testdb.json`](../profiles/toast/stock-wsl-testdb.json),
-   and the behavior of that build.
+1. A run of ToastStunt, built at the commit recorded in
+   [`profiles/toast/stock-wsl-testdb.json`](../profiles/toast/stock-wsl-testdb.json).
 2. A conformance test that passes on that build. The tests are in the separate
    `moo-conformance-tests` repository. A test named in these documents as
    `server/boot_keeps_tasks.yaml` is under `src/moo_conformance/_tests/` there.
@@ -60,8 +59,7 @@ Each builtin is described in one of these files.
 
 Tests that have run only on another server do not show what ToastStunt does.
 
-A document that disagrees with ToastStunt is wrong and is corrected here. Source
-references name a ToastStunt file and function, not a line.
+A document that disagrees with ToastStunt is wrong and is corrected here.
 
 [The convergence plan](../plans/barn-toast-mongoose-convergence-workstreams.md)
 describes how the managed ToastStunt server is run for conformance tests.

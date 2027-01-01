@@ -11,9 +11,6 @@ An object is "writable by the caller" when the task's permissions are the
 object's owner or a wizard, or when the object's `w` flag is set. It is
 "readable by the caller" under the same rule with the `r` flag.
 
-Source: Toast `property.cc`, `db_properties.cc`, and `OP_GET_PROP` and
-`OP_PUT_PROP` in `execute.cc`.
-
 ---
 
 ## 1. Property Access

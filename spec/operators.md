@@ -157,8 +157,7 @@ reads. With `len` the length of the base, E_RANGE is raised only when
 (nothing before the range is kept) and an end above `len` is treated as `len`
 (nothing after it is kept); the result is the elements before `start`, then the
 replacement, then the elements after `end`. This holds for every start below 1,
-including the most negative integer (Toast `execute.cc` `EOP_RANGESET`;
-conformance `language/range_assign_bounds.yaml`,
+including the most negative integer (conformance `language/range_assign_bounds.yaml`,
 `language/range_assign_min_int_start.yaml`). `start > end` inserts the
 replacement before position `start`.
 
@@ -548,8 +547,7 @@ value >> count
 ```
 
 **Semantics:** Logical right shift: zeros enter at the top, so shifting a negative
-number by 1 or more gives a non-negative result (Toast `execute.cc`
-`EOP_BITSHR`).
+number by 1 or more gives a non-negative result.
 
 **Examples:**
 ```moo
@@ -588,7 +586,7 @@ left != right
 
 **Type strictness:** INT and FLOAT are never equal. The BOOL and INT rule applies
 inside lists and maps too (`{1} == {true}` is 1); no INT other than `0` and `1`
-equals a BOOL (Toast `utils.cc` `equality`).
+equals a BOOL.
 
 **String case:** `==` and `!=` compare strings case-insensitively, including
 strings nested in lists and maps: `"a" == "A"` is 1 and `{"a"} == {"A"}` is 1
@@ -765,7 +763,7 @@ left + right
 - `E_QUOTA`: List result larger than `$server_options.max_list_value_bytes`, or
   string result longer than `$server_options.max_string_concat` (strictly
   greater raises; see types.md Section 2.6 for the default, which aborts the task
-  instead; Toast `execute.cc` `OP_ADD`)
+  instead)
 
 INT results wrap on overflow (types.md Section 2.1).
 
@@ -839,8 +837,7 @@ left / right
 **Division by -1:** Integer division by `-1` is negation with two's-complement
 wrap, so the most negative integer divided by `-1` is itself
 (`-9223372036854775808 / -1 => -9223372036854775808`) and
-`9223372036854775807 / -1 => -9223372036854775807` (Toast `numbers.cc`
-`do_divide`; conformance `builtins/math.yaml`, `minint_*`).
+`9223372036854775807 / -1 => -9223372036854775807` (conformance `builtins/math.yaml`, `minint_*`).
 
 **Errors:**
 - `E_TYPE`: Operands of different types, or not numbers; checked before the
@@ -858,8 +855,7 @@ left % right
 
 **Semantics:** Floored modulus: a nonzero result has the sign of the divisor
 (right operand). Modulus by `-1` is `0` for every dividend, and divisors near
-the integer limits do not overflow (Toast `numbers.cc` `do_modulus`;
-conformance `builtins/math.yaml`, `int_modulus_*`, `float_modulus_*`,
+the integer limits do not overflow (conformance `builtins/math.yaml`, `int_modulus_*`, `float_modulus_*`,
 `modulus_*_64bit`). The float result is `fmod(fmod(a, b) + b, b)`, unchecked:
 when `fmod(a, b) + b` overflows the result is NaN, and no error is raised.
 
@@ -940,8 +936,7 @@ base ^ exponent
 multiplication in 64-bit integers, wrapping on overflow (`2 ^ 63` is
 `-9223372036854775808`, `2 ^ 64` is `0`). With a negative exponent
 the result is `1` for base `1`, `-1` or `1` for base `-1` (odd or even
-exponent), E_DIV for base `0`, and `0` for every other base (Toast
-`numbers.cc` `do_power`; conformance `basic/types.yaml`, `power_*`).
+exponent), E_DIV for base `0`, and `0` for every other base (conformance `basic/types.yaml`, `power_*`).
 
 **Float exponentiation** calls C `pow()` and raises E_FLOAT when `pow()` sets
 `errno` or the result is not finite. A finite nonzero base whose result underflows
@@ -1017,8 +1012,7 @@ a list, map or other WAIF, raises `E_RECMOVE`.
 and `waif.programmer` return `0`. Assigning any of these four raises `E_PERM`.
 Every other name `p` refers to the property `:p` defined on the class, and obeys
 that property's `r` and `w` flags. If it has the `c` flag, the WAIF's owner
-counts as the property's owner; otherwise the property's own owner does (Toast
-`waif.cc` `waif_property_allows`).
+counts as the property's owner; otherwise the property's own owner does.
 
 ### 14.3 Indexing (`[ ]`)
 
@@ -1089,7 +1083,7 @@ the verb is looked up on the object held in `#0.int_proto`, `#0.float_proto`,
 `this` set to the value. An OBJ that is not valid uses `#0.obj_proto` the same
 way. If the property is missing or does not hold a valid object, the call raises
 `E_TYPE` (`E_INVIND` for an OBJ). BOOL has no such property and always raises
-`E_TYPE`. (Toast `execute.cc` `OP_CALL_VERB`.)
+`E_TYPE`.
 
 **WAIFs:** `waif:name(args)` calls the verb `:name` on the WAIF's class, with
 `this` set to the WAIF. The callee's `verb` variable holds `name` without the
