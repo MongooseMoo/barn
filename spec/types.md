@@ -82,7 +82,9 @@ infinity (builtins/math.md Section 6.1).
   (builtins/math.md)
 - `%` does not check its result. When `fmod(a, b) + b` overflows, the result is
   NaN: `1.7e308 % 1.79e308` (Toast `numbers.cc` `do_modulus`)
-- `-0.0` exists, equals `0.0`, and prints as `-0.0`
+- `-0.0` exists, equals `0.0`, and prints as `-0.0`. Equal literals in one
+  program are stored once, as the first one written, so `{0.0, -0.0}` gives
+  `{0.0, 0.0}` and `{-0.0, 0.0}` gives `{-0.0, -0.0}`
 
 ### 2.3 STR (String)
 

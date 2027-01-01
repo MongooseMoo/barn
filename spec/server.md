@@ -197,7 +197,7 @@ The server uses these properties if they exist:
 |----------|------|-------------|
 | `server_options` | OBJ | Server configuration object (see §5.3) |
 | `maxint` | INT | Set by the server at startup to the maximum integer value |
-| `minint` | INT | Set by the server at startup to the minimum integer value |
+| `minint` | INT | Set by the server at startup to -9223372036854775807, one more than the smallest INT |
 
 ### 5.2 Verbs
 
