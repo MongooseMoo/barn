@@ -1,7 +1,10 @@
 package vm
 
 import (
+	"fmt"
+	"log/slog"
 	"math"
+	"strings"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
@@ -643,10 +646,18 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 		if errCode := objectExistsForRead(txn, objID); errCode != types.E_NONE {
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 		}
+		wizardBit := strings.EqualFold(propName, "wizard")
+		wasWizard := false
+		if wizardBit {
+			wasWizard, _ = txn.HasObjectFlag(objID, dbstore.FlagWizard)
+		}
 		// Check for built-in property assignment first
 		if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
 			if errCode != types.E_NONE {
 				return newMooErrorf(errCode, "cannot set built-in property %s", propName)
+			}
+			if wizardBit && value.Truthy() != wasWizard {
+				vm.logWizardBit(objID, !wasWizard)
 			}
 			return nil
 		}
@@ -870,6 +881,22 @@ func boolPropertyValue(txn *dbstore.StoreTxn, objID types.ObjID, flag dbstore.Ob
 		return types.NewInt(1), true
 	}
 	return types.NewInt(0), true
+}
+
+// logWizardBit logs who changed an object's wizard bit and where, as Toast does
+// (execute.cc run, OP_PUT_PROP).
+func (vm *VM) logWizardBit(objID types.ObjID, set bool) {
+	what, event := "WIZARDED", "Wizard bit set."
+	if !set {
+		what, event = "DEWIZARDED", "Wizard bit unset."
+	}
+	traceback := task.FormatTraceback(vm.snapshotActivationFrames(vm.CurrentLine()), event)
+	result := builtins.LogOnCommit(vm.builtinExecution(), "wizard bit", slog.LevelWarn,
+		fmt.Sprintf("%s: #%d by programmer #%d", what, objID, vm.Context.Programmer),
+		slog.String("traceback", strings.Join(traceback, "\n")))
+	if result.Flow == types.FlowAbortAttempt {
+		vm.abortAttempt()
+	}
 }
 
 // setBuiltinProperty sets mutable server-maintained object properties.

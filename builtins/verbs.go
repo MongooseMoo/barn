@@ -1,6 +1,8 @@
 package builtins
 
 import (
+	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -640,6 +642,12 @@ func builtinSetVerbCode(ctx *Execution, args []types.Value) types.Result {
 
 	if errCode := readTxn(ctx).SetVerbCodeByIndex(objID, index, storedLines); errCode != types.E_NONE {
 		return types.Err(errCode)
+	}
+	// Toast logs each change (verbs.cc bf_set_verb_code, LOG_CODE_CHANGES).
+	programmer, _ := readTxn(ctx).ObjectName(ctx.Programmer)
+	message := fmt.Sprintf("CODE_CHANGE: %s (#%d) set verb #%d:%s", programmer, ctx.Programmer, objID, verb.NamesString)
+	if result := LogOnCommit(ctx, "set_verb_code", slog.LevelInfo, message); result.Flow != types.FlowNormal {
+		return result
 	}
 
 	// Return empty list (success)

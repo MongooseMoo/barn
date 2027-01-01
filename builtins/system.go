@@ -699,13 +699,8 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	case toastErrorLevel:
 		level = slog.LevelError
 	}
-	// Capture the activation now. The VM can reuse args and unwind this frame
-	// before the slice commits.
-	logger, message := ctx.Logger(), args[0].Str()
-	return publishOnCommit(ctx, "server_log", nil, func() {
-		logger.LogAttrs(context.Background(), level, message,
-			slog.String("src", "server_log"), slog.Int64("toast_level", severity))
-	})
+	return LogOnCommit(ctx, "server_log", level, args[0].Str(),
+		slog.String("src", "server_log"), slog.Int64("toast_level", severity))
 }
 
 // builtinLoadServerOptions implements load_server_options()
