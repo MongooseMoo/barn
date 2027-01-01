@@ -962,7 +962,7 @@ func checkBuiltinPropertyOwner(session *builtins.Session, txn *dbstore.StoreTxn,
 	if ctx == nil || ctx.IsWizard() {
 		return types.E_NONE
 	}
-	if session.IsProtectedBuiltin(name) {
+	if session.IsProtectedBuiltinForTask(ctx, name) {
 		return types.E_PERM
 	}
 	owner, errCode := txn.ObjectOwner(objID)

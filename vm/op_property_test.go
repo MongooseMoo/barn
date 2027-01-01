@@ -145,6 +145,15 @@ func TestBuiltinPropertyProtectionOption(t *testing.T) {
 	if _, errCode := setBuiltinProperty(session, store.DirectTxn(), 1, "r", types.NewInt(1), ctx); errCode != types.E_PERM {
 		t.Fatalf("owner setting protected r returned %v, want E_PERM", errCode)
 	}
+	// A task that has reloaded the options writes under its own flags.
+	ctx.ServerOptions = &task.PendingServerOptions{ProtectedBuiltins: map[string]bool{"name": true}}
+	if _, errCode := setBuiltinProperty(session, store.DirectTxn(), 1, "name", types.NewStr("x"), ctx); errCode != types.E_PERM {
+		t.Fatalf("owner setting just protected name returned %v, want E_PERM", errCode)
+	}
+	if _, errCode := setBuiltinProperty(session, store.DirectTxn(), 1, "r", types.NewInt(1), ctx); errCode != types.E_NONE {
+		t.Fatalf("owner setting r no longer protected returned %v, want E_NONE", errCode)
+	}
+	ctx.ServerOptions = nil
 
 	machine := NewVM(store, session)
 	machine.Context = ctx
