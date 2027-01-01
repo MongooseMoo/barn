@@ -2,9 +2,8 @@
 
 ## Overview
 
-Map (associative array) manipulation functions. Maps are values: every
-function returns a new map or list and leaves its argument unchanged. Calling
-any function with the wrong number of arguments raises `E_ARGS`.
+Maps are values: no function in this file changes its argument. Calling any of
+them with the wrong number of arguments raises `E_ARGS`.
 
 ---
 
@@ -39,7 +38,7 @@ map[key] = value            // Set or create entry
 - If `key` exists: Replaces the entry. Both the key and the value are replaced,
   so the key takes the new spelling.
 - If `key` does not exist: Creates new entry with `value`
-- Raises **E_TYPE** if key is a LIST or MAP
+- Assignment with a LIST or MAP as the key raises **E_TYPE**
 
 **Examples:**
 ```moo
@@ -58,8 +57,11 @@ m[1]                     // E_RANGE (key 1 not found, not E_TYPE)
 
 Inside a map's index brackets, `^` is the map's first key and `$` its last
 key in key order (see §5), not positions: after `x = [1 -> 1, 5 -> 5, 8 -> 8]`,
-`x[^..$]` uses `^ == 1` and `$ == 8`. In an empty map there is no such key, and
-indexing, ranging or assigning with either marker raises `E_RANGE`.
+`x[^..$]` uses `^ == 1` and `$ == 8`. In an empty map there is no such key:
+`x[^]`, `x[$]`, `x[^..$]` and every assignment with either marker raise
+`E_RANGE`. As one endpoint of a range on an empty map, a marker orders after an
+INT, OBJ or ERR and before a key of any other type, so `x[^..1]` and
+`x["a"..$]` are `[]` while `x[1..$]` and `x[^.."a"]` raise `E_RANGE`.
 
 `map[from..to]` selects by key: both endpoints are keys, and the result is the
 map of every entry whose key lies from `from` through `to` in key order. When
@@ -93,9 +95,10 @@ against the cached `$server_options.max_map_value_bytes` (sizes as
 `$server_options.max_concat_catchable` is true; otherwise (the default) the task
 is aborted as if it had run out of seconds, and `try` does not catch it.
 
-The default is 64537861 bytes (`DEFAULT_MAX_MAP_VALUE_BYTES`). A value from 1 to
-1020 is raised to 1021, and zero, a negative value or one above 2147482626 means
-2147482626. Changes take effect at the next `load_server_options()`.
+The default is 64537861 bytes. Values from 1 to 1020 are raised to 1021; zero,
+negative values and values from 2147482627 to 2147483647 mean 2147482626. Only
+the low 32 bits of a larger value count: 4294972296 (2^32 + 5000) limits maps to
+5000 bytes. Changes take effect at the next `load_server_options()`.
 
 The functions below and `map[from..to]` do not check their results. A call with
 two or more arguments is subject to the list limit on its argument list
@@ -113,8 +116,6 @@ two or more arguments is subject to the list limit on its argument list
 
 **Description:** Returns list of all keys in key order (see §5).
 
-**Order:** Keys are ordered consistently with `mapvalues()` - for a given map `m`, `mapkeys(m)[i]` corresponds to `mapvalues(m)[i]`.
-
 **Examples:**
 ```moo
 mapkeys(["a" -> 1, "b" -> 2])    => {"a", "b"}
@@ -131,8 +132,6 @@ mapkeys([])                       => {}
 
 **Signature:** `mapvalues(map [, key1, key2, ...]) → LIST`
 
-**Description:** Returns list of values from map.
-
 **Single argument form:** Returns all values in key order. For a given map `m`, `mapvalues(m)[i]` corresponds to `mapkeys(m)[i]`.
 
 **Multiple argument form:** Returns values for the specified keys, in the order the keys are provided. A key may be given more than once. String keys are matched **case-sensitively**, unlike `map[key]`.
@@ -142,12 +141,6 @@ mapkeys([])                       => {}
 // All values
 mapvalues(["a" -> 1, "b" -> 2])   => {1, 2}
 mapvalues([])                      => {}
-
-// Order correspondence with mapkeys
-m = ["x" -> 10, "y" -> 20];
-keys = mapkeys(m);
-vals = mapvalues(m);
-// keys[1] -> vals[1], keys[2] -> vals[2]
 
 // Specific keys
 mapvalues(["a" -> 1, "b" -> 2, "c" -> 3], "a", "c")   => {1, 3}
@@ -170,7 +163,6 @@ mapvalues(["x" -> 10, "y" -> 20], "X")                => E_RANGE
 element of it is deleted as a key. String keys match without regard to case.
 
 Any key type that can be a map key is accepted, including anonymous objects.
-A MAP key, or a LIST or MAP element in the multi-key form, raises `E_TYPE`.
 
 **Examples:**
 ```moo
@@ -198,12 +190,10 @@ raises its error.
 
 **Flag arguments:** `case_matters` accepts an INT or a BOOL and is read by truth value (`function_info()` reports the position as -3); any other type raises `E_TYPE`.
 
-**Description:** Tests if key exists in map. Returns 1 or 0.
+**Description:** Returns 1 if `key` is a key of `map`, otherwise 0.
 
 **Arguments:**
-- `map`: The map to search
-- `key`: The key to look for
-- `case_matters` (optional): If provided and true, string key matching is case-sensitive. If false or omitted, string keys match case-insensitively. Non-string keys always use exact matching.
+- `case_matters` (optional): If provided and true, string key matching is case-sensitive. If false or omitted, string keys match case-insensitively. Non-string keys match the same way with either value.
 
 Any key type that can be a map key is accepted, including anonymous objects.
 
@@ -245,14 +235,18 @@ endfor
 **Examples:**
 ```moo
 ages = ["Alice" -> 30, "Bob" -> 25];
+r = {};
 for age, name in (ages)
-    notify(player, name + " is " + tostr(age));
+    r = {@r, name + " is " + tostr(age)};
 endfor
+// r is {"Alice is 30", "Bob is 25"}
 
 // Empty map - body does not execute
+n = 0;
 for value in ([])
-    notify(player, "never printed");
+    n = n + 1;
 endfor
+// n is 0
 ```
 
 ### 3.1 Mutation During Iteration
@@ -263,25 +257,27 @@ reassigning the variable inside the loop does not affect the iteration.
 **Example:**
 ```moo
 m = ["a" -> 1, "b" -> 2, "c" -> 3];
+r = {};
 for v, k in (m)
-    m["new"] = 99;        // Creates new map, doesn't affect loop
-    notify(player, k);
+    m["new"] = 99;        // Doesn't affect the loop
+    r = {@r, k};
 endfor
-// Prints: a, b, c (not "new")
-// After loop: m contains a, b, c, new
+// r is {"a", "b", "c"} (not "new")
+// m is ["a" -> 1, "b" -> 2, "c" -> 3, "new" -> 99]
 ```
 
 **Reassignment is visible after loop:**
 ```moo
 m = ["a" -> 1, "b" -> 2];
+r = {};
 for v, k in (m)
     if (k == "a")
-        m = [];           // m is now empty, but loop continues on original
+        m = [];           // m is now empty, but the loop continues
     endif
-    notify(player, k);
+    r = {@r, k};
 endfor
-// Prints: a, b
-// After loop: m is []
+// r is {"a", "b"}
+// m is []
 ```
 
 ---
@@ -293,7 +289,7 @@ Maps support the following types as keys:
 | Type | Notes |
 |------|-------|
 | INT | |
-| FLOAT | NaN must not be used (see 4.1) |
+| FLOAT | A NaN key never matches (see 4.1) |
 | STR | Case-insensitive; the spelling is kept |
 | OBJ | By object number |
 | ERR | |
@@ -301,7 +297,7 @@ Maps support the following types as keys:
 | ANON | By reference |
 | WAIF | By reference |
 
-**Note:** LIST and MAP values cannot be used as map keys. Attempting to use them will result in E_TYPE.
+**Note:** LIST and MAP values cannot be used as map keys: a map constructor with one raises `E_TYPE`.
 
 Keys of different types are always different, so `[1 -> "a", 1.0 -> "b", true -> "c"]`
 has three entries, although `1 == true` for values.
@@ -320,14 +316,14 @@ Float keys compare **numerically**, as `==` does:
 - **+0.0 vs -0.0:** The same key
 - **Precision:** No tolerance, so `(0.1 + 0.2)` and `0.3` are different keys, though both print as `0.3`
 - **NaN values:** A NaN key never matches, not even itself: looking it up or
-  deleting it raises `E_RANGE`. Adding a NaN key to a map that already holds a
-  FLOAT key can hang the server (the tree insertion in map.cc never finds its
-  place). See math.md section 6.1 for where NaN comes from.
+  deleting it raises `E_RANGE`. Adding a NaN key to a map that is not empty hangs
+  the server, whatever keys the map holds.
+
+See math.md section 6.1 for where NaN comes from.
 
 ### 4.2 Reference Key Equality
 
 **ANON and WAIF keys:**
-- Use reference equality (identity comparison)
 - Two distinct anonymous objects or waifs are different keys even if their properties match
 - Same object referenced twice is the same key
 
@@ -349,8 +345,7 @@ ANON < WAIF. Within a type:
 - BOOL: `false` before `true`
 - STR: case-insensitively, by byte after folding ASCII letters to lower case
   (keys differing only in case are the same key)
-- ANON, WAIF: by object identity; which of two such keys comes first is
-  unspecified but does not depend on insertion order
+- ANON, WAIF: two such keys have the same order whichever was added first
 
 ```moo
 mapkeys([1 -> "int", "z" -> "str", 3.14 -> "float", "a" -> "str2"])
@@ -360,37 +355,3 @@ mapkeys([true -> 1, false -> 0])
 mapkeys(["b" -> 1, "A" -> 1, "_" -> 1, "Z" -> 1])
 => {"_", "A", "b", "Z"}
 ```
-
-**Note:** `mapkeys(m)[i]` corresponds to `mapvalues(m)[i]` - these functions use the same iteration order
-
----
-
-## 6. Error Handling
-
-| Error | Condition |
-|-------|-----------|
-| E_TYPE | Non-map argument; LIST or MAP used as a key |
-| E_RANGE | Key not found (indexing, ranges, `mapdelete`, `mapvalues`) |
-| E_QUOTA | Map over `max_map_value_bytes` (see 1.4) |
-
----
-
-## 7. Performance Notes
-
-Maps are red-black trees (map.cc).
-
-| Operation | Complexity |
-|-----------|------------|
-| `map[key]` | O(log n) |
-| `maphaskey` | O(log n) when the map's size is already known, otherwise O(n) |
-| `map[key] = value`, `mapdelete` | O(n) |
-| `mapkeys`, `mapvalues`, iteration | O(n) |
-| `in`, `is_member` | O(n) |
-| Map constructor with n pairs | O(n^2) |
-
-Finding, adding or removing a key takes O(log n) steps in the tree. The O(n)
-cost of a change comes from the size limits (section 1.4): a map remembers its
-size until it changes, and the next check adds up every entry again. An
-assignment checks the size of the map it built, a constructor does so after
-each pair, and a call with two or more arguments checks its argument list. A map
-that something else still refers to is also copied before it is changed.
