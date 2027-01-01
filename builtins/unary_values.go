@@ -66,6 +66,6 @@ func floatValue(f func(float64) float64) func(types.Value) (types.Value, bool) {
 			return types.None, false
 		}
 		result := f(value.Float())
-		return types.NewFloat(result), !math.IsNaN(result) && !math.IsInf(result, 0)
+		return types.NewFloat(result), floatIsReal(result)
 	}
 }

@@ -280,6 +280,23 @@ func (vm *VM) executeDiv() error {
 	return arithTypeMismatch(a.Type(), b.Type())
 }
 
+// floatModulo is Toast's do_modulus (numbers.cc) for a nonzero divisor. The
+// second remainder preserves MOO rounding and the divisor's zero sign. The
+// result is not checked, and a NaN prints its sign: fmod keeps that of a NaN
+// operand and otherwise makes the x86-64 default NaN, which has a minus sign.
+func floatModulo(n, d float64) float64 {
+	result := math.Mod(math.Mod(n, d)+d, d)
+	switch {
+	case !math.IsNaN(result):
+		return result
+	case math.IsNaN(n):
+		return n
+	case math.IsNaN(d):
+		return d
+	}
+	return math.Copysign(result, -1)
+}
+
 func (vm *VM) executeMod() error {
 	b := vm.Pop()
 	a := vm.Pop()
@@ -302,8 +319,7 @@ func (vm *VM) executeMod() error {
 		if bf == 0 {
 			return newMooError(types.E_DIV, "modulo by zero")
 		}
-		// The second remainder preserves MOO rounding and the divisor's zero sign.
-		vm.Push(types.NewFloat(math.Mod(math.Mod(af, bf)+bf, bf)))
+		vm.Push(types.NewFloat(floatModulo(af, bf)))
 		return nil
 	}
 
