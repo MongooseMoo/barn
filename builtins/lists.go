@@ -138,7 +138,12 @@ func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
 
 	// Check if value already exists
 	if setIndex(ctx, list, value) != 0 {
-		return types.Ok(list) // Already present, return unchanged
+		// Toast list.cc bf_setadd checks the returned list whether or not
+		// the value was added.
+		if ctx.Session.CheckListLimitForTask(ctx.Context, list) != types.E_NONE {
+			return ctx.spaceResult()
+		}
+		return types.Ok(list)
 	}
 
 	// Not present, append
