@@ -231,7 +231,7 @@ func TestSqliteOpenPublishesInitializedHandle(t *testing.T) {
 }
 
 func TestSqliteCloseDiscardPreservesHandle(t *testing.T) {
-	ctx, taskValue := sqliteAsyncCtx()
+	ctx, _ := sqliteAsyncCtx()
 	defer sqliteCloseAllHandles(ctx)
 	id := sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")}))
 	handle, code := getSQLiteHandle(ctx, id)
@@ -239,10 +239,14 @@ func TestSqliteCloseDiscardPreservesHandle(t *testing.T) {
 		t.Fatal(code)
 	}
 	args := []types.Value{id}
-	if got := builtinSqliteClose(ctx, args).Flow; got != types.FlowSuspend {
-		t.Fatalf("close flow = %v, want suspension", got)
+	stale := true
+	ctx.BeforeIrreversibleEffect = func(string) bool {
+		ctx.ConflictRetryRequested = stale
+		return stale
 	}
-	DiscardPendingEffects(ctx)
+	if got := builtinSqliteClose(ctx, args).Flow; got != types.FlowAbortAttempt {
+		t.Fatalf("stale close flow = %v, want the attempt aborted", got)
+	}
 	if got, code := getSQLiteHandle(ctx, id); got != handle || code != types.E_NONE {
 		t.Fatalf("discarded close lost handle %v, lookup = %v", id, code)
 	}
@@ -250,12 +254,8 @@ func TestSqliteCloseDiscardPreservesHandle(t *testing.T) {
 		t.Fatalf("discarded close broke the live connection: %v", err)
 	}
 
-	taskValue.SetState(task.TaskRunning)
-	if got := builtinSqliteClose(ctx, args).Flow; got != types.FlowSuspend {
-		t.Fatalf("retried close flow = %v, want suspension", got)
-	}
-	FlushPendingEffects(ctx)
-	waitForSQLiteResume(t, taskValue)
+	stale, ctx.ConflictRetryRequested = false, false
+	sqliteMustResult(t, builtinSqliteClose(ctx, args))
 	if _, code := getSQLiteHandle(ctx, id); code != types.E_INVARG {
 		t.Fatalf("committed close lookup = %v, want E_INVARG", code)
 	}
@@ -468,7 +468,7 @@ func TestSqliteLimitNameAndNumberParity(t *testing.T) {
 }
 
 // sqliteCloseAllHandles releases every open database so Windows can delete the
-// test's temporary files; sqlite_close itself completes off-task.
+// test's temporary files; sqlite_close refuses one with statements running.
 func sqliteCloseAllHandles(ctx *Execution) {
 	_ = ctx.Session.Close()
 }

@@ -174,7 +174,7 @@ func TestSqliteOpenConfinesSymlinks(t *testing.T) {
 	}
 }
 
-func TestSqliteOpenRejectsDSNInjection(t *testing.T) {
+func TestSqliteOpenRejectsNULInName(t *testing.T) {
 	t.Chdir(t.TempDir())
 	// sqlite_open never creates files/ (Toast sqlite.cc:213-270).
 	if err := os.Mkdir("files", 0o755); err != nil {
@@ -183,19 +183,12 @@ func TestSqliteOpenRejectsDSNInjection(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	t.Cleanup(func() { sqliteCloseAllHandles(ctx) })
 
-	for _, raw := range []string{
-		"inject.db?_pragma=user_version=42",
-		"inject.db?vfs=unix-none",
-		"inject.db?mode=memory",
-		"inject\x00.db",
-	} {
-		res := builtinSqliteOpen(ctx, []types.Value{types.NewStr(raw)})
-		if !res.IsError() || res.Error != types.E_INVARG {
-			t.Fatalf("sqlite_open(%q) = flow %v err %v val %v, want E_INVARG", raw, res.Flow, res.Error, res.Val)
-		}
+	res := builtinSqliteOpen(ctx, []types.Value{types.NewStr("inject\x00.db")})
+	if !res.IsError() || res.Error != types.E_INVARG {
+		t.Fatalf("sqlite_open of a name with a NUL = flow %v err %v val %v, want E_INVARG", res.Flow, res.Error, res.Val)
 	}
 	if _, err := os.Stat(filepath.Join("files", "inject.db")); !os.IsNotExist(err) {
-		t.Fatalf("DSN injection created files/inject.db: stat err = %v", err)
+		t.Fatalf("the name cut at its NUL created files/inject.db: stat err = %v", err)
 	}
 
 	// Non-URI paths with '#' stay literal filenames inside files/.

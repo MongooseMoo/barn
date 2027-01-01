@@ -215,32 +215,6 @@ func TestBuiltinExecWithoutManagerDoesNotSuspend(t *testing.T) {
 	}
 }
 
-func TestExecCommandWithContextUsesToastEnvironmentSemantics(t *testing.T) {
-	t.Setenv("ISSUE53_PARENT", "parent")
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatalf("resolve test executable: %v", err)
-	}
-
-	result := execCommandWithContext(
-		context.Background(),
-		executable,
-		[]string{"-test.run=^TestExecEnvironmentHelper$"},
-		nil,
-		[]string{"PATH=/bin:/usr/bin", "BARN_EXEC_ENV_HELPER=1", "ISSUE53_CHILD=child"},
-		1000,
-	)
-	if !result.IsNormal() {
-		t.Fatalf("exec result = flow %v error %v, want normal", result.Flow, result.Error)
-	}
-	if got, want := result.Val.Get(2).Str(), "child||/bin:/usr/bin"; got != want {
-		t.Fatalf("child environment = %q, want %q", got, want)
-	}
-	if got := result.Val.Get(3).Str(); got != "" {
-		t.Fatalf("child stderr = %q, want empty", got)
-	}
-}
-
 func TestBuiltinExecPassesToastEnvironmentToChild(t *testing.T) {
 	t.Setenv("ISSUE53_PARENT", "parent")
 	program := installExecTestBinary(t)
