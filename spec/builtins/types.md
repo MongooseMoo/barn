@@ -3,8 +3,7 @@
 ## Overview
 
 These functions report a value's type, convert values between types, compare
-values exactly, and measure them. All are defined in ToastStunt
-`numbers.cc`, `objects.cc` and `list.cc`.
+values exactly, and measure them.
 
 `typeof`, `toliteral`, `toint`, `tofloat`, `toobj` and `value_bytes` take exactly
 one argument and `equal` takes two; any other number raises `E_ARGS`.
@@ -18,7 +17,7 @@ one argument and `equal` takes two; any other number raises `E_ARGS`.
 **Description:** Returns the type code of a value.
 
 **Type codes:** The names in the last column are predefined variables ([types.md](../types.md)
-Section 6.2), so `typeof(x) == LIST` is the usual test.
+Section 6.2), so `typeof(x) == LIST` tests for a list.
 
 | Type | Code | Variable |
 |------|------|----------|
@@ -42,13 +41,13 @@ typeof(E_TYPE)    => 3
 typeof({1,2,3})   => 4
 typeof(3.14)      => 9
 typeof(["a"->1])  => 10
-typeof(create($nothing, 1))  => 12    // anonymous object
-typeof(some_waif)            => 13    // a variable holding a WAIF
+typeof(create($nothing, 1))  => 12    /* anonymous object */
+typeof(some_waif)            => 13    /* a variable holding a WAIF */
 typeof(true)      => 14
 ```
 
-An object reference has type OBJ whether or not the object exists. The one other
-result is 6, for `^` or `$` inside the brackets of an empty map ([types.md](../types.md) Section 5.3).
+An object reference has type OBJ whether or not the object exists. The result
+is 6 for `^` or `$` inside the brackets of an empty map ([types.md](../types.md) Section 5.3).
 
 **Errors:** None beyond `E_ARGS`
 
@@ -66,7 +65,7 @@ results. With no arguments it returns `""`.
 | Type | Conversion |
 |------|------------|
 | INT | Decimal digits |
-| FLOAT | 15 significant digits (`%.15g`), with `.0` added when the text has neither `.` nor `e` |
+| FLOAT | 15 significant digits ([types.md](../types.md) Section 2.2) |
 | STR | The string itself, without quotes |
 | OBJ | `#N` |
 | ERR | The error's description, not its name (table in [types.md](../types.md) Section 2.5) |
@@ -89,7 +88,7 @@ tostr(#0)              => "#0"
 tostr(E_TYPE)          => "Type mismatch"
 tostr({1, 2})          => "{list}"
 tostr(["a" -> 1])      => "[map]"
-tostr(some_waif)       => "[[waif]]"    // a variable holding a WAIF
+tostr(some_waif)       => "[[waif]]"    /* a variable holding a WAIF */
 tostr(true)            => "true"
 tostr("a", 1, "b")     => "a1b"
 ```
@@ -157,7 +156,7 @@ toliteral({})                => "{}"
 | ERR | Error code number |
 | BOOL | `1` or `0` |
 
-**String parsing** (Toast `numbers.cc` `parse_number`):
+**String parsing:**
 - Leading whitespace and an optional sign are accepted. Only spaces may follow
   the number; anything else makes the result `0`.
 - Decimal integers outside the 64-bit range give the nearest limit:
@@ -210,8 +209,8 @@ There is no `tonum()`.
 | OBJ | Object number as a float |
 | ERR | Error code number as a float |
 
-**String parsing** (Toast `numbers.cc` `parse_float`): leading spaces and one `-`
-are skipped, then C `strtod()` reads the number, so `"5"`, `".5"`, `"1e3"` and
+**String parsing:** leading whitespace and one `-` are skipped, then a number with an
+optional sign of its own is read, so `"--5"` is `5.0`, and `"5"`, `".5"`, `"1e3"` and
 hexadecimal `"0x10"` are accepted. Only spaces may follow. Unlike `toint()`, a
 string that does not parse is an error.
 
@@ -253,7 +252,7 @@ exist.
 | BOOL | `#1` or `#0` |
 | STR | Parse as an integer with an optional leading `#`; `#0` if it does not parse |
 
-**String parsing** (Toast `numbers.cc` `parse_object`): leading spaces and one `#`
+**String parsing:** leading spaces and one `#`
 are skipped, then a decimal integer is read as in `toint()`, but without the
 float forms.
 
@@ -271,9 +270,6 @@ toobj("1.5")    => #0
 toobj("abc")    => #0
 toobj("")       => #0
 ```
-
-An unparseable string is not an error, and `#0` is a real object: check the text
-first if it may be malformed.
 
 **Errors:**
 - `E_TYPE`: LIST, MAP, ANON, WAIF
@@ -293,7 +289,7 @@ too) and its rule that `true` equals `1` and `false` equals `0`.
 **Examples:**
 ```moo
 equal("a", "a")                => 1
-equal("a", "A")                => 0    // "a" == "A" is 1
+equal("a", "A")                => 0    /* "a" == "A" is 1 */
 equal({"a"}, {"A"})            => 0
 equal(["a" -> 1], ["A" -> 1])  => 0
 equal(1, 1.0)                  => 0
@@ -317,8 +313,7 @@ is the size compared with `max_list_value_bytes` and `max_map_value_bytes`
 ([types.md](../types.md) Section 2.6). Storage shared between values is counted each time it
 appears.
 
-**Sizes** in a 64-bit build (Toast `utils.cc` `value_bytes`, `list.cc`
-`list_sizeof`, `map.cc` `map_sizeof`, `waif.cc` `waif_bytes`):
+**Sizes** in a 64-bit build:
 
 | Type | Bytes |
 |------|-------|

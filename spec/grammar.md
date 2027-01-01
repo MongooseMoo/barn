@@ -132,7 +132,7 @@ codes           ::= "ANY"
 
 There is no form that combines `except` clauses with a `finally` clause:
 `try ... except (...) ... finally ... endtry` is a syntax error. To get both,
-nest a try/except inside a try/finally (`parser.y` try productions; conformance
+nest a try/except inside a try/finally (conformance
 `language/parser_try_except_finally.yaml`).
 
 **Semantics:**
@@ -141,19 +141,17 @@ nest a try/except inside a try/finally (`parser.y` try productions; conformance
 - Otherwise the codes are a non-empty argument list (Section 6): any
   expressions, with `@` splices. `except ()` is a syntax error. They are
   evaluated when the `try` statement is entered and the raised value is matched
-  against the resulting list. Error literals are the usual codes, but any value
-  is a valid code: `except ("E_CUSTOM")` catches `raise("E_CUSTOM")`, and
-  `` `raise(1) ! 1 => 2' `` returns 2 (conformance
-  `language/expression_codes_and_defaults.yaml`).
+  against the resulting list. Any value is a valid code: `except ("E_CUSTOM")`
+  catches `raise("E_CUSTOM")`, and `` `raise(1) ! 1 => 2' `` returns 2
+  (conformance `language/expression_codes_and_defaults.yaml`).
 - An optional identifier receives a list describing the caught error
   (statements.md Section 9.4)
 - A clause after an `ANY` clause is a compile error ("Unreachable EXCEPT
   clause").
 - A `try` can have at most 255 except clauses. The compiler reports "Too many
-  EXCEPT clauses (max. 255)" from the 257th clause on; a 256th clause is not
-  reported, but the clause count is stored in one byte and becomes 0, and an
-  error raised in the body of such a `try` panics the server (`parser.y`
-  excepts production; `code_gen.cc` `generate_stmt`).
+  EXCEPT clauses (max. 255)" from the 257th clause on. A 256th clause is not
+  reported, and an error raised in the body of a `try` with 256 clauses stops the
+  server with a panic.
 - A finally block runs on normal completion, error, `return`, `break` and
   `continue`; statements.md Section 10 gives the exceptions.
 
@@ -161,8 +159,7 @@ nest a try/except inside a try/finally (`parser.y` try productions; conformance
 
 ## 4. Expression Precedence
 
-Expressions are listed from **lowest to highest** precedence. This is the
-`%right`/`%nonassoc`/`%left` declaration block of `parser.y`:
+Operators are listed from **lowest to highest** precedence:
 
 | Level | Operator(s) | Associativity | Description |
 |-------|-------------|---------------|-------------|
@@ -195,9 +192,9 @@ Consequences:
   and `0 ? 2 | x = 3` are compile errors ("Illegal expression on left side of
   assignment.").
 
-The catch expression and the splice prefix are not precedence levels. A catch
-expression is delimited by its backquote and quote and is an atom. `@` is only
-a prefix on an argument-list entry (Section 6).
+A catch expression is an atom, delimited by its backquote and quote:
+`` `1 / 0 ! ANY => 2' ^ 3 `` is 8. `@` is not an operator: `@{1} + {2}` is a
+splice of `{1} + {2}`.
 
 ---
 
@@ -250,15 +247,13 @@ property_name   ::= identifier | "(" expression ")"
 verb_name       ::= identifier | "(" expression ")"
 ```
 
-The operator productions are disambiguated by Section 4.
-
 **Assignment targets.** The left side of `=` must be a variable, a property
 reference, or a chain of indexes on one of those. Only the last, outermost step
 may be a range: `x[1][2..3] = y` compiles and `x[1..2][1] = y` does not.
 Anything else is a compile error ("Illegal expression on left side of
 assignment."), for example `1 = 2`, `{}[1] = 2` or `E_TYPE = 3`. Parentheses
-around a target are ignored: `(x) = 5` and `({a, b}) = {1, 2}` are assignments
-(`parser.y` assignment production, `code_gen.cc` `push_lvalue`).
+around a target are ignored: `(x) = 5` and `({a, b}) = {1, 2}` are
+assignments.
 
 **Scatter assignment** is an expression, like ordinary assignment; its value is
 the right-hand side. It can be parenthesized and used as an operand or a loop
@@ -274,10 +269,9 @@ assignment.") are compile errors. After a `?` target, the grammar accepts only
 scatter items, so `{?a, b.c} = x` is a syntax error. The default of a `?` target
 is any expression, including an assignment: `{?a = b = 3} = {}`.
 
-Because the `{...}` form with only required and rest targets is parsed as a
-list expression before the `=` is seen, `0 || {a, b} = x` groups as
-`(0 || {a, b}) = x` (an illegal assignment), while a target list containing a
-`?` target is its own production, so `0 || {?a, b} = {2}` is
+A target list without a `?` target binds like a list on the left of `=`:
+`0 || {a, b} = x` is an illegal assignment to `0 || {a, b}`. A target list with a
+`?` target can follow an operator without parentheses: `0 || {?a, b} = {2}` is
 `0 || ({?a, b} = {2})` and yields `{2}`.
 
 ---
@@ -312,8 +306,8 @@ map_literal     ::= "[" "]"
 map_entry       ::= expression "->" expression
 ```
 
-**Argument lists** are the only place `@` may appear. `arg_list` is shared by
-list literals, builtin and verb call arguments, and except/catch codes. The
+**Argument lists.** `arg_list` is shared by list literals, builtin and verb call
+arguments, and except/catch codes; `@` is accepted before any of its entries. The
 spliced operand is any expression, including an assignment: `{@ret = {1, 2}}`
 sets `ret` and evaluates to `{1, 2}`. A splice is never an operand of a binary
 operator: `{1/@{}}` is a syntax error (conformance
@@ -326,8 +320,7 @@ target list cannot end with a comma: `{1, 2,}`, `{@a,}`, `["a" -> 1,]`, and
 
 **Map literals.** Entries are evaluated left to right; within an entry the value
 is evaluated before the key. When two keys are equal the later entry wins,
-including its spelling of the key: `["a" -> 1, "A" -> 2]` is `["A" -> 2]`. A
-list or a map as a key raises E_TYPE.
+including its spelling of the key: `["a" -> 1, "A" -> 2]` is `["A" -> 2]`.
 
 **Dollar names.** `$` and the identifier are separate tokens, so `$ name` is
 `$name`. The identifier cannot be a keyword.
@@ -346,8 +339,7 @@ assigns 5 to `x` and evaluates to 5.
 variable. `name(args)` where `name` is not a builtin function is a
 compile error in `set_verb_code()` and `eval()` ("Unknown built-in function:
 name"). When the server loads a database it compiles such a call instead as
-`call_function("name", @args)` and logs a warning (`parser.y`, the
-`tID '(' arglist ')'` production; database.md covers loading).
+`call_function("name", @args)` and logs a warning.
 
 ---
 
@@ -359,17 +351,7 @@ including a `for` range, they are a compile error ("Illegal context for `^'
 expression." / "Illegal context for `$' expression."). Nested brackets refer to
 the innermost indexed value: in `x[{2}[$]]`, `$` is 1, the length of `{2}`.
 
-**Semantics:**
-- `^` is the first index of the indexed value: `1` for a non-empty list or
-  string, `0` for an empty one, and the first key of a map
-- `$` is the last index: the length of a list or string, the last key of a map
-- On an empty map, `m[^]` and `m[$]` raise E_RANGE
-- On any other type of value they raise E_TYPE ("Type mismatch (expected string,
-  list or map; got integer)")
-- Ranges are inclusive on both ends
-- 1-based indexing throughout
-
-See types.md Section 5 for range bounds.
+See types.md Section 5 for the values of `^` and `$` and for range bounds.
 
 ---
 
@@ -411,9 +393,9 @@ effect. There is no hexadecimal form.
 
 In `{1, 2, 3}[1...5]` the lexer reads `1`, `..`, `.5`.
 
-**Float precision.** A float literal is compiled to the full double that
-`strtod` reads from its spelling. Decompiled code (`verb_code()`) prints floats
-with 15 significant digits, but the stored program keeps the exact value:
+**Float precision.** A float literal has the value that `tofloat()` gives for its
+spelling. `verb_code()` prints floats with 15 significant digits, but the program
+keeps the exact value:
 after `set_verb_code(o, "v", {"return 18.46744073709553614;"})`,
 `o:v() == 18.46744073709553614` is true while `verb_code(o, "v")` shows
 `return 18.4674407370955;` (conformance
@@ -423,7 +405,7 @@ after `set_verb_code(o, "v", {"return 18.46744073709553614;"})`,
 escape sequences (`"\n"` is the one-character string `"n"`). A string cannot
 contain a newline: a literal that reaches the end of its source line, including
 one whose line ends in a backslash, is a compile error ("Missing quote")
-(`parser.y` yylex; conformance `language/parser_string_lines.yaml`).
+(conformance `language/parser_string_lines.yaml`).
 
 **Objects.** `#` must be followed directly by digits, optionally after one `-`,
 with no spaces; otherwise the compile error is "Malformed object number".
@@ -431,11 +413,12 @@ with no spaces; otherwise the compile error is "Malformed object number".
 **After a literal error.** "Malformed floating-point literal" and "Malformed
 object number" end the program text at that point: an unfinished statement adds
 `syntax error` (`return 1e;` reports both), and later lines are not read.
-"Missing quote" and "Floating-point literal out of range" let parsing continue.
+"Missing quote" and "Floating-point literal out of range" let parsing continue;
+the line break that ended an unclosed string is not counted, so the line numbers
+of later errors are one too low.
 
-**Booleans.** `true` and `false` are not literals or keywords. They are
-predefined variables (see types.md Section 6.2) initialized to the Boolean
-values, so `x = true = {}` compiles and assigns `{}` to both.
+**Booleans.** There is no Boolean literal; `true` and `false` are predefined
+variables (Section 9.1).
 
 ---
 
@@ -449,9 +432,8 @@ letter          ::= "a".."z" | "A".."Z"
 digit           ::= "0".."9"
 ```
 
-The lexer reads the whole identifier and then looks it up in the keyword table
-(`keywords.gperf`), **ignoring letter case** (it is generated with
-`gperf --ignore-case`). A match is a keyword; anything else is an identifier.
+A whole word that matches a keyword, **ignoring letter case**, is that keyword;
+any other word is an identifier.
 
 **Keywords (any letter case):**
 ```
@@ -477,11 +459,15 @@ Consequences (conformance `language/keyword_case.yaml`,
   error value `E_TYPE` and cannot be assigned, while `E_IN3ARG`, `E_TYPEx`,
   `E_TYPE3`, and `E_TYPE_` are ordinary variables.
 
+A byte outside ASCII that is not in a string or comment ends the program text
+there: `return 1; é ][` compiles and returns 1, and `return é 5;` is a syntax
+error.
+
 Variable names are also case-insensitive: `Foo` and `foo` name the same
-variable (`sym_table.cc` `find_name` uses `strcasecmp`).
+variable.
 
 **Predefined variables.** These names are ordinary variables that have a value
-when a verb starts, and they can be assigned (`sym_table.cc` `new_builtin_names`):
+when a verb starts, and they can be assigned:
 
 ```
 NUM OBJ STR LIST ERR INT FLOAT MAP ANON WAIF BOOL true false
@@ -500,24 +486,23 @@ MOO has only block comments, and they are whitespace between tokens:
   leaves `c */` as code.
 - Comments may span lines and appear between any two tokens
   (`18 /* x */ / /* y */ 3` is `18 / 3`).
-- The lexer reads stars in pairs while it looks for the end, so `*/` closes the
-  comment only when the run of stars before the `/` has an odd length. `/**/`
+- `*/` closes the comment only when the run of stars before the `/` has an odd length. `/**/`
   and `/* x ***/` are closed; `/***/`, `/* x **/` and `/* x ****/` are still
   open.
 - `/*` and `//` inside a string literal are string text.
 - There is no `//` line comment; `// one` is a syntax error.
-- Newlines inside a comment are not counted, so the line numbers in later
+- Line breaks inside a comment are not counted, so the line numbers in later
   compile errors are too low by the number of line breaks in preceding comments.
 - A comment still open at end of program is a compile error: "Line N:  End of
   program while in a comment". N is the line where the comment began. If the
   comment interrupts an unfinished statement, `syntax error` follows.
 
-(`parser.y` yylex; conformance `language/parser_comment_contract.yaml`.)
+(Conformance `language/parser_comment_contract.yaml`.)
 
 ### 9.3 Whitespace
 
-Whitespace (C `isspace`, which includes form feed and vertical tab) is ignored
-except as a token separator.
+Whitespace (space, tab, line feed, vertical tab, form feed and carriage return) is
+ignored except as a token separator.
 
 ---
 
@@ -572,7 +557,7 @@ except as a token separator.
 **Lexing `^`:** `^` followed by `..` is the caret token; `^` followed by any
 other `.` is the `^.` XOR token. So `x[^.y]` lexes as `x[` `^.` `y` `]` (a syntax
 error); write `(^).y` or `^ .y`. Likewise `|.` and `&.` are taken whenever `|`
-or `&` is followed by `.` (`parser.y` yylex operator switch).
+or `&` is followed by `.`, so `1 |.5` is 5.
 
 **Waif property:** `.:` is two tokens; `obj.:name` is `obj.(":name")`.
 
@@ -607,28 +592,26 @@ See statements.md Section 11 for binding order and errors.
 
 - `$prop` is equivalent to `#0.("prop")`
 - `$verb(args)` is equivalent to `#0:("verb")(args)`
-- `$` in index context means "last index"
 
 ---
 
 ## 12. Compilation Limits and Diagnostics
 
-**Depth.** Nesting is limited by the parser's stack of 10,000 entries (bison's
-default `YYMAXDEPTH`). A program that needs more fails with `Line N:  memory
-exhausted`. Each construct uses a few entries: 9,000 nested parentheses and 800
-nested `if` statements compile, 10,100 nested parentheses and 3,000 nested `if`
-statements do not. Chains of left-associative operators do not nest
-(conformance `language/parser_depth_boundary.yaml` covers 256 levels).
+**Depth.** A program nested too deeply fails with `Line N:  memory exhausted`.
+9,000 nested parentheses and 800 nested `if` statements compile; 10,100 nested
+parentheses and 3,000 nested `if` statements do not. Chains of left-associative
+operators do not nest: 12,000 `+` operators in a row compile (conformance
+`language/parser_depth_boundary.yaml`).
 
-**Literals.** There is no limit on the number of distinct literals in one
-program; programs with 257 and 600 distinct string and float literals compile
-and each literal keeps its value (conformance
+**Literals.** A program with 5,000 distinct string literals and one with 5,000
+distinct float literals compile, and each literal keeps its value (conformance
 `language/literal_count_boundary.yaml`).
 
 **Diagnostics.** Compile errors are strings of the form `Line N:  message` (two
 spaces after the colon), returned by `set_verb_code()` and as the second
 element of a failed `eval()`. A failed `set_verb_code()` leaves the verb's
-previous program in place. A syntax error stops compilation and is the last
+previous program in place. When the text ends inside a statement, `N` is the
+number of the line after the last one. A syntax error stops compilation and is the last
 message: `{"a = ;", "break;"}` reports only `Line 1:  syntax error`. Semantic
 errors found while parsing do not stop it, so several can be reported in source
 order, and a syntax error after them is reported too (`{"break;", "a = ;"}`
