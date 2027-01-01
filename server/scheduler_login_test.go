@@ -446,6 +446,7 @@ func TestSameListenerReconnectRejectsDisplacedInputDuringRedirect(t *testing.T) 
 	}})
 	oldConn.SetListener(listener, 7788, false)
 	processor.loginPlayer(oldConn, player, false)
+	oldConn.SetListener(listener, 7788, true) // print the redirect message
 	replacement = cm.NewConnectionFromTransport(stubTransport{})
 	replacement.SetListener(listener, 7788, false)
 	processor.loginPlayer(replacement, player, false)
@@ -476,6 +477,7 @@ func TestCrossListenerReconnectDoesNotInstallClosedReplacement(t *testing.T) {
 	}})
 	oldConn.SetListener(oldHandler, 7788, false)
 	processor.loginPlayer(oldConn, player, false)
+	oldConn.SetListener(oldHandler, 7788, true) // print the redirect message
 	replacement = cm.NewConnectionFromTransport(stubTransport{})
 	replacement.SetListener(newHandler, 7789, false)
 	processor.loginPlayer(replacement, player, false)
@@ -510,6 +512,7 @@ func TestCrossListenerReconnectClosesSupersededReplacement(t *testing.T) {
 	}})
 	old.SetListener(oldHandler, 7788, false)
 	processor.loginPlayer(old, player, false)
+	old.SetListener(oldHandler, 7788, true) // print the redirect message
 	abandonedTransport := newRecordingTransport("unused replacement")
 	abandoned := cm.NewConnectionFromTransport(abandonedTransport)
 	abandoned.SetListener(newHandler, 7789, false)

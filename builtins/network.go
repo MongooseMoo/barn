@@ -8,7 +8,6 @@ import (
 	"math"
 	"net"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -254,7 +253,11 @@ func resolveConnection(ctx *Execution, player types.ObjID) Connection {
 	if cm == nil {
 		return nil
 	}
-	return cm.GetConnection(player)
+	view := pendingPlayerView(ctx, player)
+	if view.gone {
+		return nil
+	}
+	return cm.GetConnection(view.registered)
 }
 
 // resolveLiveConnection is resolveConnection for the builtins Toast gates on
@@ -264,11 +267,11 @@ func resolveConnection(ctx *Execution, player types.ObjID) Connection {
 // registered until its disconnect event is processed; like Toast's
 // disconnect_me, a closed lifetime means there is no connection.
 //
-// Inside a transaction boot_player is deferred to commit (a pending effect), but
-// Toast sets disconnect_me at the call, so the booting task's own later calls
-// already see no connection; pendingBoot gives that task-local view.
+// Inside a transaction boot_player and switch_player are deferred to commit
+// (pending effects), but Toast acts at the call, so the task's own later calls
+// already see the result; pendingPlayerView gives that task-local view.
 func resolveLiveConnection(ctx *Execution, player types.ObjID) Connection {
-	if pendingBoot(ctx, player) {
+	if pendingPlayerView(ctx, player).booted {
 		return nil
 	}
 	conn := resolveConnection(ctx, player)
@@ -283,14 +286,18 @@ func resolveLiveConnection(ctx *Execution, player types.ObjID) Connection {
 	}
 }
 
+// connectionOptionNames is the order of connection_options(): the option
+// tables of Toast's server.cc, tasks.cc and network.cc.
+var connectionOptionNames = [...]string{
+	"binary",
+	"flush-command", "hold-input", "disable-oob", "intrinsic-commands",
+	"client-echo", "keep-alive",
+}
+
+// validConnectionOption takes a name in lower case: Toast compares option names
+// without regard to case.
 func validConnectionOption(name string) bool {
-	switch name {
-	case "hold-input", "client-echo", "disable-oob",
-		"binary", "flush-command", "keep-alive", "intrinsic-commands":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(connectionOptionNames[:], name)
 }
 
 var intrinsicCommandNames = [...]string{".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX"}
@@ -1521,21 +1528,6 @@ func builtinListeners(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	sort.Slice(infos, func(i, j int) bool {
-		leftProtocol := listener.NormalizeProtocol(infos[i].Protocol)
-		rightProtocol := listener.NormalizeProtocol(infos[j].Protocol)
-		if leftProtocol != rightProtocol {
-			return leftProtocol < rightProtocol
-		}
-		if infos[i].Port != infos[j].Port {
-			return infos[i].Port < infos[j].Port
-		}
-		if infos[i].Path != infos[j].Path {
-			return infos[i].Path < infos[j].Path
-		}
-		return infos[i].Object < infos[j].Object
-	})
-
 	entries := make([]types.Value, 0, len(infos))
 	for _, info := range infos {
 		printMessages := int64(0)
@@ -1580,24 +1572,10 @@ func builtinConnectedPlayers(ctx *Execution, args []types.Value) types.Result {
 		showAll = args[0].Truthy()
 	}
 
-	raw := cm.ConnectedPlayers(showAll)
-	hasPendingEffects := ctx != nil && ctx.Context != nil && len(ctx.PendingEffects) > 0
-	if !hasPendingEffects {
-		elements := make([]types.Value, len(raw))
-		for i, player := range raw {
-			elements[i] = types.NewObj(player)
-		}
-		return types.Ok(types.NewList(elements))
-	}
-
-	elements := make([]types.Value, 0, len(raw))
-	for _, p := range raw {
-		// Toast bf_connected_players skips disconnect_me handles, which
-		// boot_player sets at the call; this task's deferred boots count.
-		if pendingBoot(ctx, p) {
-			continue
-		}
-		elements = append(elements, types.NewObj(p))
+	players := connectedPlayers(ctx, cm, showAll)
+	elements := make([]types.Value, len(players))
+	for i, player := range players {
+		elements[i] = types.NewObj(player)
 	}
 	return types.Ok(types.NewList(elements))
 }
@@ -1767,6 +1745,10 @@ func builtinConnectedSeconds(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
+	if pendingPlayerView(ctx, player).switched {
+		// switch_player() restarts the connection's clock.
+		return types.Ok(types.NewInt(0))
+	}
 	seconds := conn.ConnectedSeconds()
 	if seconds < 0 {
 		return types.Err(types.E_INVARG)
@@ -1891,7 +1873,9 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 	lookup := func() types.Result {
 		name, err := cm.ConnectionNameLookup(parent, player, rewrite)
 		if err != nil {
-			return types.Err(types.E_INVARG)
+			// The connection closed after the call was accepted
+			// (name_lookup_callback, server.cc).
+			return errorMap(types.E_INVARG, "Invalid connection")
 		}
 		return types.Ok(types.NewStr(name))
 	}
@@ -1932,7 +1916,7 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	name := args[1].Str()
+	name := strings.ToLower(args[1].Str())
 	if !validConnectionOption(name) {
 		return types.Err(types.E_INVARG)
 	}
@@ -2034,7 +2018,7 @@ func builtinConnectionOption(ctx *Execution, args []types.Value) types.Result {
 	if args[1].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
-	name := args[1].Str()
+	name := strings.ToLower(args[1].Str())
 	if !validConnectionOption(name) {
 		return types.Err(types.E_INVARG)
 	}

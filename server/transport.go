@@ -18,7 +18,7 @@ import (
 )
 
 // maxLineBytes is ToastStunt's MAX_LINE_BYTES (include/options.h).
-const maxLineBytes = 5242880
+const maxLineBytes = builtins.MaxLineBytes
 
 var errMaxLineBytes = errors.New("input exceeds MAX_LINE_BYTES")
 

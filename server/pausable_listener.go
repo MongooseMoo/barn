@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -165,7 +166,8 @@ func (cm *ConnectionManager) pauseListeners(ctx context.Context) []*listenerReco
 	cm.mu.Lock()
 	var records []*listenerRecord
 	var parked []<-chan struct{}
-	for _, record := range cm.listeners {
+	// Oldest first, so that an upgraded server adopts them in the same order.
+	for _, record := range slices.Backward(cm.newestListenersLocked()) {
 		if l, ok := record.listener.(*pausableListener); ok {
 			records = append(records, record)
 			if ch := l.pause(); record.accepting {

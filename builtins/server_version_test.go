@@ -83,6 +83,10 @@ func TestServerVersionNestedGroupsMatchKeyedLookups(t *testing.T) {
 
 	assertVersionKey(t, ctx, build, "options/OUTBOUND_NETWORK", types.NewStr("ON"))
 	assertVersionKey(t, ctx, build, "options/PROMOTE_NUMBERS", types.NewStr("ON"))
+	assertVersionKey(t, ctx, build, "options/NETWORK_PROTOCOL", types.NewStr("NP_TCP"))
+	assertVersionKey(t, ctx, build, "options/MAX_QUEUED_INPUT", types.NewInt(65536))
+	assertVersionKey(t, ctx, build, "options/MAX_LINE_BYTES", types.NewInt(5242880))
+	assertVersionKey(t, ctx, build, "options/PLAYER_HUH", types.NewList([]types.Value{types.NewInt(0)}))
 	assertVersionKey(t, ctx, build, "source/commit", types.NewStr("abc123"))
 	assertVersionKey(t, ctx, build, "source/modified", types.NewStr("true"))
 

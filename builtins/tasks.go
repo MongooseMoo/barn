@@ -688,7 +688,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			}
 		}
 		if cm := hostOf(ctx).ConnManager; cm != nil {
-			for _, p := range cm.ConnectedPlayers(true) {
+			for _, p := range connectedPlayers(ctx, cm, true) {
 				add(p)
 			}
 		}

@@ -3,6 +3,7 @@ package builtins
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/trace"
@@ -46,6 +47,21 @@ func LogOnCommit(ctx *Execution, what string, level slog.Level, message string, 
 	})
 }
 
+// closeRecycledConnection closes the connection of a player whose number is no
+// longer valid. Toast's main loop does that when the task's slice is over, so
+// what the task sends to the player still arrives.
+func closeRecycledConnection(ctx *Execution, player types.ObjID) {
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return
+	}
+	if readTxn(ctx).IsDirect() {
+		_ = cm.RecyclePlayer(player)
+		return
+	}
+	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectCloseInvalidPlayer, BootPlayer: player})
+}
+
 // pendingServerOptions returns the task-local view of $server_options a task
 // acquired by reloading before its writes committed, or nil when the
 // session-wide cache applies. Readers of any server option consult it first so
@@ -67,18 +83,73 @@ func pendingServerOptions(ctx *task.Context) *task.PendingServerOptions {
 	return nil
 }
 
-// pendingBoot reports whether this task has called boot_player(player) in its
-// current transaction; the boot itself is applied when the task commits.
-func pendingBoot(ctx *Execution, player types.ObjID) bool {
+// pendingPlayer is what boot_player() and switch_player() calls of the current
+// transaction, which are applied when the task commits, make of a player.
+type pendingPlayer struct {
+	registered types.ObjID // the player whose registered connection this is
+	gone       bool        // switched to another player
+	switched   bool
+	booted     bool
+}
+
+func pendingPlayerView(ctx *Execution, player types.ObjID) pendingPlayer {
+	view := pendingPlayer{registered: player}
 	if ctx == nil || ctx.Context == nil {
-		return false
+		return view
 	}
-	for _, effect := range ctx.PendingEffects {
-		if effect.Kind == task.PendingEffectBootPlayer && effect.BootPlayer == player {
-			return true
+	for _, effect := range slices.Backward(ctx.PendingEffects) {
+		switch effect.Kind {
+		case task.PendingEffectBootPlayer:
+			if effect.BootPlayer == view.registered {
+				view.booted = true
+			}
+		case task.PendingEffectConnectionSwitch:
+			switch view.registered {
+			case effect.ConnectionSwitch.NewPlayer:
+				view.registered, view.switched = effect.ConnectionSwitch.OldPlayer, true
+			case effect.ConnectionSwitch.OldPlayer:
+				view.gone = true
+				return view
+			}
 		}
 	}
-	return false
+	return view
+}
+
+// connectedPlayers lists the connected players as this task sees them, with its
+// pending calls applied. A switched connection keeps its place in the list and
+// counts as logged in.
+func connectedPlayers(ctx *Execution, cm ConnectionManager, showAll bool) []types.ObjID {
+	if ctx == nil || ctx.Context == nil || len(ctx.PendingEffects) == 0 {
+		return cm.ConnectedPlayers(showAll)
+	}
+	players := cm.ConnectedPlayers(true)
+	loggedIn := cm.ConnectedPlayers(showAll)
+	kept := players[:0]
+	for _, player := range players {
+		listed := slices.Contains(loggedIn, player)
+		open := true
+		for _, effect := range ctx.PendingEffects {
+			switch effect.Kind {
+			case task.PendingEffectBootPlayer:
+				open = open && effect.BootPlayer != player
+			case task.PendingEffectConnectionSwitch:
+				switch player {
+				case effect.ConnectionSwitch.OldPlayer:
+					player, listed = effect.ConnectionSwitch.NewPlayer, true
+				case effect.ConnectionSwitch.NewPlayer:
+					open = false
+				}
+			}
+			if !open {
+				break
+			}
+		}
+		if open && listed {
+			kept = append(kept, player)
+		}
+	}
+	return kept
 }
 
 // deferServerOptions records snapshot as the task's view and queues it for
@@ -170,6 +241,11 @@ func FlushPendingEffects(ctx *Execution) {
 			if effect.Start != nil {
 				effect.Start()
 			}
+		}
+	}
+	for _, effect := range pending {
+		if cm := hostOf(ctx).ConnManager; cm != nil && effect.Kind == task.PendingEffectCloseInvalidPlayer {
+			_ = cm.RecyclePlayer(effect.BootPlayer)
 		}
 	}
 	if firstErr != types.E_NONE {

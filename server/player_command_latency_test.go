@@ -110,6 +110,7 @@ func TestPlayerReaderBufferBoundsAndCancellation(t *testing.T) {
 			case <-time.After(20 * time.Millisecond):
 			}
 			b.release(size)
+			b.dequeued(size)
 			select {
 			case ok := <-entered:
 				if !ok {

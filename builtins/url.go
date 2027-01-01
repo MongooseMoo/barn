@@ -47,12 +47,6 @@ func builtinUrlDecode(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewStr(toastURLDecode(args[0].Str())))
 }
 
-// outboundDisabled is the error of Toast's curl.cc builtins while outbound
-// networking is off.
-func outboundDisabled() types.Result {
-	return types.Raise(types.NewErr(types.E_PERM), "Outbound network connections are disabled.", types.NewInt(0))
-}
-
 func toastURLDecode(s string) string {
 	out := make([]byte, 0, len(s))
 	for i := 0; i < len(s); i++ {

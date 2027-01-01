@@ -250,9 +250,16 @@ func (p *InputProcessor) initializeConnectionOptions(connectionID int64) {
 		return
 	}
 	value, ok := getServerOption(p.store.DirectTxn(), 0, "default_flush_command")
-	if ok && value.Type() == types.TYPE_STR {
-		p.runtime.Session().InitializeConnectionFlushCommand(connectionID, value.Str())
+	if !ok {
+		return
 	}
+	// A value that is not a string leaves the connection without a flush
+	// command (default_flush_command, tasks.cc).
+	flush := ""
+	if value.Type() == types.TYPE_STR {
+		flush = value.Str()
+	}
+	p.runtime.Session().InitializeConnectionFlushCommand(connectionID, flush)
 }
 
 func (p *InputProcessor) EnqueueInput(evt command.InputEvent) {
@@ -366,6 +373,7 @@ func (p *InputProcessor) HandleConnection(conn *Connection) {
 		p.EnqueueInput(command.InputEvent{
 			ConnID: conn.ID, Player: input.Player, Line: input.Line, IsOutOfBand: input.OutOfBand, IsBinary: input.IsBinary,
 			Diagnostic: diagnostic, ReleaseBytes: releaseBytes, ReservedBytes: size,
+			OnRemoved: func() { buffer.dequeued(size) },
 		})
 		return true
 	}
@@ -1216,9 +1224,11 @@ func (p *InputProcessor) deliverToReadingTask(player types.ObjID, line string) b
 
 func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront bool, onProcessed func()) {
 	connID := int64(0)
+	var onRemoved func()
 	if p.connManager != nil {
-		if conn := p.connManager.GetConnection(player); conn != nil {
+		if conn, ok := p.connManager.GetConnection(player).(*Connection); ok && conn.inputBuffer != nil {
 			connID = conn.ConnectionID()
+			onRemoved = conn.inputBuffer.enqueued(len(line))
 		}
 	}
 	// Toast's bf_force_input calls enqueue_input_task: the line joins the
@@ -1228,7 +1238,6 @@ func (p *InputProcessor) ForceInput(player types.ObjID, line string, atFront boo
 	// task inline inside the calling task's builtin; once the caller held the
 	// commit gate (its irreversible-effect boundary) and the resumed slice took
 	// the gate too, the server deadlocked and no connection could log in again.
-	var onRemoved func()
 	if connID == 0 {
 		onRemoved = p.addOfflineLine(player)
 	}
@@ -1462,7 +1471,7 @@ func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine
 
 		usePlayerHuh := false
 		if option, ok := getServerOption(p.store.DirectTxn(), 0, "player_huh"); ok {
-			usePlayerHuh = option.Truthy()
+			usePlayerHuh = option.Type() == types.TYPE_INT && option.Truthy()
 		}
 
 		if huhMatch := command.FindHuhVerb(p.store, player, location, usePlayerHuh); huhMatch != nil {
@@ -1492,7 +1501,11 @@ func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, playe
 		if !programmer || !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, ".program") {
 			return false
 		}
-		p.startProgrammingMode(conn, player, location, cmd.Argstr, cmd.Diagnostic)
+		if len(cmd.Args) != 1 {
+			_ = conn.sendCommandResponse("Usage:  .program object:verb", cmd.Diagnostic)
+			return true
+		}
+		p.startProgrammingMode(conn, player, location, cmd.Args[0], cmd.Diagnostic)
 		return true
 	case command.IntrinsicPrefix, command.IntrinsicSuffix:
 		if !p.runtime.Session().IntrinsicCommandEnabled(conn.ID, cmd.Verb) {
@@ -1582,15 +1595,22 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	}
 	tx := p.store.BeginSnapshot(0)
 	defer tx.Release()
+	if !tx.Valid(mode.Target) {
+		_ = conn.sendCommandResponse("That object appears to have disappeared ...", diagnostic)
+		return true
+	}
 	if errCode := checkProgrammingTarget(tx, mode.Player, mode.Target, mode.Verb); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
 		return true
 	}
 	_, diagnostics := p.runtime.Registry().Compiler().CompileMOO(mode.Lines)
+	for _, problem := range diagnostics {
+		_ = conn.sendCommandResponse(problem.Error(), diagnostic)
+	}
+	count := fmt.Sprintf("%d error(s).", len(diagnostics))
 	if len(diagnostics) > 0 {
-		for _, problem := range diagnostics {
-			_ = conn.sendCommandResponse(problem.Error(), diagnostic)
-		}
+		_ = conn.sendCommandResponse(count, diagnostic)
+		_ = conn.sendCommandResponse("Verb not programmed.", diagnostic)
 		return true
 	}
 	if errCode := tx.SetVerbCode(mode.Target, mode.Verb, mode.Lines); errCode != types.E_NONE {
@@ -1599,7 +1619,10 @@ func (p *InputProcessor) processProgrammingInput(conn *Connection, line string, 
 	}
 	if errCode := p.commitProgramming(conn, mode, tx); errCode != types.E_NONE {
 		sendProgrammingError(conn, errCode, diagnostic)
+		return true
 	}
+	_ = conn.sendCommandResponse(count, diagnostic)
+	_ = conn.sendCommandResponse("Verb programmed.", diagnostic)
 	return true
 }
 
@@ -1634,15 +1657,11 @@ func (p *InputProcessor) commitProgramming(conn *Connection, mode *programmingMo
 }
 
 func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location types.ObjID, spec string, diagnostic *metrics.Command) {
-	target, verbName, ok := p.parseProgramTarget(player, location, spec)
-	if !ok {
-		_ = conn.sendCommandResponse("Verb not found", diagnostic)
-		return
-	}
 	tx := p.store.BeginSnapshot(0)
 	defer tx.Release()
-	if errCode := checkProgrammingTarget(tx, player, target, verbName); errCode != types.E_NONE {
-		sendProgrammingError(conn, errCode, diagnostic)
+	target, verbName, message, ok := p.findVerbForProgramming(tx, player, location, spec)
+	if !ok {
+		_ = conn.sendCommandResponse(message, diagnostic)
 		return
 	}
 	conn.mu.Lock()
@@ -1660,33 +1679,48 @@ func (p *InputProcessor) startProgrammingMode(conn *Connection, player, location
 	// Toast logs this when programming starts (tasks.cc start_programming).
 	name, _ := tx.ObjectName(player)
 	slog.Info(fmt.Sprintf("CODE_CHANGE: %s (#%d) set verb #%d:%s via .PROGRAM", name, player, target, verbName))
+	_ = conn.sendCommandResponse(message, diagnostic)
 }
 
-func (p *InputProcessor) parseProgramTarget(player, location types.ObjID, spec string) (types.ObjID, string, bool) {
-	spec = strings.TrimSpace(spec)
-	colon := strings.LastIndex(spec, ":")
-	if colon < 0 {
-		return types.ObjNothing, "", false
+// findVerbForProgramming resolves the argument of .program and returns the
+// line the player is told, as find_verb_for_programming in tasks.cc does.
+func (p *InputProcessor) findVerbForProgramming(tx *dbstore.StoreTxn, player, location types.ObjID, spec string) (target types.ObjID, verbName, message string, ok bool) {
+	objText, verbName, _ := strings.Cut(spec, ":")
+	if verbName == "" {
+		return types.ObjNothing, "", "You must specify a verb; use the format object:verb.", false
 	}
-	objText := strings.TrimSpace(spec[:colon])
-	verbName := strings.TrimSpace(spec[colon+1:])
-	if objText == "" || verbName == "" {
-		return types.ObjNothing, "", false
-	}
-
-	target := types.ObjFailedMatch
-	if strings.HasPrefix(objText, "$") && len(objText) > 1 {
-		if value, errCode := p.store.DirectTxn().PropertyValue(0, objText[1:]); errCode == types.E_NONE &&
-			(value.Type() == types.TYPE_OBJ || value.Type() == types.TYPE_ANON) {
+	if property, system := strings.CutPrefix(objText, "$"); system {
+		target = types.ObjNothing
+		if value, errCode := tx.PropertyValue(0, property); errCode == types.E_NONE && value.Type() == types.TYPE_OBJ {
 			target = value.ID()
 		}
 	} else {
 		target = command.MatchObject(p.store, player, location, objText)
 	}
-	if target < 0 {
-		return types.ObjNothing, "", false
+	if !tx.Valid(target) {
+		switch target {
+		case types.ObjFailedMatch:
+			message = fmt.Sprintf("I don't see \"%s\" here.", objText)
+		case types.ObjAmbiguous:
+			message = fmt.Sprintf("I don't know which \"%s\" you mean.", objText)
+		default:
+			message = fmt.Sprintf("\"%s\" is not a valid object.", objText)
+		}
+		return target, verbName, message, false
 	}
-	return target, verbName, true
+	switch checkProgrammingTarget(tx, player, target, verbName) {
+	case types.E_NONE:
+	case types.E_VERBNF:
+		return target, verbName, "That object does not have that verb definition.", false
+	default:
+		return target, verbName, "Permission denied.", false
+	}
+	verb, err := tx.FindVerbOnObject(target, verbName)
+	if err != nil {
+		return target, verbName, "That object does not have that verb definition.", false
+	}
+	name, _ := tx.ObjectName(target)
+	return target, verbName, fmt.Sprintf("Now programming %s:%s.  Use \".\" to end.", name, strings.Join(verb.Names, " ")), true
 }
 
 func checkProgrammingTarget(tx *dbstore.StoreTxn, player, target types.ObjID, name string) types.ErrorCode {
@@ -1714,7 +1748,7 @@ func sendProgrammingError(conn *Connection, code types.ErrorCode, diagnostic *me
 	message := code.String()
 	switch code {
 	case types.E_VERBNF, types.E_INVIND:
-		message = "Verb not found"
+		message = "That verb appears to have disappeared ..."
 	case types.E_PERM:
 		message = "Permission denied."
 	}

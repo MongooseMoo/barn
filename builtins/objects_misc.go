@@ -95,6 +95,8 @@ func builtinRenumber(ctx *Execution, args []types.Value) types.Result {
 	if errCode := tx.AdoptLiveRelationships(adoptIDs...); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
+	// The connection keeps the old number, which is no longer valid.
+	closeRecycledConnection(ctx, oldID)
 
 	return types.Ok(types.NewObj(newID))
 }
