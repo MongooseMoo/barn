@@ -1,8 +1,6 @@
 # MOO Server Lifecycle Specification
 
-## Overview
-
-A MOO server manages object persistence, player connections, and task execution. This spec defines what the server does outside any one task: startup, the main loop, checkpoints, shutdown, server options, connections and listeners. Login and command input are in [login.md](login.md), tasks in [tasks.md](tasks.md).
+What the server does outside any one task is here: startup, the main loop, checkpoints, shutdown, server options, connections and listeners. Login and command input are in [login.md](login.md), tasks in [tasks.md](tasks.md).
 
 ---
 
@@ -10,19 +8,22 @@ A MOO server manages object persistence, player connections, and task execution.
 
 ### 1.1 Initialization Order
 
-1. Read the command line (§8) and open the log file
+1. Open the log file, and then the input file. If the log file cannot be
+   opened the server exits with status 1
 2. Create the command line's listeners: create sockets and bind ports, but do
-   not accept yet. If none can be created the server exits with status 1
+   not accept yet. If none can be created the server exits with status 1. If some
+   can, it starts with those
 3. Load the database from the input file (§7.3)
 4. Load the server options (§5.3) and set `#0.maxint` and `#0.minint` (§5.1)
-5. Call `#0:do_start_script` for each startup script option (§1.3)
-6. Run emergency mode if `-e` was given (§9)
-7. Start listening. If no listener can, the server exits with status 1
-8. Call `user_disconnected` for each connection that was open when the database
+5. Call `#0:do_start_script` for each startup script option (§1.3), or run
+   emergency mode if `-e` was given (§9)
+6. Start listening. If no listener can, the server exits with status 1. If some
+   can, it goes on with those
+7. Call `user_disconnected` for each connection that was open when the database
    was written (§4.1)
-9. Call `#0:server_started()`, set the checkpoint timer, and enter the main loop
+8. Call `#0:server_started()`, set the checkpoint timer, and enter the main loop
 
-Clients can connect from step 7, but the server handles no connection and no
+Clients can connect from step 6, but the server handles no connection and no
 input before the main loop.
 
 No queued task runs before `#0:server_started()` has returned: a forked task
@@ -35,12 +36,8 @@ restored from the database that is already overdue at load runs after
 #0:server_started()
 ```
 
-**Called:** Once, after the database is loaded, before any connection is handled.
-
-**Purpose:** Initialize runtime state, start background tasks, log startup.
-
-**No return value expected.** Its outcome (return value, error, suspension)
-does not affect startup. Task context: `server.md` §5.2a.
+Called once at each startup, as step 8 of §1.1. Its outcome (return value,
+error, suspension) does not affect startup.
 
 ### 1.3 Startup Scripts
 
@@ -48,15 +45,19 @@ The command-line options `-c LINE` / `--start-line LINE` and `-f FILE` /
 `--start-script FILE` each call `#0:do_start_script(...)` before
 `#0:server_started()`. Each option counts once: when it is repeated, its last
 value is used. With both, the script file goes first if an `-f` comes before
-any `-c`, otherwise the line goes first. A start line is
+any `-c`, otherwise the line goes first.
+
+A start line is
 passed as one argument string (`args == {LINE}`); a start-script file is
 passed as one argument per line, blank lines included (`"first line\n\nlast
-line\n"` gives `{"first line", "", "last line"}`). Characters that are not
-printable are dropped. The arguments are passed
-as data: the server never executes them as code, and if `do_start_script` is
-missing or not executable nothing runs. The hook's outcome does not affect
-startup; it is logged as `SCRIPT: => VALUE`, `SCRIPT: *Aborted*` or
-`SCRIPT: *Suspended*`. A script file that cannot be read makes the server panic.
+line\n"` gives `{"first line", "", "last line"}`). Every character outside
+printable ASCII is dropped, tab included.
+
+The arguments are passed as data: the server never executes them as code. The
+hook's outcome does not affect startup. It is logged as `SCRIPT: => VALUE`,
+`SCRIPT: *Aborted*` or `SCRIPT: *Suspended*`. If `do_start_script` is missing or
+not executable nothing runs, and `SCRIPT: => 0` is logged. A script file that
+cannot be read makes the server panic.
 
 ---
 
@@ -66,9 +67,10 @@ startup; it is logged as `SCRIPT: => VALUE`, `SCRIPT: *Aborted*` or
 
 The server repeats these steps:
 1. Act on SIGUSR1 and SIGUSR2 (§4.3)
-2. Collect garbage, if `run_gc()` was called, more than `GC_ROOTS_LIMIT` (2000)
+2. Collect garbage, if `run_gc()` was called, more than 2000
    possible roots are waiting, or a checkpoint is due
-3. Checkpoint when one was requested (§3), and report a finished one
+3. Checkpoint when one was requested (§3), and report a finished one. Network
+   input and output is done once between `checkpoint_started` and the checkpoint
 4. Recycle anonymous objects and WAIFs that are no longer referenced
 5. Read input, write output and accept connections
 6. Run one ready task
@@ -77,12 +79,8 @@ The server repeats these steps:
 
 ### 2.2 Task Scheduling
 
-Tasks run cooperatively:
-- One task runs until it suspends, completes, or exceeds limits
-- At most one task runs in each pass of the main loop. The next one comes from
-  the queue that has used the least time; see [tasks.md](tasks.md) §11
-- Forked and suspended tasks become ready when their delay expires
-- Tasks with identical expiry times are scheduled in creation order
+Which task runs next, and when forked and suspended tasks become ready, is in
+[tasks.md](tasks.md) §11.
 
 ---
 
@@ -108,10 +106,10 @@ Tasks run cooperatively:
 #0:checkpoint_finished(success)
 ```
 - `success`: 1 if successful, 0 if failed (for example when the database
-  file cannot be written or published); after a failure the server keeps
+  file cannot be written or published). After a failure the server keeps
   running and later checkpoints can succeed
-- Both hooks run with the server-hook task context (§5.2a); their outcome
-  (return value, error, suspension) does not stop the checkpoint
+- The outcome of either hook (return value, error, suspension) does not stop the
+  checkpoint
 
 ### 3.3 Semantics
 
@@ -121,12 +119,14 @@ Tasks run cooperatively:
   output file is removed and the new file renamed to take its place, so the
   output file is never partly written but for a moment may not exist. The input
   file is never changed
+- A write error that first shows when the last part of the file is written, as
+  the file is closed, is not noticed: the damaged file takes the output file's
+  place and `checkpoint_finished` gets 1
 - A forked child process writes the file, so it holds the state at the moment
   of the fork while the server goes on running. Builds with
   `UNFORKED_CHECKPOINTS` (default off) write it in the server process, which
   waits
 - `#0:checkpoint_finished` is called when the child process has ended
-- If a checkpoint fails, it is abandoned and the server continues
 
 ---
 
@@ -144,8 +144,8 @@ Triggered by:
    connection, whatever its listener's `print-messages` setting
 3. Write what output the connections accept, then close connections and listeners
 4. Write a final dump of the database as in §3.3. If writing it fails, the server
-   waits 60 seconds and tries again; if the file cannot be opened or renamed, the
-   server logs that and exits without the dump
+   waits 60 seconds and tries again. If the file cannot be opened or renamed, the
+   server logs that and exits with status 0 without the dump
 5. Exit with status 0
 
 No MOO code runs during shutdown: there is no shutdown hook, and neither the
@@ -159,7 +159,7 @@ before `#0:server_started()`.
 Triggered by:
 - `shutdown(message, 1)` (wizard only)
 - SIGHUP, SIGILL, SIGQUIT, SIGSEGV or SIGBUS (§4.3)
-- Unrecoverable internal error
+- An internal error, such as a startup script that cannot be read (§1.3)
 
 **Sequence:**
 1. Log `PANIC: MESSAGE` and the running task's traceback
@@ -171,19 +171,16 @@ Triggered by:
 
 ### 4.3 POSIX Signals
 
-Toast installs these handlers (`server.cc` `setup_signals`, `network.cc`
-`network_initialize`, `timers.cc`):
-
 | Signal | Behavior |
 |--------|----------|
-| SIGINT, SIGTERM | Graceful shutdown with message `shutdown signal received`: each connection gets `*** Shutting down: shutdown signal received ***`, the log gets `SHUTDOWN: shutdown signal received`, the current state is dumped, and the server exits cleanly. `#0:handle_signal` and the checkpoint hooks are not called. |
-| SIGHUP | Panic (as below), unless SIGHUP was already ignored when the server was started; then it stays ignored. |
-| SIGILL, SIGQUIT, SIGSEGV, SIGBUS | Panic: log `PANIC: Caught signal N`, send `*** Shutting down: server panic ***` to each connection, write a `PANIC-DUMPING` dump to `<output db>.PANIC` (a loadable database holding the current state), then abort. |
-| SIGFPE, SIGPIPE | Ignored; the server stays responsive and `#0:handle_signal` is not called. |
-| SIGUSR1, SIGUSR2 | Call `#0:handle_signal("SIGUSR1")` / `("SIGUSR2")` as a server task (`player == #-1`, `this == #0`, running with the verb owner's permissions). If the hook is absent or completes immediately with a false value, the default runs: SIGUSR1 reopens the named log file (logging `LOGFILE: Closing due to remote request signal.` then `LOGFILE: Reopening due to remote request signal.`; nothing happens without a named log), SIGUSR2 requests a checkpoint (logging `CHECKPOINTING due to remote request signal.`, then calling `#0:checkpoint_started` and `#0:checkpoint_finished(1)` as for any checkpoint). If the hook returns true, raises an error, or suspends (even briefly), the default does not run. |
-| SIGCHLD | Reaps finished children: `exec()` children complete their `exec()` calls with their own exit status, and checkpoint children complete their checkpoint; the two never mix. |
-| SIGALRM | Runs the earliest pending real-time timer. At idle that is the checkpoint timer (a checkpoint without the remote-request log line); during a blocked outbound connect it is that connect's timeout, so `open_network_connection` fails at once with `E_INVARG` (`"Connection failure"`) and no checkpoint runs. A running task is not aborted. |
-| SIGVTALRM | Task seconds limit (where the build uses virtual timers): aborts the running task and calls `#0:handle_task_timeout("seconds", ...)`; the server stays usable. |
+| SIGINT, SIGTERM | Graceful shutdown with message `shutdown signal received`: each connection gets `*** Shutting down: shutdown signal received ***`, the log gets `SHUTDOWN: shutdown signal received`, the current state is dumped, and the server exits with status 0. `#0:handle_signal` and the checkpoint hooks are not called |
+| SIGHUP | Panic (as below), unless SIGHUP was already ignored when the server was started; then it stays ignored |
+| SIGILL, SIGQUIT, SIGSEGV, SIGBUS | Panic: log `PANIC: Caught signal N`, send `*** Shutting down: server panic ***` to each connection, write a dump to `<output db>.PANIC` (a loadable database holding the current state), then abort |
+| SIGFPE, SIGPIPE | Ignored; the server stays responsive and `#0:handle_signal` is not called |
+| SIGUSR1, SIGUSR2 | Call `#0:handle_signal("SIGUSR1")` / `("SIGUSR2")` as a server task (`player == #-1`, `this == #0`, running with the verb owner's permissions). If the hook is absent or completes immediately with a false value, the default runs. SIGUSR1 closes and reopens the named log file, logging `LOGFILE: Closing due to remote request signal.` to the old one and `LOGFILE: Reopening due to remote request signal.` to the new one; without a named log it logs the first line and `Error reopening log file: Bad address`, and logging goes on as before. SIGUSR2 requests a checkpoint, logging `CHECKPOINTING due to remote request signal.`. If the hook returns true, raises an error, or suspends (even briefly), the default does not run |
+| SIGCHLD | Reaps finished children: `exec()` children complete their `exec()` calls with their own exit status, and checkpoint children complete their checkpoint; the two never mix |
+| SIGALRM | At idle it starts a checkpoint, without the log line of SIGUSR2. During a blocked outbound connect it ends that connect, so `open_network_connection` fails at once with `E_INVARG` (`"Connection failure"`) and no checkpoint runs. A running task is not aborted |
+| SIGVTALRM | Aborts the running task as one that ran out of seconds, and calls `#0:handle_task_timeout("seconds", ...)`; the server stays usable |
 
 ---
 
@@ -235,34 +232,24 @@ from the command line:
 
 ### 5.2a Server Hook Task Context
 
-Every hook the server itself calls (`server_started`, `checkpoint_started`,
-`checkpoint_finished`, the connection hooks, `handle_signal`, ...) runs with
-this frame: `this` = the object the hook is called on,
-`caller == #-1`, `player` = the hook's subject (`#-1` for `server_started`,
-`do_start_script`, `handle_signal` and
-the checkpoint hooks; the player or connection for connection hooks; the
-task's player for the `handle_uncaught_error`, `handle_task_timeout` and
-`handle_lagging_task` hooks),
+Every hook of §5.2 except `bf_<name>` runs with this frame: `this` = the object
+the hook is called on, `caller == #-1`, `player` = the hook's subject (`#-1` for
+`server_started`, `do_start_script`, `handle_signal` and the checkpoint hooks;
+the player or connection for connection hooks; the task's player for the
+`handle_uncaught_error`, `handle_task_timeout` and `handle_lagging_task` hooks),
 `args` = the hook's arguments, `argstr == ""`, `dobj == #-1`, `dobjstr == ""`,
 `prepstr == ""`, `iobj == #-1`, `iobjstr == ""`, `task_perms()` = the hook
 verb's owner, `caller_perms() == #-1`, and `callers() == {}`. For the input
 hooks (`do_login_command`, `do_blank_command`, `do_command`,
-`do_out_of_band_command`) `argstr` is the input line. Each hook is a fresh task
-except the three error hooks, which belong to the task that failed or lagged;
-see [tasks.md](tasks.md) §10.3.
-
-The hook's outcome does not change what the server does next for
-`server_started` and the checkpoint hooks: returning true or false, raising an
-error, or suspending all leave startup and the checkpoint to complete
-normally. `server_started` runs once per startup. `checkpoint_started` is
-called with no arguments and `checkpoint_finished` with `{1}` after a
-successful checkpoint.
+`do_out_of_band_command`) `argstr` is the input line. Each hook is a new task
+except the three error hooks, which have the `task_id()` of the task that failed
+or lagged; see [tasks.md](tasks.md) §10.3.
 
 ### 5.3 Server Options
 
-`#0.server_options` holds an object whose properties are the server options
-(an option is looked up as a property on that object; if `#0.server_options`
-is not a valid object, every option takes its default). An option that is
+`#0.server_options` holds an object whose properties are the server options. If
+it is not a valid object, or does not exist, every option takes its default. An
+option that is
 absent takes its default. An INT or FLOAT option of another type reads as its
 default, except where the table says otherwise; an option marked flag
 may have any type and counts as its truth value.
@@ -292,10 +279,10 @@ are read when used:
 | `outbound_connect_timeout` | INT | 5 | Seconds an `open_network_connection()` connect may take |
 | `trusted_proxies` | LIST | none | IP address strings whose pre-login `PROXY` lines are honored (see `login.md` §2.2a). Listener |
 | `no_name_lookup` | INT | 0 | If nonzero, addresses are not resolved to host names |
-| `player_huh` | flag | 0 | Call `huh` on the player instead of the location ([login.md](login.md) §5.2). The default is the compile option `PLAYER_HUH` |
-| `max_string_concat` | INT | 64537861 | Longest string, in bytes, that the string-building operations may make (cached) |
-| `max_list_value_bytes` | INT | 64537861 | Largest list, in bytes (cached) |
-| `max_map_value_bytes` | INT | 64537861 | Largest map, in bytes (cached) |
+| `player_huh` | INT | 0 | If nonzero, call `huh` on the player instead of the location ([login.md](login.md) §5.2). The default is the compile option `PLAYER_HUH` |
+| `max_string_concat` | INT | 64537861 | Longest string, in bytes, that `+`, assignment to a range, `tostr()`, `toliteral()`, `strsub()`, `substitute()`, `encode_binary()`, `encode_base64()` and `random_bytes()` may make. `generate_json()` is not limited (cached) |
+| `max_list_value_bytes` | INT | 64537861 | Largest list, in bytes as `value_bytes()` counts them (cached) |
+| `max_map_value_bytes` | INT | 64537861 | Largest map, in bytes as `value_bytes()` counts them (cached) |
 | `max_concat_catchable` | flag | 0 | If true, exceeding one of these three limits raises `E_QUOTA` that the task can catch; otherwise the task is aborted as if out of seconds (cached) |
 | `include_rt_vars` | flag | 0 | Add each frame's variables to the stacks given to the error hooks (cached) |
 | `protect_<builtin>` | flag | 0 | Protect a builtin function (cached; [builtins/server.md](builtins/server.md) §2.4) |
@@ -309,16 +296,18 @@ are read when used:
 | `pcre_match_max_iterations` | INT | 1000 | Most passes of the match loop in one `pcre_match()` call (below 100 acts as 100) |
 
 `max_string_concat`, `max_list_value_bytes` and `max_map_value_bytes` have a
-minimum of 1021; zero or a negative value, or one above the compiled limit,
-acts as the compiled limit.
+minimum of 1021 and a maximum of 2147482626. A positive value below the minimum
+acts as the minimum; zero, a negative value, or one above the maximum acts as the
+maximum.
 
 ### 5.4 Connection Messages
 
 The server sends these messages to a connection if its listener's
 `print-messages` setting is true, as it is for listeners made from the command
 line. Each text is an option looked up through the listener (§5.3). The value
-is a STR, or a LIST of STR to send several lines; an empty list, or a value of
-another type, sends nothing.
+is a STR, or a LIST of STR to send several lines; elements of other types are
+skipped. An empty list, or a value of another type, sends nothing. `""` sends an
+empty line.
 
 | Option | Default | Sent |
 |--------|---------|------|
@@ -348,10 +337,10 @@ server runs.
 ### 6.2 Unlogged Connections
 
 New connections start unlogged:
-- An accepted connection gets one empty input line to begin with, so the login
-  verb can send a welcome
+- An accepted connection, and an outbound one that was given a listener object,
+  gets one empty input line to begin with, so the login verb can send a welcome
 - Each input line calls `do_login_command(@words)` on the listener object ([login.md](login.md) §2)
-- The login verb returns a player object on success
+- A player object that the login verb returns logs the connection in
 - The connection is closed when it has sent no input for `connect_timeout` seconds
 
 ### 6.3 Logged-In Connections
@@ -385,6 +374,7 @@ A TCP connection whose pending unterminated input line reaches
 it, logging ``Connection `NAME` closed for exceeding MAX_LINE_BYTES! (N /5242880)``.
 A telnet subnegotiation (`IAC SB` ...) that reaches the same size is closed the
 same way, logging ``Connection `NAME` exceeded MAX_LINE_BYTES in telnet command! (N /5242880)``.
+In both cases `user_client_disconnected` is called.
 
 ### 6.6 Binary Input
 
@@ -461,14 +451,15 @@ moo [options] input-db output-db [port]
 ```
 
 The database is read from `input-db` and written to `output-db`. With fewer than
-two names the server prints its usage text and exits with status 1. The last
+two names the server prints its usage text and exits with status 1. An unknown
+option is an error, and the server exits with status 1. The last
 argument, a bare port number, adds a port as `-p` does.
 
 | Option | Description |
 |--------|-------------|
 | `-v`, `--version` | Print the version and exit with status 1 |
 | `-h`, `--help` | Print the usage text and exit with status 1 |
-| `-e`, `--emergency` | Start in emergency mode (§9). Not together with `-f` or `-c` |
+| `-e`, `--emergency` | Start in emergency mode (§9). Not together with `-f` or `-c`: the server prints its usage text and exits with status 1 |
 | `-l FILE`, `--log FILE` | Write the log to FILE instead of standard error |
 | `-f FILE`, `--start-script FILE` | Pass FILE's lines to `#0:do_start_script` (§1.3) |
 | `-c LINE`, `--start-line LINE` | Pass LINE to `#0:do_start_script` (§1.3) |
@@ -481,8 +472,8 @@ argument, a bare port number, adds a port as `-p` does.
 | `--no-ipv6` | Make no IPv6 listeners. Otherwise each port gets an IPv4 and an IPv6 listener |
 | `-r FILE`, `--tls-cert FILE` | TLS certificate (§6.8) |
 | `-k FILE`, `--tls-key FILE` | TLS private key (§6.8) |
-| `-o`, `--outbound` | Enable outbound connections |
-| `-O`, `--no-outbound` | Disable outbound connections. The default is the compile option `OUTBOUND_NETWORK` (on) |
+| `-o`, `--outbound` | Enable outbound connections. This is the default, except in a build with the compile option `OUTBOUND_NETWORK` set to 0. A build without the compile option `OUTBOUND_NETWORK` has none, and exits with status 1 on this option |
+| `-O`, `--no-outbound` | Disable outbound connections: `open_network_connection()` raises `E_PERM` |
 | `-i DIR`, `--file-dir DIR` | Directory for the file functions. Default `files/` |
 | `-x DIR`, `--exec-dir DIR` | Directory for `exec()`. Default `executables/` |
 
@@ -494,8 +485,9 @@ connection messages.
 ## 9. Emergency Mode
 
 With `-e` the server reads commands from standard input before it starts
-listening. Code runs with the permissions of the first wizard in the database;
-if there is none, the first valid object is made a wizard.
+listening. Code runs with the permissions of the lowest-numbered wizard in the
+database; if there is none, the first valid object is made a wizard. Commands
+may be in any case.
 
 | Command | Effect |
 |---------|--------|
@@ -505,7 +497,7 @@ if there is none, the first valid object is made a wizard.
 | `list OBJECT:VERB` | Print a verb's code |
 | `disassemble OBJECT:VERB` | Print a verb's compiled form |
 | `debug` | Toggle the `d` flag for evaluated code |
-| `wizard #N` | Run later commands as wizard `#N`, or as the first wizard if `#N` is not one |
+| `wizard #N` | Run later commands as wizard `#N`, or as the lowest-numbered wizard if `#N` is not one |
 | `continue` | Leave emergency mode and start the server |
 | `quit` | Write the database and exit with status 0 |
 | `abort` | Exit with status 1 without writing the database |
@@ -513,5 +505,5 @@ if there is none, the first valid object is made a wizard.
 
 Code that fails prints `=> *Aborted*` after its traceback, and code that
 suspends prints `=> *Suspended*`. Forked and suspended tasks do not run until
-emergency mode ends. End of input does not end it: the server goes on reading
-empty lines until it is killed.
+emergency mode ends. End of input does not end it: the server runs on, also
+after SIGTERM, until SIGKILL ends it.
