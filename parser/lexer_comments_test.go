@@ -108,7 +108,9 @@ func TestBlockCommentTokenPositions(t *testing.T) {
 	}
 	// An unterminated comment ends the token stream.
 	broken := NewLexer("/*")
-	if broken.NextToken().Type != TOKEN_EOF || broken.NextToken().Type != TOKEN_EOF {
-		t.Fatal("comment error did not reach EOF")
+	for range 2 {
+		if broken.NextToken().Type != TOKEN_EOF {
+			t.Fatal("comment error did not reach EOF")
+		}
 	}
 }
