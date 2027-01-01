@@ -1037,8 +1037,16 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 		var addrErr *net.AddrError
 		if errors.As(err, &dnsErr) {
 			detail = dnsErr.Err
+			// MOO sees gai_strerror(EAI_NONAME/EAI_ADDRFAMILY) on
+			// the Linux oracle. Keep the underlying Go error for the host.
+			if dnsErr.IsNotFound {
+				detail = "Name or service not known"
+			}
 		} else if errors.As(err, &addrErr) {
 			detail = addrErr.Err
+		}
+		if addr, parseErr := netip.ParseAddr(request.Host); parseErr == nil && addr.Unmap().Is6() != request.IPv6 {
+			detail = "Address family for hostname not supported"
 		}
 		return nil, &builtins.HostLookupError{Detail: detail, Err: err}
 	}
@@ -1056,7 +1064,12 @@ func dialOutbound(ctx context.Context, family, network string, request builtins.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &builtins.TLSHandshakeError{Detail: err.Error(), Err: err}
+		detail := err.Error()
+		var verify *tls.CertificateVerificationError
+		if errors.As(err, &verify) {
+			detail = "error:0A000086:SSL routines::certificate verify failed"
+		}
+		return nil, &builtins.TLSHandshakeError{Detail: detail, Err: err}
 	}
 	return tlsSocket, nil
 }
