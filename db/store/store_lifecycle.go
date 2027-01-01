@@ -27,6 +27,8 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.anonymous = true
+	// Toast's db_init_object gives only numbered objects an empty map.
+	obj.lastMove = types.NewInt(0)
 	obj.properties = s.copyInheritedPropertiesLocked(obj.parents, obj.owner)
 	s.shareCreatedProperties(obj.properties)
 	// Inherited slots are clear placeholders with no finalizers to escape.
