@@ -7,7 +7,7 @@ The connection lifecycle and the hooks the server calls are in
 [server.md](../server.md) §6 and [login.md](../login.md).
 
 A connection is named by an object number: a player's own number once the
-connection is logged in, and a negative number (`#-2`, `#-3`, ...) before that.
+connection is logged in, and a negative number (such as `#-10`) before that.
 "Self" below means that the calling verb's permissions (`task_perms()`) equal
 the object given. "Connected" means that the object has an open connection
 which is not being disconnected: after `boot_player(x)`, `x` counts as not
@@ -28,18 +28,17 @@ exceptions: they still answer until the connection is closed.
 - `show_all` (ANY, optional): If true, connections that have not logged in are
   included, as their negative object numbers
 
-**Returns:** List of OBJ. Without `show_all`, only connections that have a
-connection time are listed: a connection gets one when it logs in, or when
-`switch_player()` moves it to a player (even if `do_login_command` has not
-returned). A connection being booted or disconnected is left out at once,
-before its disconnect is processed.
+**Returns:** List of OBJ. Without `show_all`, only connections that have
+logged in, or that `switch_player()` has moved to a player (even if
+`do_login_command` has not returned), are listed. A connection that
+`boot_player()` was called on is left out at once.
 
 **Permissions:** None; any programmer may call it.
 
 **Examples:**
 ```moo
-connected_players()     => {#107, #23, #5}
-connected_players(1)    => {#-4, #107, #23, #5}   // #-4 has not logged in
+connected_players()     => {#16, #15, #12}
+connected_players(1)    => {#-12, #16, #15, #12}   // #-12 has not logged in
 ```
 
 ---
@@ -65,9 +64,9 @@ Host names are resolved when the connection is accepted unless
 
 **Examples:**
 ```moo
-connection_name(player)      => "client.example.net"
-connection_name(player, 1)   => "192.0.2.10"
-connection_name(player, 0)   => "port 7777 from client.example.net [192.0.2.10], port 50312"
+connection_name(player)      => "localhost"
+connection_name(player, 1)   => "127.0.0.1"
+connection_name(player, 0)   => "port 7777 from localhost [127.0.0.1], port 50312"
 ```
 
 **Errors:**
@@ -93,7 +92,7 @@ connection_name(player, 0)   => "port 7777 from client.example.net [192.0.2.10],
 | `"destination_address"` | STR | Name of the other end, as `connection_name(conn)` |
 | `"destination_ip"` | STR | IP address of the other end |
 | `"destination_port"` | INT | Port of the other end |
-| `"protocol"` | STR | `"IPv4"`, `"IPv6"` or `"unknown"` |
+| `"protocol"` | STR | `"IPv4"` or `"IPv6"` |
 | `"outbound"` | INT | 1 if `open_network_connection()` made it, else 0 |
 | `"TLS"` | MAP | `["active" -> 0]`, or for a TLS connection `["active" -> 1, "cyphersuite" -> STR, "version" -> STR]` (builds with `USE_TLS`, the default) |
 
@@ -107,16 +106,16 @@ connection_name(player, 0)   => "port 7777 from client.example.net [192.0.2.10],
 
 **Signature:** `boot_player(conn) → INT`
 
-**Description:** Marks a connection to be closed. Returns 0, also when `conn`
-has no connection.
+**Description:** Closes a connection after the calling task's run. Returns 0,
+also when `conn` has no connection.
 
 **Parameters:**
 - `conn` (OBJ): Player or connection to disconnect
 
-**Behavior:** The calling task goes on. After its current run the server calls
-`user_disconnected(conn)` on the connection's listener, sends the `boot_msg`
-message if the listener prints messages, writes what output it can, and closes
-the connection.
+**Behavior:** The calling task goes on. After its current run,
+`user_disconnected(conn)` is called on the connection's listener, output
+already queued is sent, followed by the `boot_msg` message if the listener
+prints messages, and the connection is closed.
 
 **Errors:**
 - E_PERM: Caller is neither a wizard nor self
@@ -127,24 +126,25 @@ the connection.
 
 **Signature:** `connection_name_lookup(conn [, rewrite]) → STR`
 
-**Description:** Looks up the host name of a connection's address in DNS and
-returns it. If the lookup fails, returns the connection's current name.
+**Description:** Looks up the host name of a connection's address and returns
+it. If no name is found, returns the IP address. If the system's `getaddrinfo()`
+fails for the address, returns the connection's current name.
 
 **Parameters:**
 - `conn` (OBJ): Player or connection
-- `rewrite` (ANY, optional): If true and the lookup succeeds, the result also
-  becomes the connection's name, as `connection_name()` returns it
+- `rewrite` (ANY, optional): If true and `getaddrinfo()` did not fail, the
+  result also becomes the connection's name, as `connection_name()` returns it
 
-**Behavior:** The lookup runs in a background thread and the task suspends
-until it finishes, unless `set_thread_mode(0)` is in effect. If the connection
-has gone when the thread starts work, the result is the map
+**Behavior:** The task suspends until the lookup finishes, unless
+`set_thread_mode(0)` is in effect. If the connection is booted while the call
+waits for a free background thread, the result is the map
 `["error" -> E_INVARG, "message" -> "Invalid connection"]`.
 
 **Errors:**
 - E_PERM: Caller is neither a wizard nor self (checked first)
 - E_INVARG: `conn` is not connected
 - E_QUOTA: `$server_options.max_background_threads` (default 20) background
-  calls are already queued
+  calls are already unfinished
 
 ---
 
@@ -217,19 +217,19 @@ notify(player, "Hello, world!")   => 1
 
 **Description:** With `conn`, returns the number of bytes queued for output on
 that connection: the wire bytes of each queued line, including its CR LF
-terminator (`notify(c, "abc", 1)` adds 5; with `no_newline` it adds 3), and
+terminator (`notify(c, "abc")` adds 5; with `no_newline` it adds 3), and
 the decoded byte count of binary output (`"~41~42"` adds 2). Within one task
 the count accumulates across successive `notify()` calls.
 
-With no argument, returns the server's output capacity, the cached
-`max_queued_output` option (default 65536). It follows `load_server_options()`
-in the same task. A positive value below 2048 is raised to 2048; zero and
+With no argument, returns the `max_queued_output` server option (default 65536). A
+change takes effect at the next `load_server_options()`, in the same task. A positive value below 2048 is raised to 2048; zero and
 negative values are kept as given; a non-integer value reads as the default.
 
 **Examples:**
 ```moo
-buffered_output_length(#5)  => 1234
-buffered_output_length()    => 65536
+notify(conn, "abc")           => 1
+buffered_output_length(conn)  => 5
+buffered_output_length()      => 65536
 ```
 
 **Errors:**
@@ -299,10 +299,10 @@ also when `conn` has no queue.
 ### 4.1 curl
 
 **Signature:** `curl(url [, options]) → ANY` or
-`curl(url [, include_headers [, timeout]]) → STR`
+`curl(url [, include_headers [, timeout]]) → STR or MAP`
 
 **Description:** Makes an HTTP request with libcurl. The function exists only
-in builds that found libcurl.
+when the server was built with libcurl.
 
 **Permissions:** Wizard only.
 
@@ -347,9 +347,8 @@ A request that fails does not raise an error. It returns a map
 | `E_QUOTA` | `"Could not initialize curl handle"` |
 
 **Behavior:**
-- The request runs in a background thread and the task suspends until it ends,
-  unless `set_thread_mode(0)` is in effect
-- TLS certificates and host names are always verified
+- The task suspends until the request ends, unless `set_thread_mode(0)` is in effect
+- TLS certificates and host names are verified
 - The `User-Agent` is `ToastStunt/` and the server version
 - Compressed responses are decoded
 
@@ -364,9 +363,9 @@ A request that fails does not raise an error. It returns a map
 
 **Examples:**
 ```moo
-curl("https://api.example.com/data")   => "{\"ok\": true}"
+curl("http://localhost:8123/data")   => "{\"ok\": true}"
 
-r = curl("https://api.example.com/post",
+r = curl("http://localhost:8123/post",
          ["json" -> ["name" -> "value"], "full" -> 1, "parse" -> 1]);
 if (maphaskey(r, "error"))
   return r["message"];
@@ -377,7 +376,9 @@ return {r["status"], r["body"]};
 **Errors:**
 - E_PERM: Caller is not a wizard; outbound connections are disabled
   (`"Outbound network connections are disabled."`); the method is not in the
-  compile-time list `CURL_ALLOWED_METHODS` (default: all seven)
+  compile-time list `CURL_ALLOWED_METHODS`
+  (`"Request method disabled at compile time (see CURL_ALLOWED_METHODS in options.h)"`,
+  value: the method; the default list has all seven)
 - E_INVARG: A bad option, with one of these messages:
   - `"Option names must be strings"`, `"Unknown curl option"` (value: the name)
   - `"\"method\" must be a string"`, `"Unsupported request method"` (value: the method)
@@ -396,7 +397,7 @@ return {r["status"], r["body"]};
   - `"\"include_headers\" cannot be combined with \"full\" or \"parse\""`
   - `"The timeout argument cannot be combined with an options map; use the \"timeout\" option"`
   - `"Timeout must be between 1 and $server_options.curl_max_timeout seconds"`
-- E_QUOTA: Too many background calls are queued
+- E_QUOTA: `$server_options.max_background_threads` background calls are already unfinished
 
 `url_encode()` and `url_decode()` are in [strings.md](strings.md).
 
@@ -417,9 +418,9 @@ and connection hooks on `object`.
 - `options` (MAP, optional), keys matched without regard to case:
   - `"print-messages"`: true to send the server's connection messages ([server.md](../server.md) §5.4); default false
   - `"ipv6"`: true for IPv6; default IPv4
-  - `"interface"` (STR): Interface name or address to bind to; default all
-    interfaces. An empty string raises E_QUOTA, and a value that is not a string
-    is ignored
+  - `"interface"` (STR): Host name or IP address to bind to; default all
+    interfaces. An empty string or an interface name such as `"eth0"` raises
+    E_QUOTA, and a value that is not a string is ignored
   - `"TLS"`: true makes the listener TLS
   - `"certificate"`, `"key"` (STR): Paths of the certificate and private key;
     default the server's own ([server.md](../server.md) §6.8). They are read
@@ -433,7 +434,7 @@ an option error is reported even to a non-wizard.
 
 **Examples:**
 ```moo
-listen(#0, 8080, ["print-messages" -> 1])             => 8080
+listen(#0, 8123, ["print-messages" -> 1])             => 8123
 listen(#0, 7777, ["ipv6" -> 1, "interface" -> "::"])  => 7777
 ```
 
@@ -442,10 +443,15 @@ listen(#0, 7777, ["ipv6" -> 1, "interface" -> "::"])  => 7777
   `"Certificate path should be a string"`, `"Private key path should be a string"`;
   when several apply, the last in this order is reported
 - E_PERM: Caller is not a wizard, or the system refuses the port to the server
+  (`EACCES`) and the server's log goes to a terminal; when the log goes
+  elsewhere a refused port raises E_QUOTA
 - E_INVARG: `object` is not valid, or a listener with the same point and
   address family exists
 - E_TYPE: `point` is not an INT, or `options` is not a map
-- E_QUOTA: The address cannot be resolved or bound, or `"Failed to listen on port"`
+- E_QUOTA: The address cannot be resolved or bound
+- E_QUOTA: `"Failed to listen on port"`: the address was bound but the system's
+  `listen()` call failed. The listener is then still in `listeners()` until
+  `unlisten()` removes it
 
 ---
 
@@ -484,15 +490,15 @@ listen(#0, 7777, ["ipv6" -> 1, "interface" -> "::"])  => 7777
 | `"port"` | INT | Descriptor |
 | `"print-messages"` | INT | 1 if connection messages are sent |
 | `"ipv6"` | INT | 1 for IPv6, 0 for IPv4 |
-| `"interface"` | STR | Name or address of the bound interface |
+| `"interface"` | STR | Name of the bound address (`"0.0.0.0"` or `"::"` for all interfaces) |
 | `"TLS"` | INT | 1 for a TLS listener (builds with `USE_TLS`) |
 
 **Permissions:** None; any programmer may call it.
 
 **Examples:**
 ```moo
-listeners(7777)
-=> {["interface" -> "0.0.0.0", "ipv6" -> 0, "object" -> #0, "port" -> 7777,
+listeners(8123)
+=> {["interface" -> "0.0.0.0", "ipv6" -> 0, "object" -> #0, "port" -> 8123,
      "print-messages" -> 1, "TLS" -> 0]}
 ```
 
@@ -502,9 +508,10 @@ listeners(7777)
 
 **Signature:** `open_network_connection(host, port [, options]) → OBJ`
 
-**Description:** Opens an outbound network connection. Available when the
-server is built with `OUTBOUND_NETWORK` and not started with `-O`; the default
-is on.
+**Description:** Opens an outbound network connection. Outbound connections are
+enabled unless the server is started with `-O`, or built with
+`OUTBOUND_NETWORK` set to 0 and not started with `-o`, or built without
+`OUTBOUND_NETWORK`.
 
 **Parameters:**
 - `host` (STR): Host name or IP address
@@ -515,7 +522,7 @@ is on.
   - `"tls"`: true makes the connection a TLS client. The server's certificate
     chain is verified (builds with `VERIFY_TLS_PEERS`, the default), but not
     that it was issued for `host`
-  - `"tls_verify"`: read but has no effect
+  - `"tls_verify"`: has no effect
 
 **Permissions:** Wizard only (checked before the options).
 
@@ -529,17 +536,26 @@ it gets no initial empty input line, and it does not print connection
 messages; with `"listener" -> OBJ` that object handles it (using that
 listener's print-messages setting, or none for an object that is not a
 listener) and it gets one initial empty input line, as an accepted connection
-does. Outbound connections are never closed by `connect_timeout`.
+does. `connect_timeout` does not close outbound connections.
 `connection_info()` reports them with `"outbound" -> 1`. Connecting to one of
 the server's own listeners gives two connections: the dialled end (returned)
 and the accepted end.
 
 **Errors:**
 - E_PERM: Caller is not a wizard; `"TLS is not enabled"` (the server has no TLS
-  context); outbound connections disabled (`"Outbound network connections are disabled."`)
+  context); outbound connections disabled (`"Outbound network connections are disabled."`,
+  or `"Permission denied"` in a build without `OUTBOUND_NETWORK`)
 - E_TYPE: `"listener should be an object"` (value: the value given)
-- E_INVARG: `"getaddrinfo error"` (value: resolver error text) when the host has no address in the selected family; `"Connection failure"` (value: a system error text, which need not be that of the connect, because the server writes to its log before it reads the error) when the connect is refused, unreachable, the address is unavailable, or it times out (including a SIGALRM-driven timeout); `"TLS connection failed"` (value: TLS error text); `"Error creating TLS context"`
-- E_QUOTA: socket setup failure, or another connect failure (`"Connection failure"`)
+- E_INVARG: `"getaddrinfo error"` (value: the resolver's error text): the host has no address in the selected family
+- E_INVARG: `"Connection failure"` (value: a system error text): the connect was refused, the network is unreachable, the address is unavailable, or the connect timed out
+- E_INVARG: `"TLS connection failed"` (value: the TLS error text), or `"Error creating TLS context"`
+- E_QUOTA: `"Connection failure"` (value: a system error text): the connect failed in another way, such as no route to the host
+- E_QUOTA: `"Failed to bind to listening socket"` (value: a system error text): no socket could be made. This is E_PERM when the system refuses it (`EACCES`) and the server's log goes to a terminal
+- E_QUOTA: `"Error setting listening socket options"`
+
+The system error text is that of the failure (`"Connection refused"`) when the
+server's log goes to a terminal. When the log goes to a file it is
+`"Inappropriate ioctl for device"`, whatever the failure was.
 
 ---
 
@@ -570,7 +586,7 @@ and store whether it is true.
   even when `conn` is not connected)
 - E_INVARG: `conn` is not connected, there is no such option, or the value is
   refused: `"intrinsic-commands"` accepts only an INT or a LIST of the names
-  above (an abbreviation such as `".pr"` counts as `".program"`), and
+  above, in capitals except for `".program"` (which can be abbreviated to `".pr"`), and
   `"keep-alive"` only an INT or a MAP
 
 ---

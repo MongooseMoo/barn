@@ -2,13 +2,9 @@
 
 ## Overview
 
-Functions for embedded SQLite databases (`src/sqlite.cc`).
-
-**Availability:** The functions exist only when the server is built with the SQLite library (`SQLITE3_FOUND`, set by the build when it finds the library).
+These functions work on embedded SQLite databases. They exist only when the server was built with the SQLite library.
 
 **Permissions:** Every function requires a wizard programmer; anyone else gets `E_PERM`. A wrong argument count (`E_ARGS`) or type (`E_TYPE`) is raised before that check.
-
-**Threading:** `sqlite_query()` and `sqlite_execute()` run in background threads and suspend the task (section 11).
 
 ---
 
@@ -18,10 +14,10 @@ Functions for embedded SQLite databases (`src/sqlite.cc`).
 
 **Signature:** `sqlite_open(STR path [, INT options]) → INT`
 
-**Description:** Opens an SQLite database, creating the file if it does not exist, and returns a handle for the other functions.
+**Description:** Opens an SQLite database and returns a handle for the other functions. A file that does not exist is created.
 
 **Parameters:**
-- `path`: the database file, below the files directory. `":memory:"` opens an in-memory database and `""` a temporary one.
+- `path`: the database file, below the files directory. `":memory:"` and `""` open a new empty database that is gone once it is closed, and put no file in the files directory.
 - `options`: the sum of the option values below. Without the argument the value is 6.
 
 | Value | Option | Effect when set | Default |
@@ -37,16 +33,15 @@ way the file I/O builtins resolve names ([fileio.md](fileio.md), section 1): it 
 (otherwise plain `E_INVARG`), one leading `/` is dropped, and the files
 directory (`files/`) is prepended. The resolved string is what
 `sqlite_info(handle)["path"]` reports: `sqlite_open("x.sqlite")`
-and `sqlite_open("/x.sqlite")` both report `"files/x.sqlite"`. In-memory
-databases keep `":memory:"` or `""` unresolved. `file:` URIs and `?` parameters have no
+and `sqlite_open("/x.sqlite")` both report `"files/x.sqlite"`. `":memory:"` and `""` are reported
+as given. `file:` URIs and `?` parameters have no
 special meaning; they are part of the file name.
 
 **Duplicate opens:** Opening a file-backed database whose resolved path is
 already open raises `E_INVARG` with message `"Database already open with
 handle: N"` and the existing handle `N` as the error value; no second handle is
-allocated. The strings are compared, not the files: `"x.sqlite"` and `"./x.sqlite"` can both be open.
-In-memory databases are never duplicates: each `sqlite_open(":memory:")`
-returns a distinct handle.
+opened. The strings are compared, not the files: `"x.sqlite"` and `"./x.sqlite"` can both be open.
+Each `sqlite_open(":memory:")` or `sqlite_open("")` opens a separate database.
 
 **Handle numbers** start at 1 and count up. A closed handle's number is not reused while another handle is open, and an open that SQLite refuses uses up a number too. Numbering restarts at 1 when no handle is open.
 
@@ -61,11 +56,11 @@ raw = sqlite_open("data2.db", 0);    // every result value is a string
 - E_PERM: Caller is not wizard
 - E_QUOTA: Too many handles open (message `"Too many database connections open."`, value 0)
 - E_INVARG: Path rejected by the file I/O path check, or the database is already open (see above)
-- E_NONE: `sqlite3_open` failed; raised with SQLite's message and value 0, for example `"unable to open database file"` for a path in a missing directory
+- E_NONE: SQLite could not open the file; raised with SQLite's message and value 0, for example `"unable to open database file"` for a path in a missing directory
 
 A file that is not a database is opened without an error; the first statement on it returns `"file is not a database"`.
 
-**Limits:** `$server_options.sqlite_max_handles` is the maximum number of open handles (default 20, `SQLITE_MAX_HANDLES` in `sqlite.h`). It is read at every open. A value that is not an INT means the default, and a negative one means no limit.
+**Limits:** `$server_options.sqlite_max_handles` is the maximum number of open handles (default 20). It is read at every open. A value that is not an INT means the default, and a negative one means no limit.
 
 ---
 
@@ -125,7 +120,7 @@ sqlite_info(sqlite_open("data.db"))
 
 **Signature:** `sqlite_query(INT handle, STR sql [, ANY include_headers]) → LIST | STR | ERR`
 
-**Description:** Runs every statement in `sql` in order (`sqlite3_exec`).
+**Description:** Runs every statement in `sql` in order.
 
 **Parameters:**
 - `sql`: one or more statements separated by `;`. Text with no statement in it returns `{}`.
@@ -166,7 +161,7 @@ sqlite_query(db, "SELECT 1; SELECT 2, 3");
 **Description:** Prepares one statement, binds `params` to its parameters and runs it. Only the first statement in `sql` is used; anything after it is ignored, even if it is not valid SQL. There is no way to ask for column names.
 
 **Parameters:**
-- `sql`: a statement with `?` placeholders, or any other parameter form SQLite accepts (`?2`, `:name`, `@name`)
+- `sql`: a statement with `?` placeholders, or with parameters of the forms `?2`, `:name`, `@name` or `$name`
 - `params`: the values, by parameter number, converted as in section 6. Use `{}` if there are none. Extra values are ignored, and a parameter without a value is NULL.
 
 **Returns:** a list of rows, as `sqlite_query()` without headers.
@@ -223,7 +218,7 @@ sqlite_last_insert_row_id(db);   // => 2
 
 **Signature:** `sqlite_limit(INT handle, STR|INT category, INT value) → INT`
 
-**Description:** Sets one of the connection's run-time limits (`sqlite3_limit`) and returns its previous value.
+**Description:** Sets one of the connection's run-time limits and returns its previous value.
 
 **Parameters:**
 - `category`: a name or number from the table. Names are case-sensitive.
@@ -233,7 +228,7 @@ sqlite_last_insert_row_id(db);   // => 2
 |---|---|---|---|
 | `"LIMIT_LENGTH"` | 0 | bytes in a string, BLOB or row | 1000000000 |
 | `"LIMIT_SQL_LENGTH"` | 1 | bytes in an SQL statement | 1000000000 |
-| `"LIMIT_COLUMN"` | 2 | columns in a table, index, view or result, and terms in a GROUP BY or ORDER BY | 2000 |
+| `"LIMIT_COLUMN"` | 2 | columns in a table, index or result, and terms in a GROUP BY or ORDER BY | 2000 |
 | `"LIMIT_EXPR_DEPTH"` | 3 | depth of an expression's parse tree | 1000 |
 | `"LIMIT_COMPOUND_SELECT"` | 4 | terms in a compound SELECT | 500 |
 | `"LIMIT_VDBE_OP"` | 5 | instructions in a prepared statement | 250000000 |
@@ -242,9 +237,9 @@ sqlite_last_insert_row_id(db);   // => 2
 | `"LIMIT_LIKE_PATTERN_LENGTH"` | 8 | bytes in a LIKE or GLOB pattern | 50000 |
 | `"LIMIT_VARIABLE_NUMBER"` | 9 | highest parameter number | 250000 |
 | `"LIMIT_TRIGGER_DEPTH"` | 10 | trigger recursion depth | 1000 |
-| `"LIMIT_WORKER_THREADS"` | 11 | auxiliary worker threads one statement may start | 0 |
+| `"LIMIT_WORKER_THREADS"` | 11 | threads that help a statement sort; 0 for none | 0 |
 
-The initial values come from the SQLite library the server is linked with; these are Debian's 3.40.1.
+The initial values are those of Debian's SQLite 3.40.1.
 
 **Examples:**
 ```moo
@@ -267,7 +262,7 @@ sqlite_limit(db, 2, -1);                 // => 100
 
 **Signature:** `sqlite_interrupt(INT handle) → INT`
 
-**Description:** Stops the statements running on the connection as soon as possible (`sqlite3_interrupt`) and returns 0. With nothing running it does nothing, and a statement started later is not affected. Interrupting an INSERT, UPDATE or DELETE inside a transaction rolls the whole transaction back.
+**Description:** Stops the statements running on the connection as soon as possible and returns 0. With nothing running it does nothing, and a statement started later is not affected. Interrupting an INSERT, UPDATE or DELETE inside a transaction rolls the whole transaction back.
 
 An interrupted `sqlite_query()` returns the string `"interrupted"`. So does `sqlite_execute()` if it has no row yet; otherwise it returns the rows it had (section 2.2).
 
@@ -289,7 +284,7 @@ result = sqlite_query(db, "SELECT count(*) FROM huge_table AS a, huge_table AS b
 
 ## 5. SQL Injection Prevention
 
-Never build SQL text from input. Pass values as parameters of `sqlite_execute()`:
+`sqlite_query()` runs every statement in its text, including one that came from input. A parameter of `sqlite_execute()` is never parsed as SQL:
 
 ```moo
 user_input = "Alice'; DROP TABLE users; --";
@@ -315,18 +310,18 @@ sqlite_execute(db, "SELECT * FROM users WHERE name = ?", {user_input});
 | OBJ | TEXT such as `"#123"` |
 | any other type (LIST, MAP, ERR, BOOL, ...) | nothing: the parameter is NULL |
 
-To store a list or map, convert it to a string first, for example with `toliteral()` or `generate_json()`.
+A list or map converted to a string, for example with `toliteral()` or `generate_json()`, is stored and comes back as that string.
 
 ### Results
 
-Every column is read as text (`sqlite3_column_text`) and converted from that text (`string_to_moo_type`), whatever its SQLite type. With `SQLITE_PARSE_TYPES` set the first rule that fits applies:
+Every column is converted from its text, whatever its SQLite type. With `SQLITE_PARSE_TYPES` set the first rule that fits applies:
 
 | Column text | MOO value |
 |---|---|
 | NULL | the string `"NULL"` |
 | `#` and then a decimal integer, with `SQLITE_PARSE_OBJECTS` set | OBJ |
 | a decimal integer, with or without a sign | INT; a number beyond 64 bits becomes the nearest INT |
-| any other number `strtod()` accepts: `1.5`, `1e3`, `0x10` (16.0), `inf`, `nan` | FLOAT |
+| any other number, such as `1.5`, `-.5`, `1e3`, `0x10` (16.0), `inf` and `nan` | FLOAT |
 | anything else, including the empty string | STR |
 
 Spaces around a number are allowed, so `" 42 "` is 42; text before the `#` of an object is not.
@@ -336,7 +331,7 @@ Without `SQLITE_PARSE_TYPES` every value is the column's text as a STR, and NULL
 As a result:
 
 - The type stored does not decide the type returned: the TEXT `'42'` comes back as the INT 42, and the string `"#5"` as the object `#5`. Open the database with options 0 to get the text itself.
-- A NULL cannot be told from the TEXT `'NULL'`. Use SQL such as `x IS NULL` or `typeof(x)` in the query.
+- A NULL cannot be told from the TEXT `'NULL'`; `x IS NULL` or `typeof(x)` in the query tells them apart.
 - SQLite writes a REAL as text with 15 significant digits, so a FLOAT can lose its last digits: `0.1 + 0.2` comes back as `0.3`. The stored value is exact.
 - Text and BLOBs end at the first NUL byte. Other bytes are returned as they are, with no `~XX` encoding.
 
@@ -344,7 +339,7 @@ As a result:
 
 ## 7. PCRE Regular Expressions in SQL
 
-A server built with PCRE2 (`PCRE2_FOUND`) defines the function behind SQLite's `REGEXP` operator on every connection. `text REGEXP pattern` is 1 if the Perl-compatible pattern matches anywhere in the text, else 0. Matching is case-sensitive; start the pattern with `(?i)` to ignore case.
+SQLite's `REGEXP` operator works on every connection. `text REGEXP pattern` is 1 if the Perl-compatible pattern matches anywhere in the text, else 0. Matching is case-sensitive; a pattern that starts with `(?i)` ignores case.
 
 ```moo
 sqlite_query(db, "SELECT name FROM users WHERE name REGEXP '^[AC]'");
@@ -357,9 +352,9 @@ A NULL operand or an invalid pattern is an SQL error: `"SQLite REGEXP called wit
 
 ## 8. Transaction Management
 
-There are no transaction built-ins. Send `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT name`, `RELEASE name` and `ROLLBACK TO name` with `sqlite_query()` or `sqlite_execute()`.
+Transactions are controlled with the SQL statements `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT name`, `RELEASE name` and `ROLLBACK TO name`, sent with `sqlite_query()` or `sqlite_execute()`.
 
-SQL errors are returned, not raised, so `try` does not catch them. Check each result:
+SQL errors are returned, not raised, so `try` does not catch them. This example checks each result:
 
 ```moo
 sqlite_query(db, "BEGIN");
@@ -402,7 +397,7 @@ endif
 | E_INVARG raised | Invalid handle, rejected path, database already open, or unknown limit category |
 | E_INVARG returned | Invalid handle in `sqlite_query()` or `sqlite_execute()` |
 | E_QUOTA raised | Too many open handles, or too many threads or queued tasks (section 11) |
-| E_NONE raised | `sqlite3_open` failed (the message is SQLite's) |
+| E_NONE raised | `sqlite_open()` could not open the file (the message is SQLite's) |
 | STR returned | SQL error (SQLite's message) |
 
 ---
@@ -415,13 +410,13 @@ Only the path given to `sqlite_open()` is checked. SQL that names a file, such a
 
 ## 11. Threading
 
-`sqlite_query()` and `sqlite_execute()` run in a background thread. The task is suspended until the result is ready, and other tasks run meanwhile. The other SQLite functions never suspend.
+`sqlite_query()` and `sqlite_execute()` suspend the task until the result is ready, and other tasks run meanwhile. The other SQLite functions do not suspend.
 
-- After `set_thread_mode(0)` in the running verb they run at once in the server's main thread. The task is not suspended, and the whole server waits for the statement.
-- The server has 2 background threads (`TOTAL_BACKGROUND_THREADS`; `thread_pool()` changes the number); further calls wait for one to be free. When `$server_options.max_background_threads` calls (default 20) of all threaded builtins are unfinished, the next one raises `E_QUOTA`. So does a call that would exceed the programmer's `queued_task_limit`. Neither limit applies after `set_thread_mode(0)`.
-- SQLite runs in its serialized mode, so several tasks can use one handle safely. A call on a handle that is running an `sqlite_query()` waits until that query is done. An `sqlite_execute()` lets other calls on the handle in between its rows. All calls on a handle share its transaction.
+- After `set_thread_mode(0)` in the running verb they do not suspend the task, and the whole server waits for the statement. Verbs it calls are not affected.
+- 2 calls run at the same time (`TOTAL_BACKGROUND_THREADS`; `thread_pool("INIT", "MAIN", n)` changes the number), and further calls wait until one is done. When `$server_options.max_background_threads` calls (default 20) of all threaded builtins are unfinished, the next one raises `E_QUOTA`. So does a call that would exceed the programmer's `queued_task_limit`. Neither limit applies after `set_thread_mode(0)`.
+- Several tasks can use one handle at the same time. A call on a handle that is running an `sqlite_query()` waits until that query is done. An `sqlite_execute()` lets other calls on the handle in between its rows.
 - `kill_task()` ends the waiting task, not the statement. The statement runs to its end and keeps the handle in use; `sqlite_interrupt()` stops it.
 - `resume()` raises `E_INVARG` for a waiting task, and `queued_tasks()` shows it as `"waiting on thread N"` in place of its start time.
 - A checkpoint saves a waiting task as interrupted: after a restart from it, the call raises `E_INTRPT`.
 
-Each statement outside a transaction commits by itself. Put many inserts between `BEGIN` and `COMMIT` to make them much faster.
+Each statement outside a transaction commits by itself. Many inserts between `BEGIN` and `COMMIT` are much faster than the same inserts alone.
