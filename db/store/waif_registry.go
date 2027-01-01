@@ -51,14 +51,34 @@ func (tx *StoreTxn) visitCreatedWaifs(visit func(types.Value)) {
 }
 
 // VisitWaifCountsByClass calls visit once for each class with live waifs,
-// with that class's live count, including waifs this transaction staged.
+// with that class's live count, including waifs this transaction staged. A
+// waif counts under #-1 once an access has found its class gone, as Toast's
+// invalidate_waif counts it.
 func (tx *StoreTxn) VisitWaifCountsByClass(visit func(types.ObjID, int)) {
+	ts := tx.readTS
+	if tx.direct {
+		ts = tx.store.readTimestamp()
+	}
+	classGone := func(w types.Value) bool {
+		if image := tx.cachedWaifImage(w); image != nil {
+			return image.class() == types.ObjNothing
+		}
+		image, ok := w.WaifImageAt(tx.store.waifs.domain, ts)
+		return ok && image.InvalidClass()
+	}
 	if tx.staged == nil || len(tx.staged.createdWaifs) == 0 {
-		tx.store.visitWaifCountsByClass(visit)
+		tx.store.visitWaifCountsByClass(classGone, visit)
 		return
 	}
-	count := tx.store.WaifCountByClass()
-	tx.visitCreatedWaifs(func(w types.Value) { count[w.Class()]++ })
+	count := make(map[types.ObjID]int)
+	tx.store.visitWaifCountsByClass(classGone, func(class types.ObjID, n int) { count[class] = n })
+	tx.visitCreatedWaifs(func(w types.Value) {
+		if classGone(w) {
+			count[types.ObjNothing]++
+		} else {
+			count[w.Class()]++
+		}
+	})
 	for class, n := range count {
 		visit(class, n)
 	}
@@ -266,20 +286,33 @@ func (s *Store) WaifCount() int {
 	return s.visitLiveWaifs(nil)
 }
 
-// visitWaifCountsByClass calls visit with each class's live waif count. A
-// class's waifs all live in one shard, so each class is visited once, and a
-// shard with no entries holds none to sweep.
-func (s *Store) visitWaifCountsByClass(visit func(types.ObjID, int)) {
+// visitWaifCountsByClass calls visit with each class's live waif count,
+// counting under #-1 the waifs classGone reports. A class's waifs all live in
+// one shard, so each class is visited once, and a shard with no entries holds
+// none to sweep.
+func (s *Store) visitWaifCountsByClass(classGone func(types.Value) bool, visit func(types.ObjID, int)) {
+	invalid := 0
+	var gone map[types.ObjID]int
 	for i := range s.waifRegistry {
 		shard := &s.waifRegistry[i]
 		shard.mu.Lock()
 		if shard.entries > 0 {
-			shard.sweepLocked(nil)
+			shard.sweepLocked(func(class types.ObjID, w types.Value) {
+				if class == types.ObjNothing || classGone(w) {
+					lazySet(&gone, class, gone[class]+1)
+					invalid++
+				}
+			})
 			for class, values := range shard.classes {
-				visit(class, len(values))
+				if n := len(values) - gone[class]; n > 0 {
+					visit(class, n)
+				}
 			}
 		}
 		shard.mu.Unlock()
+	}
+	if invalid > 0 {
+		visit(types.ObjNothing, invalid)
 	}
 }
 
