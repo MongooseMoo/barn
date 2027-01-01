@@ -41,6 +41,9 @@ func (b *ObjectBuilder) SetName(name string)         { b.obj.setName(name) }
 func (b *ObjectBuilder) SetOwner(owner types.ObjID)  { b.obj.owner = owner }
 func (b *ObjectBuilder) SetFlags(flags ObjectFlags)  { b.obj.flags = flags }
 func (b *ObjectBuilder) SetLocation(loc types.ObjID) { b.obj.location = loc }
+
+// SetPlayerOrder gives a player its place, from 1, in players().
+func (b *ObjectBuilder) SetPlayerOrder(place int) { b.obj.playerSince = uint64(place) }
 func (b *ObjectBuilder) SetLastMove(value types.Value) {
 	b.obj.lastMove = value
 }

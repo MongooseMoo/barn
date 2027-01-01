@@ -78,6 +78,29 @@ type waifLoadData struct {
 	propsByIndex map[int]types.Value
 }
 
+// orderPlayers gives each player its place in the file's list of players.
+// Players the list leaves out follow in number order.
+func (database *Database) orderPlayers() {
+	place := 0
+	unplaced := make(map[types.ObjID]*store.ObjectBuilder)
+	for id, b := range database.Objects {
+		if b != nil && b.Flags().Has(store.FlagUser) {
+			unplaced[id] = b
+		}
+	}
+	order := func(ids []types.ObjID) {
+		for _, id := range ids {
+			if b := unplaced[id]; b != nil {
+				delete(unplaced, id)
+				place++
+				b.SetPlayerOrder(place)
+			}
+		}
+	}
+	order(database.Players)
+	order(slices.Sorted(maps.Keys(unplaced)))
+}
+
 // NewStoreFromDatabase creates a Store from a loaded database.
 func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 	if database.Version < compiler.CurrentLanguageVersion {
@@ -88,6 +111,7 @@ func (database *Database) NewStoreFromDatabase() (*store.Store, error) {
 			b.SetLoadedLanguageVersion(database.Version)
 		}
 	}
+	database.orderPlayers()
 	s := store.NewStore()
 	if err := s.AddLoaded(slices.Collect(maps.Values(database.Objects))); err != nil {
 		return nil, err
