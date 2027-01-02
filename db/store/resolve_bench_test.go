@@ -489,10 +489,18 @@ func BenchmarkTxnFindLivePropertyRepeated(b *testing.B) {
 // BenchmarkTxnClearState asks is_clear_property's question of 64 properties
 // inherited from one chain, once or four times each per transaction.
 func BenchmarkTxnClearState(b *testing.B) {
-	const depth, receivers = 6, 64
+	for _, depth := range []int{6, 60, 120} {
+		b.Run(fmt.Sprintf("depth=%d", depth), func(b *testing.B) {
+			benchmarkClearReceivers(b, depth)
+		})
+	}
+}
+
+func benchmarkClearReceivers(b *testing.B, depth int) {
+	const receivers = 64
 	s := benchChainStore(b, depth+receivers+1, 0)
-	for id := types.ObjID(depth); id < depth+receivers; id++ {
-		if ec := s.ChangeParents(id, []types.ObjID{depth - 1}); ec != types.E_NONE {
+	for id := types.ObjID(depth); id < types.ObjID(depth+receivers); id++ {
+		if ec := s.ChangeParents(id, []types.ObjID{types.ObjID(depth - 1)}); ec != types.E_NONE {
 			b.Fatal(ec)
 		}
 	}
@@ -502,9 +510,9 @@ func BenchmarkTxnClearState(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				tx := s.BeginSnapshot(0)
-				tx.mutableObject(depth + receivers)
+				tx.mutableObject(types.ObjID(depth + receivers))
 				for range reads {
-					for id := types.ObjID(depth); id < depth+receivers; id++ {
+					for id := types.ObjID(depth); id < types.ObjID(depth+receivers); id++ {
 						if _, clear, ec := tx.FindLivePropertyWithClearState(id, "targetprop"); ec != types.E_NONE || !clear {
 							b.Fatal(clear, ec)
 						}
@@ -513,6 +521,34 @@ func BenchmarkTxnClearState(b *testing.B) {
 				tx.Release()
 			}
 		})
+	}
+}
+
+// BenchmarkMetadataDepth covers the chain built inside the reading task in
+// issue 2744 and the same chain as seen by a subsequent task.
+func BenchmarkMetadataDepth(b *testing.B) {
+	for _, depth := range []int{0, 1, 8, 9, 60, 120} {
+		for _, staged := range []bool{true, false} {
+			b.Run(fmt.Sprintf("depth=%d/staged=%t", depth, staged), func(b *testing.B) {
+				s := NewStore()
+				tx := s.BeginSnapshot(0)
+				id := metadataChain(b, tx, depth)
+				if !staged {
+					if ec := tx.Commit(); ec != types.E_NONE {
+						b.Fatal(ec)
+					}
+					tx.Release()
+					tx = s.BeginSnapshot(0)
+				}
+				defer tx.Release()
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, clear, ec := tx.FindLivePropertyWithClearState(id, "p"); ec != types.E_NONE || clear != (depth != 0) {
+						b.Fatal(clear, ec)
+					}
+				}
+			})
+		}
 	}
 }
 

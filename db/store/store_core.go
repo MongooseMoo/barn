@@ -482,6 +482,9 @@ type Store struct {
 	// owners holds every id an object, verb or property slot was ever given as
 	// its owner (ownerIDs).
 	owners ownerIDs
+	// A loaded definition can itself be CLEAR. In that case even a named
+	// inherited slot on a descendant need not have a value provider.
+	verifyInheritedSlots atomic.Bool
 
 	// recorder is told of every change to saved state (change_record.go). held
 	// is what the holder of mu.Lock has changed so far, nil without a recorder.
@@ -975,7 +978,7 @@ func (s *Store) Add(obj *Object) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	stampObjectAll(obj, ts)
-	s.owners.noteObject(obj)
+	s.noteImportedObject(obj)
 	s.insertObjectLocked(obj)
 	s.refreshDirectRefs(obj.id)
 	return nil
@@ -1005,7 +1008,7 @@ func (s *Store) AddLoaded(builders []*ObjectBuilder) error {
 		return func(i int) {
 			obj := cloneObjectForReadTxn(builders[i].Build())
 			stampObjectAll(obj, ts)
-			s.owners.noteObject(obj)
+			s.noteImportedObject(obj)
 			objects[i] = obj
 			holders[i] = newDirectRefHolder(obj.id, obj)
 		}
@@ -1039,7 +1042,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
-	s.owners.noteObject(obj)
+	s.noteImportedObject(obj)
 	s.anonObjects.insert(obj)
 	s.noteObjectChanged(obj.id)
 	casMaxID(&s.ids.anonHighWater, obj.id)
