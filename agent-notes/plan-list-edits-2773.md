@@ -1,4 +1,7 @@
 <!-- codex-stop: 01a2d447-a9f9-7012-a676-2ee101f1d96f -->
+- [ ] Publish the list edit change in a Barn pull request against master.
+- [ ] Follow the PR checks and the merge queue through completion.
+- [ ] Verify the two-parent merge on master and closure of #2773.
 - [x] Reproduce the reported managed workload and fail the 128-element structural regression on baseline. | Evidence: before1.log and toast1.log in .tmp/2773. TestIndexedListSingleInteger failed at length 128 with "integer edit copied the dense list".
 - [x] Implement immutable list edit transitions, lazy sizes and the owned batch copy. | Evidence: TestIndexedListSingleInteger, TestIndexedListIntegerTransitions and TestRegisterIndexedListBatch passed.
 - [x] Exercise branches, equality, quotas, concurrency, consumers and checkpoint restoration. | Evidence: Focused tests in types, vm and builtins passed. Saved aliases matched across nine managed sessions with admission. Final race measurements below.
@@ -200,4 +203,4 @@ The 4,000-element rotation looked slower in the short run. Nine further pairs of
 
 ## Next step
 
-Local implementation and focused verification complete. Publication, remote CI and merge are outside this delivery.
+Publish the measured implementation, follow checks on its head and the merge group, then confirm master contains the tested head and #2773 is closed.
