@@ -145,6 +145,11 @@ func builtinIndex(ctx *Execution, args []types.Value) types.Result {
 // character offset, or zero if the needle is absent. Both values must be strings.
 func StringIndex(haystackValue, needleValue types.Value, caseSensitive bool, offset int) int64 {
 	haystack, needle := haystackValue.Str(), needleValue.Str()
+	// Go string equality checks length and shared storage before comparing
+	// bytes. An exact match at the origin needs neither folding nor decoding.
+	if offset == 0 && haystack == needle {
+		return 1
+	}
 	hayLen, needleLen := haystackValue.StrCharLen(), needleValue.StrCharLen()
 
 	// Start searching from position (offset + 1) in 1-based terms
