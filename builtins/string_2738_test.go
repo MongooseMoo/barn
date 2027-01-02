@@ -13,7 +13,7 @@ func TestRegisterFallback(t *testing.T) {
 	if re == nil {
 		t.Fatal("atomic group disabled register tracking")
 	}
-	loc, err := re.find("abcc")
+	loc, err := re.find("abcc", -1)
 	if err != nil || len(loc) < 10 || loc[4] != 0 || loc[5] != 1 || loc[8] != 2 || loc[9] != 4 {
 		t.Fatalf("fallback after greedy repeat: %v, %v", loc, err)
 	}

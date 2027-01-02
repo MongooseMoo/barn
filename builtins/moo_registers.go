@@ -18,6 +18,7 @@ type mooRegisterProgram struct {
 	// Positive entries write captures. Negative entries are synthetic
 	// captures for references, assertions and atomic repeats.
 	slots         []int
+	captures      int
 	fold, reverse bool
 }
 
@@ -129,7 +130,7 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 			slots[i] = -int(name[3] - '0')
 		}
 	}
-	return &mooRegisterProgram{prog, slots, fold, reverse}
+	return &mooRegisterProgram{prog, slots, min(n, 9), fold, reverse}
 }
 
 // An alternative can leave a register behind only if a non-final
@@ -151,13 +152,16 @@ type mooFailure struct {
 	pos int
 }
 
-func (p *mooRegisterProgram) find(text string) ([]int, error) {
+// A nonnegative at restricts the search to one known start.
+func (p *mooRegisterProgram) find(text string, at int) ([]int, error) {
 	deadline := time.Now().Add(pcreMatchTimeout)
 	var failures []mooFailure
 	var repeatBase int
-	var loc [20]int
+	// Only declared MOO groups have offsets. buildMatchResult supplies
+	// the placeholders for unused registers in the public result.
+	loc := make([]int, 2*(1+p.captures))
 	var open [10]int
-	start := 0
+	start := max(at, 0)
 	if p.reverse {
 		start = len(text)
 	}
@@ -181,9 +185,9 @@ func (p *mooRegisterProgram) find(text string) ([]int, error) {
 				if p.reverse {
 					// Preserve the greedy prefix and wrapper layout expected
 					// by the rightmost search, including the whole match.
-					return append([]int{0, pos}, loc[:]...), nil
+					return append([]int{0, pos}, loc...), nil
 				}
-				return loc[:], nil
+				return loc, nil
 			case syntax.InstNop:
 				continue
 			case syntax.InstAlt, syntax.InstAltMatch:
@@ -218,7 +222,7 @@ func (p *mooRegisterProgram) find(text string) ([]int, error) {
 						break
 					}
 					i := -2 * slot
-					if loc[i] >= 0 && loc[i+1] >= loc[i] {
+					if i < len(loc) && loc[i] >= 0 && loc[i+1] >= loc[i] {
 						ref := text[loc[i]:loc[i+1]]
 						if strings.HasPrefix(text[pos:], ref) {
 							pos += len(ref)
@@ -267,6 +271,9 @@ func (p *mooRegisterProgram) find(text string) ([]int, error) {
 			}
 			pc, pos = failures[n-1].pc, failures[n-1].pos
 			failures = failures[:n-1]
+		}
+		if at >= 0 {
+			break
 		}
 		if p.reverse {
 			if start == 0 {

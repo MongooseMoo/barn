@@ -41,6 +41,27 @@ func TestMatchSearchFirstBytes(t *testing.T) {
 	}
 }
 
+func TestMatchSearchCaptureLayout(t *testing.T) {
+	for _, tc := range []struct {
+		subject, pattern string
+		want             []int
+	}{
+		{"aba", "%(%(a%)c%|ab%)", []int{0, 2, 0, 2, 0, 1}},
+		{"aba", "%<%(%(a%)c%|ab%)%2", []int{0, 3, 0, 2, 0, 1}},
+		{"9B KA ß B_.ÉBK%a.a9", "%(b*%)[ab]%|", []int{0, 0, 0, 0}},
+		{matchSearchSubject + "ZAP", "%(zoo%)%|%(zap%)", []int{7936, 7939, -1, -1, 7936, 7939}},
+	} {
+		re, err := cachedMOOPattern(tc.pattern, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := re.findMatch(tc.subject)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%q indices = %v, %v, want %v", tc.pattern, got, err, tc.want)
+		}
+	}
+}
+
 func TestMatchSearchAgainstFullSubject(t *testing.T) {
 	check := func(subject, pattern string, sensitive bool) {
 		t.Helper()

@@ -228,9 +228,20 @@ type mooRegexp struct {
 	anchored *mooRegexp
 }
 
+// Without backreferences RE2 can locate the match even when it would
+// discard a completed capture. Replay only the winning start position
+// to recover the MOO registers, keeping the full text for assertions.
+func (re *mooRegexp) findMatch(subject string) ([]int, error) {
+	loc, err := re.find(subject)
+	if err != nil || loc == nil || re.Regexp == nil || re.registers == nil {
+		return loc, err
+	}
+	return re.registers.find(subject, loc[0])
+}
+
 func (re *mooRegexp) find(subject string) ([]int, error) {
-	if re.registers != nil {
-		return re.registers.find(subject)
+	if re.registers != nil && re.Regexp == nil {
+		return re.registers.find(subject, -1)
 	}
 	if re.extended == nil {
 		if re.deferScan {

@@ -998,7 +998,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	loc, err := re.find(subject)
+	loc, err := re.findMatch(subject)
 	if err != nil {
 		return types.Err(types.E_QUOTA)
 	}
