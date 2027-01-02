@@ -425,7 +425,6 @@ func builtinRecycle(ctx *Execution, args []types.Value) types.Result {
 		if !beginIrreversible(ctx, "recycle") {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 		if !session.startRecycle(objID) {
 			return types.Err(types.E_INVARG)
 		}
@@ -446,7 +445,6 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		if !beginIrreversible(ctx, "recycle") {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 		defer ctx.Session.EndRecycle(request.Object)
 	}
 	store := ctx.Store
@@ -670,7 +668,7 @@ func NextRecycleExit(ctx *Execution, object types.Value) (types.Value, types.Val
 		if result, ok := beforeCoarse(ctx, "recycle"); !ok {
 			return types.None, types.None, result
 		}
-		ctx.IrreversibleSideEffect = true
+		markIrreversible(ctx)
 	}
 	tx := readTxn(ctx)
 	if !tx.Valid(object.ID()) {
@@ -779,8 +777,8 @@ func builtinMaxObject(ctx *Execution, args []types.Value) types.Result {
 
 func objectsDescriptors() []Descriptor {
 	return []Descriptor{
-		function("create", Ambient, builtinCreate, 1, 4, -1, -1, -1, -1),
-		function("recycle", Ambient, builtinRecycle, 1, 1, -1),
+		function("create", Ambient, builtinCreate, 1, 4, -1, -1, -1, -1).gated(),
+		function("recycle", Ambient, builtinRecycle, 1, 1, -1).gated(),
 		// Stock Toast registers valid(ANY); the Mongoose fork registers
 		// valid(ANY [, STR]) (objects.cc register_function("valid", 1, 2, ...)).
 		function("valid", Ambient, builtinValid, 1, 1, -1).incarnationArgs(int64(types.TYPE_STR)).frameless(),

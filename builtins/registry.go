@@ -110,6 +110,7 @@ type builtinEntry struct {
 	lineSync    bool
 	determinism Determinism
 	effect      EffectPolicy
+	boundary    Boundary
 	repeatable  bool // see Descriptor.Repeatable
 	frameless   bool // see Descriptor.Frameless
 	memoize     bool
@@ -155,19 +156,15 @@ func (r *Registry) install(d Descriptor) {
 	name, fn := d.Name, d.Implementation
 
 	invoke := fn
-	if d.Effect == Irreversible || d.Effect == CommitGateReentrant {
-		guarded := d.Effect == Irreversible
+	if d.Effect == Irreversible {
 		invoke = func(ctx *Execution, args []types.Value) types.Result {
-			if ctx != nil && ctx.Context != nil {
-				// The first irreversible effect of an attempt is the runtime's last
-				// chance to re-run the task instead of letting a later commit
-				// conflict surface as an uncatchable error. If it asks to stop,
-				// return without performing the effect; the VM unwinds and runTask
-				// re-runs the task.
-				if guarded && !beginIrreversible(ctx, name) {
-					return abortedAttempt()
-				}
-				ctx.IrreversibleSideEffect = true
+			// The first irreversible effect of an attempt is the runtime's last
+			// chance to re-run the task instead of letting a later commit
+			// conflict surface as an uncatchable error. If it asks to stop,
+			// return without performing the effect; the VM unwinds and runTask
+			// re-runs the task.
+			if !beginIrreversible(ctx, name) {
+				return abortedAttempt()
 			}
 			return fn(ctx, args)
 		}
@@ -180,7 +177,8 @@ func (r *Registry) install(d Descriptor) {
 		visibility:  d.Visibility,
 		determinism: d.Determinism,
 		effect:      d.Effect,
-		repeatable:  (d.Repeatable || d.Determinism == Pure) && d.Effect == Transactional && !d.LineSync,
+		boundary:    d.Boundary,
+		repeatable:  (d.Repeatable || d.Determinism == Pure) && !d.Effect.external() && !d.LineSync,
 	}
 
 	entry.frameless = entry.repeatable && d.Frameless
@@ -441,7 +439,7 @@ func (s *Session) dispatch(e *builtinEntry, ctx *Execution, args []types.Value) 
 	}
 	if ctx != nil && ctx.Context != nil && ctx.ReplayTape != nil {
 		tape := ctx.ReplayTape
-		if e.effect != Transactional {
+		if e.effect.external() {
 			tape.Refuse("effectful builtin")
 			if tape.Playback {
 				return types.Err(types.E_INVARG)
@@ -604,7 +602,17 @@ func (r *Registry) IsReplayAmbient(name string) bool {
 		return false
 	}
 	entry := r.entries[id]
-	return entry.determinism == Ambient && entry.effect == Transactional
+	return entry.determinism == Ambient && !entry.effect.external()
+}
+
+// splitsSlice reports whether the named builtin commits its slice's work so far
+// and runs outside it (SplitSlice). A label that names no builtin does not.
+func (r *Registry) splitsSlice(name string) bool {
+	if r == nil {
+		return false
+	}
+	id, ok := r.nameToID[name]
+	return ok && r.entries[id].boundary == SplitSlice
 }
 
 // NameByID returns the name of the builtin with ID id, or "" when there is none.

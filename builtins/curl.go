@@ -76,7 +76,6 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 		if !beginIrreversible(ctx, "curl") {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 	}
 	result := request()
 	if caller != nil && ctx.Context != nil && caller.CancellationRequested() &&
@@ -388,6 +387,6 @@ func curlErrorMessage(err error) string {
 
 func curlDescriptors() []Descriptor {
 	return []Descriptor{
-		function("curl", Ambient, builtinCurl, 1, 3, 2, -1, 0).withEffect(ImplementationOwned).withCapability(config.Network),
+		function("curl", Ambient, builtinCurl, 1, 3, 2, -1, 0).withEffect(ImplementationOwned, SplitSlice).withCapability(config.Network),
 	}
 }

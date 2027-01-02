@@ -859,10 +859,10 @@ func verbsDescriptors() []Descriptor {
 		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1).repeatable(),
 		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1).repeatable(),
 		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
-		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
+		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4).gated(),
 		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),
-		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4),
-		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4),
+		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4).gated(),
+		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4).gated(),
 		function("set_verb_code", Ambient, builtinSetVerbCode, 3, 3, -1, -1, 4),
 		function("disassemble", Ambient, builtinDisassemble, 2, 2, -1, -1),
 	}

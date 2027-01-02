@@ -250,7 +250,7 @@ func builtinResume(ctx *Execution, args []types.Value) types.Result {
 		// Other coverage starts and stops use the same gate. Competing
 		// task-row publications cannot adopt the target between this check
 		// and the application of this row. The gate may renew StoreTxn.
-		if !beginIrreversible(ctx, "resume") {
+		if !enterGate(ctx, "resume") {
 			return abortedAttempt()
 		}
 		if ctx.StoreTxn.ValidationFailed() {
@@ -914,7 +914,7 @@ func tasksDescriptors() []Descriptor {
 		function("kill_task", Ambient, builtinKillTask, 1, 1, 0),
 		function("task_stack", Ambient, escapingResult(builtinTaskStack), 1, 3, 0, -1, -1).withLineSync(),
 		function("suspend", Ambient, builtinSuspend, 0, 1, -2),
-		function("resume", Ambient, builtinResume, 1, 2, 0, -1),
+		function("resume", Ambient, builtinResume, 1, 2, 0, -1).gated(),
 		function("callers", Ambient, builtinCallers, 0, 1, -1).withLineSync(),
 		function("set_task_perms", Ambient, builtinSetTaskPerms, 1, 1, 1),
 		function("caller_perms", Ambient, builtinCallerPerms, 0, 0).repeatable(),

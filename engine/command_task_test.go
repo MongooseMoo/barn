@@ -112,7 +112,7 @@ func TestRecoveredTaskDiscardsOnlySpeculativeForksAndEffects(t *testing.T) {
 				return types.Ok(types.NewInt(0))
 			}
 			renewal := testBuiltinSlot("test_renewal_boundary", 0, 0, nil, &boundary)
-			renewal.Effect = builtins.Irreversible
+			renewal.Effect, renewal.Boundary = builtins.Irreversible, builtins.HoldGate
 			sentinel := errors.New("recover test sentinel")
 			var abort builtins.BuiltinFunc = func(*builtins.Execution, []types.Value) types.Result {
 				panic(sentinel)

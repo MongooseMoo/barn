@@ -55,7 +55,6 @@ func builtinWASMLoad(ctx *Execution, args []types.Value) types.Result {
 	if !beginIrreversible(ctx, "wasm_load") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
 	loadCtx, cancel := wasmContext(ctx)
 	defer cancel()
 	info, err := m.Load(loadCtx, args[0].Str())
@@ -82,7 +81,6 @@ func builtinWASMUnload(ctx *Execution, args []types.Value) types.Result {
 	if !beginIrreversible(ctx, "wasm_unload") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
 	if m.Unload(args[0].Str()) {
 		return types.Ok(types.NewInt(1))
 	}
@@ -145,7 +143,7 @@ func wasmDescriptors() []Descriptor {
 	return []Descriptor{
 		function("wasm_call", Ambient, builtinWASMCall, 1, -1, int64(types.TYPE_STR)).withCapability(config.BarnExtensions),
 		function("wasm_modules", Ambient, builtinWASMModules, 0, 0).withCapability(config.BarnExtensions),
-		function("wasm_load", Ambient, builtinWASMLoad, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
-		function("wasm_unload", Ambient, builtinWASMUnload, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
+		function("wasm_load", Ambient, builtinWASMLoad, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned, SplitSlice).withCapability(config.BarnExtensions),
+		function("wasm_unload", Ambient, builtinWASMUnload, 1, 1, int64(types.TYPE_STR)).withEffect(ImplementationOwned, SplitSlice).withCapability(config.BarnExtensions),
 	}
 }

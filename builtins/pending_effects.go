@@ -21,9 +21,6 @@ func publishOnCommit(ctx *Execution, builtin string, input *task.PendingInput, p
 		if !beginIrreversible(ctx, builtin) {
 			return abortedAttempt()
 		}
-		if ctx.Context != nil {
-			ctx.IrreversibleSideEffect = true
-		}
 		publish()
 		return types.Ok(types.NewInt(0))
 	}

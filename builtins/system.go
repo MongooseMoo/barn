@@ -275,7 +275,6 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 			release()
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 	}
 
 	command := "executables/" + program
@@ -682,7 +681,6 @@ func builtinVerbCacheStats(ctx *Execution, args []types.Value) types.Result {
 	if !beginIrreversible(ctx, "verb_cache_stats") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
 	stats := store.ConsumeVerbCacheStats()
 	statsVals := make([]types.Value, len(stats))
 	for i, v := range stats {
@@ -900,7 +898,7 @@ func builtinShutdown(ctx *Execution, args []types.Value) types.Result {
 		// The host coordinates the gate itself. Mark the attempt before the
 		// callback, which can begin shutdown even when it returns an error.
 		if ctx.Context != nil {
-			ctx.IrreversibleSideEffect = true
+			markIrreversible(ctx)
 		}
 		if err := shutdown(ctx, message, unclean); err != nil {
 			return types.Err(types.E_INVARG)
@@ -938,9 +936,9 @@ func systemDescriptors() []Descriptor {
 		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
 		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
 		function("getenv", Ambient, builtinGetenv, 1, 1, 2).repeatable(),
-		function("read_stdin", Ambient, builtinReadStdin, 0, 0).hidden().withEffect(Irreversible).withCapability(config.ProcessStdin),
+		function("read_stdin", Ambient, builtinReadStdin, 0, 0).hidden().withEffect(Irreversible, HoldGate).withCapability(config.ProcessStdin),
 		spellcheckDescriptor(),
-		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(ImplementationOwned),
+		function("shutdown", Ambient, builtinShutdown, 0, 2, 2, -1).withEffect(ImplementationOwned, HoldGate),
 		function("task_local", Ambient, builtinTaskLocal, 0, 0),
 		function("set_task_local", Ambient, builtinSetTaskLocal, 1, 1, -1),
 		function("task_id", Ambient, builtinTaskID, 0, 0).repeatable(),
@@ -949,15 +947,15 @@ func systemDescriptors() []Descriptor {
 		function("usage", Ambient, builtinUsage, 0, 0),
 		function("malloc_stats", Ambient, builtinMallocStats, 0, 0).plainArityError().withCapability(config.AllocatorStats),
 		function("memory_usage", Ambient, builtinMemoryUsage, 0, 0),
-		function("log_cache_stats", Ambient, builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned),
-		function("exec", Ambient, builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned),
-		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(ImplementationOwned),
+		function("log_cache_stats", Ambient, builtinLogCacheStats, 0, 0).withEffect(ImplementationOwned, HoldGate),
+		function("exec", Ambient, builtinExec, 1, 3, 4, 2, 4).withEffect(ImplementationOwned, SplitSlice),
+		function("server_log", Ambient, builtinServerLog, 1, 2, 2, -1).withEffect(ImplementationOwned, HoldGate),
 		function("server_version", Ambient, builtinServerVersion, 0, 1, -1).repeatable(),
 		function("time", Ambient, builtinTime, 0, 0).repeatable(),
 		function("ftime", Ambient, builtinFtime, 0, 1, 0).repeatable(),
 		function("ctime", Ambient, builtinCtime, 0, 1, 0).repeatable(),
 		function("load_server_options", Ambient, builtinLoadServerOptions, 0, 0),
-		function("verb_cache_stats", Ambient, builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned),
-		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).withEffect(ImplementationOwned),
+		function("verb_cache_stats", Ambient, builtinVerbCacheStats, 0, 0).withEffect(ImplementationOwned, HoldGate),
+		function("reset_max_object", Ambient, builtinResetMaxObject, 0, 0).gated(),
 	}
 }

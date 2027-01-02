@@ -25,7 +25,6 @@ func builtinCoverageStart(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 	ctx.Coverage = recording
-	ctx.IrreversibleSideEffect = true
 	return types.Ok(types.NewInt(0))
 }
 
@@ -51,7 +50,6 @@ func builtinCoverageStop(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 	ctx.Coverage = nil
-	ctx.IrreversibleSideEffect = true
 	return types.Ok(report)
 }
 
@@ -59,7 +57,7 @@ func coverageDescriptors() []Descriptor {
 	// A recording lives outside the task's transaction, so a slice that
 	// started or stopped one cannot be re-run.
 	return []Descriptor{
-		function("coverage_start", Ambient, builtinCoverageStart, 0, 0).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
-		function("coverage_stop", Ambient, builtinCoverageStop, 0, 0).withEffect(ImplementationOwned).withCapability(config.BarnExtensions),
+		function("coverage_start", Ambient, builtinCoverageStart, 0, 0).withEffect(ImplementationOwned, HoldGate).withCapability(config.BarnExtensions),
+		function("coverage_stop", Ambient, builtinCoverageStop, 0, 0).withEffect(ImplementationOwned, HoldGate).withCapability(config.BarnExtensions),
 	}
 }

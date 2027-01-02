@@ -2035,7 +2035,6 @@ func builtinConnectionNameLookup(ctx *Execution, args []types.Value) types.Resul
 		if !beginIrreversible(ctx, "connection_name_lookup") {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 	}
 	return lookup()
 }
@@ -2091,7 +2090,6 @@ func builtinSetConnectionOption(ctx *Execution, args []types.Value) types.Result
 			if !beginIrreversible(ctx, "set_connection_option") {
 				return abortedAttempt()
 			}
-			ctx.IrreversibleSideEffect = true
 			if err := tcp.SetKeepAliveConfig(KeepAliveConfig(value)); err != nil {
 				// A kernel can fail after applying part of a multi-option update.
 				_ = tcp.SetKeepAliveConfig(KeepAliveConfig(previous))
@@ -2263,14 +2261,14 @@ func networkDescriptors() []Descriptor {
 		function("listeners", Ambient, builtinListeners, 0, 1, -1).withCapability(config.Network),
 		function("connected_players", Ambient, builtinConnectedPlayers, 0, 1, -1).repeatable(),
 		function("connection_name", Ambient, builtinConnectionName, 1, 2, 1, 0),
-		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned),
+		function("connection_name_lookup", Ambient, builtinConnectionNameLookup, 1, 2, 1, -1).withEffect(ImplementationOwned, SplitSlice),
 		function("boot_player", Ambient, builtinBootPlayer, 1, 1, 1),
 		function("switch_player", Ambient, builtinSwitchPlayer, 2, 3, 1, 1, argFlag),
 		function("idle_seconds", Ambient, builtinIdleSeconds, 1, 1, 1),
 		function("connected_seconds", Ambient, builtinConnectedSeconds, 1, 1, 1),
 		function("connection_info", Ambient, builtinConnectionInfo, 1, 1, 1),
-		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(ImplementationOwned),
+		function("set_connection_option", Ambient, builtinSetConnectionOption, 3, 3, 1, 2, -1).withEffect(ImplementationOwned, HoldGate),
 		function("connection_option", Ambient, builtinConnectionOption, 2, 2, -1, -1).plainArityError().hidden().withCapability(config.BarnExtensions),
-		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(ImplementationOwned),
+		function("read_http", Ambient, builtinReadHTTP, 1, 2, 2, 1).withEffect(ImplementationOwned, SplitSlice),
 	}
 }

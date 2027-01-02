@@ -26,7 +26,7 @@ func TestIrreversibleBoundaryFlushesEarlierEffects(t *testing.T) {
 				return types.Ok(types.NewInt(0))
 			})
 			boundary := testBuiltinSlot("observe_effect_boundary", 0, 0, nil, &observe)
-			boundary.Effect = builtins.Irreversible
+			boundary.Effect, boundary.Boundary = builtins.Irreversible, builtins.HoldGate
 			rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("queue_test_effect", 0, 0, nil, &queue), boundary)
 			defer rt.Stop()
 			program := compileTestProgram(t, rt.registry, tc.prefix+" queue_test_effect(); observe_effect_boundary(); return 0;")

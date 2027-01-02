@@ -197,7 +197,7 @@ func TestWaifConflictRetriesBeforeIrreversibleEffect(t *testing.T) {
 		return types.Ok(types.NewInt(0))
 	}
 	descriptor := testBuiltinSlot("waif_effect", 0, 0, []int64{}, &effect)
-	descriptor.Effect = builtins.Irreversible
+	descriptor.Effect, descriptor.Boundary = builtins.Irreversible, builtins.HoldGate
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, testBuiltinSlot("waif_interfere", 0, 0, []int64{}, &interfere), descriptor)
 	defer s.Stop()
 	ticks, seconds := foregroundTaskLimits(nil)
