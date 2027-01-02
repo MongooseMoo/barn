@@ -117,6 +117,12 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 						extended = enable
 					}
 				}
+				// The ASCII restrictions and restricted caseless mode
+				// were added after 10.42. Check only the option list,
+				// including flags following a minus or reset.
+				if j < len(pattern) && (pattern[j] == 'a' || pattern[j] == 'r') {
+					return "", nil, &pcreCompileError{pcre2.PCRE2_ERROR_INVALID_AFTER_PARENS_QUERY, uint64(j)}
+				}
 				if j < len(pattern) && pattern[j] == ')' {
 					i = j
 					continue
