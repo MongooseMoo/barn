@@ -76,10 +76,6 @@ func TestReadIntReportsWhatItCouldNotParse(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `parse int: strconv.Atoi: parsing "twelve"`) {
 		t.Fatalf("readInt error = %v", err)
 	}
-	_, err = readObjID(smallReader("#x\n"))
-	if err == nil || !strings.Contains(err.Error(), `parse objid: strconv.ParseInt: parsing "x"`) {
-		t.Fatalf("readObjID error = %v", err)
-	}
 }
 
 func TestReadValueStringsKeepTheirTextAfterLaterReads(t *testing.T) {

@@ -2,8 +2,10 @@ package builtins
 
 import (
 	"cmp"
+	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -31,12 +33,9 @@ func builtinListappend(ctx *Execution, args []types.Value) types.Result {
 		if args[2].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		index = int(args[2].Int())
-		if index < 0 {
-			index = 0
-		} else if index > list.Len() {
-			index = list.Len()
-		}
+		// Toast list.cc insert_or_append adds one to the 64-bit index and
+		// keeps the low 32 bits.
+		index = min(max(int(int32(args[2].Int()+1)), 1), list.Len()+1) - 1
 	}
 
 	// Insert after index
@@ -65,13 +64,9 @@ func builtinListinsert(ctx *Execution, args []types.Value) types.Result {
 		if args[2].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		index = int(args[2].Int())
-		// Clamp to valid range
-		if index <= 0 {
-			index = 1
-		} else if index > list.Len()+1 {
-			index = list.Len() + 1
-		}
+		// Toast list.cc insert_or_append keeps the low 32 bits of the index,
+		// then clamps it to the valid range.
+		index = min(max(int(int32(args[2].Int())), 1), list.Len()+1)
 	}
 
 	// Insert at index (1-based)
@@ -120,7 +115,8 @@ func builtinListset(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	index := int(args[2].Int())
+	// Toast list.cc bf_listset keeps the low 32 bits of the index.
+	index := int(int32(args[2].Int()))
 	if index < 1 || index > list.Len() {
 		return types.Err(types.E_RANGE)
 	}
@@ -128,7 +124,7 @@ func builtinListset(ctx *Execution, args []types.Value) types.Result {
 	result := list.Set(index, value)
 
 	// Check size limit
-	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, args[2], value) != types.E_NONE {
+	if ctx.Session.CheckEditLimitForTask(ctx.Context, list, result, types.NewInt(int64(index)), value) != types.E_NONE {
 		return ctx.spaceResult()
 	}
 
@@ -144,7 +140,12 @@ func builtinSetadd(ctx *Execution, args []types.Value) types.Result {
 
 	// Check if value already exists
 	if setIndex(ctx, list, value) != 0 {
-		return types.Ok(list) // Already present, return unchanged
+		// Toast list.cc bf_setadd checks the returned list whether or not
+		// the value was added.
+		if ctx.Session.CheckListLimitForTask(ctx.Context, list) != types.E_NONE {
+			return ctx.spaceResult()
+		}
+		return types.Ok(list)
 	}
 
 	// Not present, append
@@ -339,6 +340,16 @@ func sortCallback(list, keys types.Value, useKeys, natural, reverse bool) types.
 		}
 	}
 
+	switch keyType {
+	case types.TYPE_INT, types.TYPE_FLOAT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_STR:
+	default:
+		// Toast's VarCompare logs this at every comparison and leaves the
+		// values as they are; once for each call says the same.
+		if n > 1 {
+			slog.Warn("Unknown type in sort compare: " + strconv.Itoa(int(keyType)))
+		}
+	}
+
 	// Keep the small-list insertion sort and its compact index buffer.
 	if n > 12 {
 		switch {
@@ -450,7 +461,7 @@ func sortLess(a, b types.Value, natural bool) bool {
 		}
 		return strcasecmp(a.Str(), bs) < 0
 	default:
-		// Toast's VarCompare logs and returns 0 for unknown types; treat as equal.
+		// Toast's VarCompare returns 0 for other types; treat as equal.
 		return false
 	}
 }

@@ -12,7 +12,7 @@ import (
 // agent-notes/fix-sqlite-toast-parity.md). Three handles give {3, 2, 1}; with
 // a, b, c open, closing b and opening d gives {4, 3, 1}.
 func TestSqliteHandleOrderMatchesToastUnorderedMap(t *testing.T) {
-	var o sqliteHandleOrder
+	var o handleOrder
 	for h := int64(1); h <= 3; h++ {
 		o.insert(h)
 	}
@@ -21,13 +21,20 @@ func TestSqliteHandleOrderMatchesToastUnorderedMap(t *testing.T) {
 	o.insert(4)
 	assertOrder(t, o.list, []int64{4, 3, 1})
 
-	var fresh sqliteHandleOrder
+	var fresh handleOrder
 	for h := int64(1); h <= 15; h++ {
 		fresh.insert(h)
 	}
 	assertOrder(t, fresh.list, []int64{15, 14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 	if fresh.buckets != 29 {
 		t.Fatalf("buckets = %d, want 29", fresh.buckets)
+	}
+	// libstdc++ doubles through 59, 127, 257, 541, 1109, 2357 and 5087.
+	for h := int64(16); h <= 5088; h++ {
+		fresh.insert(h)
+	}
+	if fresh.buckets != 10273 {
+		t.Fatalf("buckets after 5088 handles = %d, want 10273", fresh.buckets)
 	}
 }
 

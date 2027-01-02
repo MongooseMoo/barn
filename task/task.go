@@ -1426,18 +1426,20 @@ const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
 // StartAfter returns the instant a MOO delay of seconds after now ends,
 // mirroring ToastStunt's double_to_start_tv for fork and suspend
 // (tasks.cc:102-112). A delay too long for a time.Duration (about 292 years)
-// is added to now as whole seconds, so it lands in the far future instead of
-// overflowing into the past. Past IndefiniteSuspendStartTime, where Toast's own
-// time_t arithmetic overflows, the result saturates at that sentinel.
+// is added to now as whole seconds, so it lands in the far future. Toast
+// converts NaN, and 2^63 seconds or more, to the least int64, and its sum wraps:
+// such a task is ready at once.
 func StartAfter(now time.Time, seconds float64) time.Time {
 	if seconds < float64(maxDurationSeconds) {
 		return now.Add(time.Duration(seconds * float64(time.Second)))
 	}
-	whole := math.Floor(seconds)
-	if whole >= float64(IndefiniteSuspendStartTime.Unix()-now.Unix()) {
-		return IndefiniteSuspendStartTime
+	if math.IsNaN(seconds) || seconds >= 1<<63 {
+		return time.Unix(now.Unix()+math.MinInt64, 0)
 	}
-	return time.Unix(now.Unix()+int64(whole), int64(now.Nanosecond())+int64((seconds-whole)*float64(time.Second)))
+	// A time.Time holds no second later than this; a later one reads as past.
+	const latest = math.MaxInt64 - 62135596800 - 1
+	whole := math.Floor(seconds)
+	return time.Unix(min(now.Unix()+int64(whole), latest), int64(now.Nanosecond())+int64((seconds-whole)*float64(time.Second)))
 }
 
 // SuspendSeconds suspends this task using MOO duration semantics.
@@ -1545,6 +1547,20 @@ func (t *State) execLabelLocked() string {
 		return t.ExecCommandName + " " + strconv.FormatInt(t.threadHandle, 10)
 	}
 	return t.ExecCommandName
+}
+
+// externalPlaceLocked orders the tasks in Toast's external queues, which
+// queued_tasks() lists after every other task: background threads, newest
+// first, and then exec() (tasks.cc bf_queued_tasks).
+func (t *State) externalPlaceLocked() int64 {
+	const execPlace = 1 << 62
+	switch {
+	case !t.IsExecSuspended || t.ExecCommandName == "":
+		return 0
+	case t.ExecCommandName == ThreadWaitLabel:
+		return execPlace - 1 - t.threadHandle
+	}
+	return execPlace
 }
 
 // SuspendExec installs the cancellation hook and the wait in one transition.
@@ -1947,6 +1963,7 @@ type QueuedTaskEntry struct {
 	Programmer types.ObjID
 	This       types.Value
 	Info       types.Value
+	External   int64 // place among the waits Toast lists after its own queues; zero for any other task
 }
 
 // Resumed returns the entry as it is once a resume() at readyAt is applied to
@@ -1996,6 +2013,7 @@ func (t *State) QueuedTaskSnapshot(programmer *types.ObjID, includeVariables, co
 	if !countOnly {
 		entry.StartTime, entry.Reading, entry.QueueSeq, entry.ID = start, reading, t.QueueSeq, t.ID
 		entry.Info = t.toQueuedTaskInfoLocked(&frame, start, includeVariables)
+		entry.External = t.externalPlaceLocked()
 		if !includeVariables && t.Status == TaskQueued && t.Kind == TaskForked && !t.started {
 			t.forkRow.Store(entry)
 		}

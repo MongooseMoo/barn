@@ -322,6 +322,9 @@ func (p *InputProcessor) restoreLines(connectionID int64, lines []waitingLine, b
 			buffer.reserve(line.Reserved)
 			input.ReleaseBytes, input.ReservedBytes = buffer.release, line.Reserved
 		}
+		if connectionID != 0 && buffer != nil {
+			input.OnRemoved = buffer.enqueued(len(line.Line))
+		}
 		if connectionID == 0 {
 			// Its queue came along, with the options that it had.
 			p.offlineMu.Lock()

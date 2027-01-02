@@ -256,8 +256,6 @@ func getVerbPrototypeFromStore(txn *dbstore.StoreTxn, val types.Value) types.Obj
 		propName = "map_proto"
 	case types.TYPE_ERR:
 		propName = "err_proto"
-	case types.TYPE_BOOL:
-		propName = "bool_proto"
 	default:
 		return types.ObjNothing
 	}

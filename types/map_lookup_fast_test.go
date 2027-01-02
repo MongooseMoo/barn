@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"math"
 	"testing"
 )
 
@@ -96,7 +95,6 @@ func TestMapGetWithCaseKeepsOrdinaryLookupsOutOfTheOrderedTree(t *testing.T) {
 
 func TestMapGetWithCasePreservesExceptionalTreeSearch(t *testing.T) {
 	for _, tc := range []struct{ key, query Value }{
-		{NewFloat(math.NaN()), NewFloat(2)},
 		{NewErr(ErrorCode(-1)), NewErr(E_RANGE)},
 	} {
 		pairs := [][2]Value{{tc.key, NewInt(42)}}

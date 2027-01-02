@@ -286,7 +286,7 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 			if img.flags.Has(FlagInvalid) != w.scalar.flags.Has(FlagInvalid) {
 				w.refsDirty = true
 			}
-			img.flags = w.scalar.flags
+			img.flags, img.playerSince = w.scalar.flags, w.scalar.playerSince
 		}
 		img.scalarVersion = ts
 	}
@@ -735,7 +735,7 @@ func (s *Store) publishObjectImages(writes *writeSet, ts uint64) bool {
 	}
 	for i := range writes.entries {
 		w := &writes.entries[i]
-		if isPlayerImage(w.old) != isPlayerImage(w.img) {
+		if playerSince(w.old) != playerSince(w.img) {
 			s.playersMu.Lock()
 			defer s.playersMu.Unlock()
 			break

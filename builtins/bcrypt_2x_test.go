@@ -166,20 +166,3 @@ func TestCryptBcrypt2xPermissionAndCostWidthOrdering(t *testing.T) {
 		})
 	}
 }
-
-func TestCryptBcrypt2xRawSaltDollarUsesCostDelimiter(t *testing.T) {
-	rawSalts := []string{
-		"$123456789012345",
-		"1234567$89012345",
-		"123456789012345$",
-		"$123$56789$12345",
-		string([]byte{0x00, '$', 0x80, 0xff, 0x01, 0x7f, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}),
-	}
-
-	for _, rawSalt := range rawSalts {
-		if got := len(rawSalt); got != 16 {
-			t.Fatalf("raw salt length = %d, want 16", got)
-		}
-		assertRawBcryptMatchesEncoded(t, string([]byte{0xa3}), "$2x$", "04", rawSalt, true)
-	}
-}

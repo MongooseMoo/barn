@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,48 +92,6 @@ func (h *mooFileHandle) canWrite() bool {
 		return true // read-write mode
 	}
 	return h.mode[0] == 'w' || h.mode[0] == 'a'
-}
-
-func sanitizeFilePath(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("empty path")
-	}
-	// Toast's file_resolve_path strips a leading "/" rather than rejecting it,
-	// rooting the path inside files/ (so "/tmp/foo" → "files/tmp/foo").
-	if len(path) > 0 && path[0] == '/' {
-		path = path[1:]
-	}
-	// Toast's file_verify_path uses Unix semantics: only "/" separates path
-	// components and a backslash is an ordinary filename character. Reject the
-	// same forward-slash traversal patterns Toast rejects, but treat backslash
-	// literally (so "foo\..\bar" is a plain — and almost certainly missing —
-	// filename, yielding E_FILE rather than a traversal rejection).
-	// Reject if it starts with "..".
-	if len(path) > 1 && path[0] == '.' && path[1] == '.' {
-		return "", fmt.Errorf("path traversal disallowed")
-	}
-	// Reject if it contains "/." anywhere (catches "../", "./", and hidden
-	// files like ".hidden").
-	if strings.Contains(path, "/.") {
-		return "", fmt.Errorf("path traversal disallowed")
-	}
-	clean := filepath.Clean(path)
-	// Defense in depth on platforms where "\" is also a path separator
-	// (Windows): ensure the resolved path cannot escape the files/ root even
-	// though we no longer reject backslashes outright.
-	root, err := filepath.Abs("files")
-	if err != nil {
-		return "", err
-	}
-	full, err := filepath.Abs(resolveFilePath(clean))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(root, full)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes files root")
-	}
-	return clean, nil
 }
 
 func resolveFilePath(rel string) string {
@@ -289,18 +246,21 @@ const defaultFileIOMaxFiles = 256
 // one, refused once $server_options.file_io_max_files files are open. The
 // number stays reserved until the open finishes or releaseFileHandle frees it.
 func reserveFileHandle(ctx *Execution) (int64, bool) {
-	limit := int(serverIntOption(ctx, "file_io_max_files", defaultFileIOMaxFiles))
+	limit := serverIntOption(ctx, "file_io_max_files", defaultFileIOMaxFiles)
 	files := &ctx.Session.runtime.files
 	files.mu.Lock()
 	defer files.mu.Unlock()
 	for files.handles[files.nextID] != nil {
 		files.nextID++
 	}
-	if len(files.handles) >= limit {
+	// Toast compares the size_t count with the int option, so a negative option
+	// never refuses.
+	if limit >= 0 && int64(len(files.handles)) >= int64(limit) {
 		return 0, false
 	}
 	id := files.nextID
 	files.handles[id] = &mooFileHandle{id: id}
+	files.order.insert(id)
 	files.nextID++
 	return id, true
 }
@@ -317,6 +277,7 @@ func releaseFileHandle(ctx *Execution, id int64) {
 func releaseFileHandleLocked(ctx *Execution, id int64) {
 	files := &ctx.Session.runtime.files
 	delete(files.handles, id)
+	files.order.erase(id)
 	if len(files.handles) == 0 {
 		files.nextID = 1
 	}
@@ -1185,22 +1146,15 @@ func builtinFileHandles(ctx *Execution, args []types.Value) types.Result {
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	ctx.Session.runtime.files.mu.Lock()
-	if len(ctx.Session.runtime.files.handles) == 0 {
-		ctx.Session.runtime.files.mu.Unlock()
-		return types.Ok(types.NewEmptyList())
-	}
-	ids := make([]int64, 0, len(ctx.Session.runtime.files.handles))
-	for id, h := range ctx.Session.runtime.files.handles {
-		if h.file != nil {
-			ids = append(ids, id)
+	// Toast's unordered_map order (handle_order.go).
+	files := &ctx.Session.runtime.files
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	out := make([]types.Value, 0, len(files.order.list))
+	for _, id := range files.order.list {
+		if files.handles[id].file != nil {
+			out = append(out, types.NewInt(id))
 		}
-	}
-	ctx.Session.runtime.files.mu.Unlock()
-	slices.Sort(ids)
-	out := make([]types.Value, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, types.NewInt(id))
 	}
 	return types.Ok(types.NewList(out))
 }

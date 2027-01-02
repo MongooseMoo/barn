@@ -149,6 +149,10 @@ func (v Value) Bool() bool { return v.n != 0 }
 // IsNaN reports whether a float value is NaN.
 func (v Value) IsNaN() bool { return math.IsNaN(math.Float64frombits(v.n)) }
 
+// IsNaNFloat reports whether v, of any type, is a NaN float. Such a key is
+// stored in a map and listed by it, but no lookup finds it, as on Toast.
+func (v Value) IsNaNFloat() bool { return v.tag == int32(TYPE_FLOAT) && v.IsNaN() }
+
 // IsInf reports whether a float value is +/-Inf.
 func (v Value) IsInf() bool { return math.IsInf(math.Float64frombits(v.n), 0) }
 

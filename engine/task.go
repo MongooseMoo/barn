@@ -18,6 +18,12 @@ type Task struct {
 	launchVerb verbLaunchMetadata
 	machine    *vm.VM
 	catalog    *TaskManager
+	// lease is the key of the task's execution lease once another task has its
+	// number (Runtime.giveUpTaskNumber); zero means the number. errorHook is the
+	// hook the failure of its last run called for. The holder of the lease owns
+	// both.
+	lease     int64
+	errorHook string
 	// rowFinished lets settlement skip the fallback removal after a
 	// successful finish publication, and keeps the task out of queued_tasks()
 	// from then on. The execution lease can end later.

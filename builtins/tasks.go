@@ -77,15 +77,17 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if !visible {
 			continue
 		}
-		if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
-			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
-			if errCode != types.E_NONE || owner != ctx.Programmer {
-				continue
-			}
-		}
 		if countMode {
 			count++
 		} else {
+			if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
+				// Toast lists the task, without the object (anonymizing_var_ref).
+				frame := types.ActivationFrame{ThisValue: snapshot.This}
+				redactAnonymousThis(ctx, &frame)
+				hidden := *snapshot // the entry is shared
+				hidden.Info = snapshot.Info.Set(9, frame.ThisValue)
+				snapshot = &hidden
+			}
 			if place, resumed := resumes[queuedTask.ID]; resumed {
 				// Behind every task already ready at that time.
 				snapshot = snapshot.Resumed(readyAt, math.MaxInt64-int64(len(resumes))+place)
@@ -97,7 +99,8 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(count))
 	}
 	// Toast lists connection readers ahead of the waiting queue, which
-	// enqueue_waiting keeps in ascending start-time order.
+	// enqueue_waiting keeps in ascending start-time order, and the tasks in
+	// exec() or on a background thread last.
 	slices.SortFunc(snapshots, func(a, b *task.QueuedTaskEntry) int {
 		if a.Reading != b.Reading {
 			if a.Reading {
@@ -105,7 +108,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 			}
 			return 1
 		}
-		return cmp.Or(a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.External, b.External), a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
 	})
 
 	result := make([]types.Value, len(snapshots))
@@ -115,6 +118,9 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 
 	return types.Ok(types.NewList(result))
 }
+
+// taskIDArg is the task number v names: Toast reads it into a C int.
+func taskIDArg(v types.Value) int64 { return int64(int32(v.Int())) }
 
 // liveTaskRow reads task id's store row through the calling task's
 // transaction, reporting whether it names a live task.
@@ -131,7 +137,7 @@ func liveTaskRow(ctx *Execution, id int64) (dbstore.TaskRow, bool) {
 // runtime stops the task once that commits (tasks.cc kill_task). Requires
 // permission: must be task owner or wizard.
 func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// The current task ends at its normal publication boundary, without
 	// delivering a MOO exception or canceling the slice's prior writes.
@@ -223,7 +229,7 @@ func enqueueSuspended(ctx *Execution, seconds float64) types.Result {
 // value it replaces. It stages the task's row; the runtime readies the task
 // once that commits.
 func builtinResume(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// Get the value to pass to the resumed task
 	value := types.NewInt(0)
@@ -516,7 +522,7 @@ func builtinRaise(ctx *Execution, args []types.Value) types.Result {
 // Returns the call stack for a suspended task
 // Each frame is a map with keys: this, verb, programmer, verb_loc, player, line_number
 func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// task_stack on the currently running task is invalid (task must be suspended)
 	if taskID == ctx.TaskID {
@@ -682,7 +688,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			}
 		}
 		if cm := hostOf(ctx).ConnManager; cm != nil {
-			for _, p := range cm.ConnectedPlayers(true) {
+			for _, p := range connectedPlayers(ctx, cm, true) {
 				add(p)
 			}
 		}
@@ -725,6 +731,9 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		if reader := mgr.FindReadingTaskState(target); reader != nil {
 			readerID = reader.ID
 		}
+	}
+	if readerID != 0 && killStaged(ctx, readerID) {
+		readerID, parsing = 0, false
 	}
 	var backgroundUsage int64
 	var activeBackground bool
@@ -801,6 +810,15 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 	return (ctx.Task != nil && t == ctx.Task) || (ctx.Context != nil && ctx.TaskID != 0 && t.ID == ctx.TaskID)
 }
 
+// killStaged reports whether this slice has killed the task and not committed.
+func killStaged(ctx *Execution, id int64) bool {
+	if ctx.StoreTxn == nil {
+		return false
+	}
+	row, staged := ctx.StoreTxn.StagedTaskRow(id)
+	return staged && !row.Live()
+}
+
 func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID, visit func(types.ObjID)) {
 	for _, t := range tasks.GetQueuedTasks(player) {
 		if isCallingTask(ctx, t) || t.WaitsOffQueue() {
@@ -810,10 +828,8 @@ func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID
 		if !matches {
 			continue
 		}
-		if ctx.StoreTxn != nil {
-			if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue
-			}
+		if killStaged(ctx, t.ID) {
+			continue
 		}
 		visit(entry.Programmer)
 	}

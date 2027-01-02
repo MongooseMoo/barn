@@ -331,10 +331,10 @@ func (tx *StoreTxn) numberedChildrenView(objID types.ObjID) (*Object, types.Erro
 	return obj, types.E_NONE
 }
 
-// Ancestors returns objID's ancestors in breadth-first parent order, resolving each hop
+// Ancestors returns objID's ancestors in depth-first parent order, resolving each hop
 // through the txn (read-your-writes) so a chain built by this task's own decentralized
 // creates is visible before commit. An invalid start object is E_INVIND; an ancestor
-// that is invalid is still listed but not descended through.
+// that is invalid is left out.
 func (tx *StoreTxn) Ancestors(objID types.ObjID, includeSelf bool) ([]types.ObjID, types.ErrorCode) {
 	var inline [ancestorWalkInline]types.ObjID
 	ids, ec := tx.walkHierarchy(&inline, objID, includeSelf, false)
@@ -439,40 +439,49 @@ func (tx *StoreTxn) walkHierarchy(inline *[ancestorWalkInline]types.ObjID, objID
 	if includeSelf {
 		result = append(result, objID)
 	}
-	// The result also serves as the queue. Deduplicating on insertion keeps
-	// the first breadth-first encounter of each ID, including dangling edges.
-	for head := len(result); ; head++ {
-		if validLiveObject(current) {
-			edges := current.parents
-			if descendants {
-				tx.markObjectRelationshipRead(currentID, current)
-				edges = current.children.ids()
-			} else {
-				tx.markObjectParentsRead(currentID, current)
+	// Toast lists each object at its first depth-first encounter and leaves
+	// out invalid ones (db_objects.cc DEFUNC). The stack holds the edges still
+	// to follow, the next one last.
+	var stackInline [ancestorWalkInline]types.ObjID
+	stack := stackInline[:0]
+	for {
+		edges := current.parents
+		if descendants {
+			tx.markObjectRelationshipRead(currentID, current)
+			edges = current.children.ids()
+		} else {
+			tx.markObjectParentsRead(currentID, current)
+		}
+		for _, id := range slices.Backward(edges) {
+			stack = append(stack, id)
+		}
+		for current = nil; current == nil; {
+			if len(stack) == 0 {
+				return result, types.E_NONE
 			}
-			for _, id := range edges {
-				if seen == nil && len(result) == len(inline) {
-					seen = make(map[types.ObjID]struct{}, len(result))
-					for _, queued := range result {
-						seen[queued] = struct{}{}
-					}
-				}
-				if seen != nil {
-					if _, exists := seen[id]; exists {
-						continue
-					}
-					seen[id] = struct{}{}
-				} else if slices.Contains(result, id) {
+			currentID = stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen != nil {
+				if _, exists := seen[currentID]; exists {
 					continue
 				}
-				result = append(result, id)
+			} else if slices.Contains(result, currentID) {
+				continue
+			}
+			if next := tx.object(currentID); validLiveObject(next) {
+				current = next
 			}
 		}
-		if head == len(result) {
-			return result, types.E_NONE
+		if seen == nil && len(result) == len(inline) {
+			seen = make(map[types.ObjID]struct{}, 2*len(result))
+			for _, listed := range result {
+				seen[listed] = struct{}{}
+			}
 		}
-		currentID = result[head]
-		current = tx.object(currentID)
+		if seen != nil {
+			seen[currentID] = struct{}{}
+		}
+		result = append(result, currentID)
 	}
 }
 

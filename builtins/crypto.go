@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"math"
@@ -18,6 +19,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 
 	cryptbcrypt "github.com/go-crypt/x/bcrypt"
+	cryptkdf "github.com/go-crypt/x/crypt"
 	//lint:ignore SA1019 RIPEMD-160 is required for string_hash compatibility with Toast.
 	"golang.org/x/crypto/ripemd160"
 )
@@ -379,6 +381,22 @@ func decodeBinaryString(s string) ([]byte, bool) {
 	return appendDecodedBinary(nil, s)
 }
 
+// decodeDigestInput decodes an argument of the binary hash and HMAC builtins.
+// Toast decodes it into a stream bounded by max_string_concat, so a bad escape
+// counts only when it comes before the limit is passed.
+func decodeDigestInput(ctx *Execution, scratch []byte, s string) ([]byte, types.Result) {
+	decoded, invalid := appendDecodedBinary(scratch, s)
+	if ctx.Session.CheckStringLengthForTask(ctx.Context, len(decoded)) != types.E_NONE {
+		return nil, ctx.spaceResult()
+	}
+	if invalid {
+		return nil, types.Err(types.E_INVARG)
+	}
+	return decoded, types.Result{}
+}
+
+// appendDecodedBinary appends the bytes of s to result. On a bad escape it
+// returns the bytes before it and true.
 func appendDecodedBinary(result []byte, s string) ([]byte, bool) {
 	for {
 		escape := strings.IndexByte(s, '~')
@@ -386,12 +404,12 @@ func appendDecodedBinary(result []byte, s string) ([]byte, bool) {
 			return append(result, s...), false
 		}
 		if len(s)-escape < 3 {
-			return nil, true
+			return append(result, s[:escape]...), true
 		}
 		hi := hexValue(s[escape+1])
 		lo := hexValue(s[escape+2])
 		if hi < 0 || lo < 0 {
-			return nil, true
+			return append(result, s[:escape]...), true
 		}
 		if cap(result)-len(result) < len(s) {
 			result = slices.Grow(result, len(s))
@@ -416,53 +434,102 @@ func hexValue(c byte) int {
 	}
 }
 
-// builtinCrypt hashes a string (simple placeholder)
+// parseCryptPrefix mirrors Toast's parse_prefix (crypto.cc), which salt() and
+// crypt() share. method is the "$1$", "$5$", "$6$", "$2a$", "$2x$" or "$2y$"
+// prefix, or "" for a prefix Toast does not interpret. count is the explicit
+// strength, 0 when none was given.
+func parseCryptPrefix(prefix string) (method string, count int, ok bool) {
+	if len(prefix) >= 3 && (prefix[1] == '1' || prefix[1] == '5' || prefix[1] == '6') {
+		method = prefix[:3]
+		if method[0] != '$' || method[2] != '$' {
+			return "", 0, false
+		}
+		end := strings.LastIndexByte(prefix, '$')
+		if method == "$1$" || end == 2 {
+			return method, 0, true
+		}
+		digits, found := strings.CutPrefix(prefix[3:end], "rounds=")
+		count, ok = parseCryptCount(digits, shaCryptRoundsMin, shaCryptRoundsMax)
+		return method, count, found && ok
+	}
+	if len(prefix) >= 4 && isToastBcryptMethod(prefix[:4]) {
+		method = prefix[:4]
+		end := strings.LastIndexByte(prefix, '$')
+		if end == 3 {
+			return method, 0, true
+		}
+		count, ok = parseCryptCount(prefix[4:end], 4, 31)
+		return method, count, len(prefix) >= 7 && ok
+	}
+	return "", 0, true
+}
+
+// isToastBcryptMethod reports the bcrypt prefixes Toast hashes itself. It
+// leaves "$2b$" to the system's crypt().
+func isToastBcryptMethod(method string) bool {
+	return method == "$2a$" || method == "$2x$" || method == "$2y$"
+}
+
+// parseCryptCount reads all of s as C's strtol does, allowing leading space
+// and a sign, and checks the range.
+func parseCryptCount(s string, minimum, maximum int64) (int, bool) {
+	n, err := strconv.ParseInt(strings.TrimLeft(s, " \t\n\v\f\r"), 10, 64)
+	if err != nil || n < minimum || n > maximum {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// builtinCrypt hashes a password.
 // crypt(str [, salt]) -> str
-// Implements Unix crypt-style password hashing with support for:
-// - MD5 ($1$)
-// - SHA256 ($5$)
-// - SHA512 ($6$)
-// - bcrypt ($2a$, $2x$, $2y$)
+// The salt selects the method: two characters for DES, or one of the prefixes
+// $1$, $5$, $6$, $sha1$, $2a$, $2b$, $2x$ and $2y$.
 func builtinCrypt(ctx *Execution, args []types.Value) types.Result {
-	str := args[0]
-	ok := str.Type() == types.TYPE_STR
-	if !ok {
+	if args[0].Type() != types.TYPE_STR {
 		return types.Err(types.E_TYPE)
 	}
+	password := args[0].Str()
 
-	password := str.Str()
-
-	// Salt is optional - generate random if not provided
 	salt := ""
 	if len(args) == 2 {
-		saltVal := args[1]
-		ok := saltVal.Type() == types.TYPE_STR
-		if !ok {
+		if args[1].Type() != types.TYPE_STR {
 			return types.Err(types.E_TYPE)
 		}
-		salt = saltVal.Str()
+		salt = args[1].Str()
 	}
-	if (strings.HasPrefix(salt, "$5$") || strings.HasPrefix(salt, "$6$")) && strings.HasSuffix(salt, "$") {
-		return types.Err(types.E_INVARG)
+	if len(salt) < 2 {
+		salt = randomDESSalt()
 	}
 
-	// Determine algorithm from salt prefix
-	bcryptCost, shaRounds, errCode := cryptWork(salt)
-	if errCode != types.E_NONE {
-		return types.Err(errCode)
+	method, count, ok := parseCryptPrefix(salt)
+	if !ok {
+		return types.Raise(types.NewErr(types.E_INVARG), "Invalid salt", types.NewStr(salt))
 	}
+	bcrypt := isToastBcryptMethod(method)
+	if !ctx.IsWizard() && ((bcrypt && count != 5) || (!bcrypt && count != 0)) {
+		return types.Raise(types.NewErr(types.E_PERM), "Cannot specify non-default strength", types.NewInt(int64(count)))
+	}
+
+	bcryptCost, rounds, hash := planCrypt(password, salt, bcrypt)
+	if hash == nil {
+		if bcrypt {
+			return types.Err(types.E_INVARG)
+		}
+		return types.Ok(types.NewStr(cryptFailureToken(salt)))
+	}
+
 	maxBcryptCost, maxSHARounds := ctx.Session.GetCryptWorkLimits()
 	if pending := pendingServerOptions(ctx.Context); pending != nil {
 		maxBcryptCost = pending.MaxCryptBcryptCost
 		maxSHARounds = pending.MaxCryptSHARounds
 	}
-	if bcryptCost > maxBcryptCost || shaRounds > maxSHARounds {
+	if bcryptCost > maxBcryptCost || rounds > maxSHARounds {
 		return types.Err(types.E_QUOTA)
 	}
 	// Charge work before starting it. One tick represents 1,000 SHA rounds or
 	// one bcrypt cost-4 work unit, so expensive hashes participate in the
 	// task's existing tick budget instead of hiding behind a single opcode.
-	workTicks := int64((shaRounds + 999) / 1000)
+	workTicks := int64((rounds + 999) / 1000)
 	if bcryptCost >= 4 {
 		workTicks = int64(1) << (bcryptCost - 4)
 	}
@@ -470,102 +537,74 @@ func builtinCrypt(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 
-	result, errCode := cryptPasswordWithPerm(password, salt, ctx.IsWizard())
-	if errCode != 0 {
-		return types.Err(errCode)
+	result, err := hash(password, salt)
+	if err != nil {
+		return types.Err(types.E_INVARG)
 	}
 	return types.Ok(types.NewStr(result))
 }
 
-// cryptWork returns the caller-controlled work factor encoded in salt.
-func cryptWork(salt string) (bcryptCost, shaRounds int, errCode types.ErrorCode) {
-	if strings.HasPrefix(salt, "$2a$") || strings.HasPrefix(salt, "$2x$") || strings.HasPrefix(salt, "$2y$") {
-		cost, err := parseBcryptPrefixCost(salt)
+// cryptMaxPassword is libxcrypt's CRYPT_MAX_PASSPHRASE_SIZE: its crypt()
+// refuses a password this long or longer.
+const cryptMaxPassword = 512
+
+// planCrypt checks salt completely and returns the work its hash costs and the
+// function that computes it, or a nil function when the method refuses the
+// password or salt or Barn has no implementation of it. toastBcrypt marks the
+// methods Toast hashes itself, without the checks of the system's crypt().
+func planCrypt(password, salt string, toastBcrypt bool) (bcryptCost, rounds int, hash func(password, salt string) (string, error)) {
+	if !toastBcrypt && (len(password) >= cryptMaxPassword || hasBadCryptSaltChar(salt)) {
+		return 0, 0, nil
+	}
+	switch {
+	case toastBcrypt || strings.HasPrefix(salt, "$2b$"):
+		cost, _, err := parseBcryptSalt(salt)
 		if err != nil {
-			return 0, 0, types.E_INVARG
+			return 0, 0, nil
 		}
-		return cost, 0, types.E_NONE
+		return cost, 0, cryptBcrypt
+	case strings.HasPrefix(salt, "$5$"), strings.HasPrefix(salt, "$6$"):
+		_, rounds, _, err := parseSHACryptSalt(salt)
+		if err != nil {
+			return 0, 0, nil
+		}
+		if salt[1] == '5' {
+			return 0, rounds, cryptSHA256
+		}
+		return 0, rounds, cryptSHA512
+	case strings.HasPrefix(salt, "$sha1$"):
+		_, rounds, err := parseSHA1CryptSalt(salt)
+		if err != nil {
+			return 0, 0, nil
+		}
+		return 0, rounds, cryptSHA1
+	case strings.HasPrefix(salt, "$1$"):
+		return 0, 0, cryptMD5
+	case len(salt) >= 2 && isCryptB64(salt[0]) && isCryptB64(salt[1]):
+		return 0, 0, cryptDES
 	}
-	if strings.HasPrefix(salt, "$5$") {
-		_, rounds, _ := parseCryptSalt(salt, "$5$", true, shaCryptSaltLenMax)
-		return 0, rounds, types.E_NONE
-	}
-	if strings.HasPrefix(salt, "$6$") {
-		_, rounds, _ := parseCryptSalt(salt, "$6$", true, shaCryptSaltLenMax)
-		return 0, rounds, types.E_NONE
-	}
-	return 0, 0, types.E_NONE
+	return 0, 0, nil
 }
 
-// cryptPasswordWithPerm implements crypt with algorithm detection and permission checking
-func cryptPasswordWithPerm(password, salt string, isWizard bool) (string, types.ErrorCode) {
-	// Parse algorithm and parameters from salt
-	if strings.HasPrefix(salt, "$2a$") || strings.HasPrefix(salt, "$2x$") || strings.HasPrefix(salt, "$2y$") {
-		// bcrypt - first validate cost range, then check permissions
-		cost, err := parseBcryptPrefixCost(salt)
-		if err != nil {
-			return "", types.E_INVARG
+// hasBadCryptSaltChar mirrors libxcrypt's check_badsalt_chars.
+func hasBadCryptSaltChar(salt string) bool {
+	for i := range len(salt) {
+		if c := salt[i]; c <= ' ' || c >= 0x7f || strings.IndexByte("!*:;\\", c) >= 0 {
+			return true
 		}
-		// Non-wizards can only use Toast's default cost after validation.
-		if !isWizard && cost != 5 {
-			return "", types.E_PERM
-		}
-		result, err := cryptBcrypt(password, salt)
-		if err != nil {
-			return "", types.E_INVARG
-		}
-		return result, 0
-	} else if strings.HasPrefix(salt, "$6$") {
-		// SHA512 - non-wizards cannot use custom rounds
-		if !isWizard && strings.HasPrefix(salt, "$6$rounds=") {
-			return "", types.E_PERM
-		}
-		result, err := cryptSHA512(password, salt)
-		if err != nil {
-			return "", types.E_INVARG
-		}
-		return result, 0
-	} else if strings.HasPrefix(salt, "$5$") {
-		// SHA256 - non-wizards cannot use custom rounds
-		if !isWizard && strings.HasPrefix(salt, "$5$rounds=") {
-			return "", types.E_PERM
-		}
-		result, err := cryptSHA256(password, salt)
-		if err != nil {
-			return "", types.E_INVARG
-		}
-		return result, 0
-	} else if strings.HasPrefix(salt, "$1$") {
-		// MD5
-		result, err := cryptMD5(password, salt)
-		if err != nil {
-			return "", types.E_INVARG
-		}
-		return result, 0
-	} else if salt == "" || !strings.HasPrefix(salt, "$") {
-		// Default to traditional Unix DES crypt
-		result, err := cryptDES(password, salt)
-		if err != nil {
-			return "", types.E_INVARG
-		}
-		return result, 0
 	}
-	// A "$tag$..." salt whose tag is not a recognized algorithm is rejected by
-	// glibc crypt, which returns the failure marker "*0" (matching Toast).
-	if strings.HasPrefix(salt, "$") {
-		return "*0", 0
-	}
-	// Non-"$" salts with characters outside the canonical DES alphabet fall
-	// through to traditional crypt, which keeps the original two leading
-	// characters in the output (matching Toast).
-	result, err := cryptDESUnknownPrefix(password, salt)
-	if err != nil {
-		return "", types.E_INVARG
-	}
-	return result, 0
+	return false
 }
 
-// cryptPassword implements crypt with algorithm detection from salt (legacy, no perm check)
+// cryptFailureToken is what the system's crypt() returns instead of a hash. It
+// never equals the salt, so a stored "*0" cannot match.
+func cryptFailureToken(salt string) string {
+	if strings.HasPrefix(salt, "*0") {
+		return "*1"
+	}
+	return "*0"
+}
+
 // ----------------------------------------------------------------------------
 // Standard Unix crypt(3) password hashing: md5crypt ($1$), sha256crypt ($5$),
 // sha512crypt ($6$).
@@ -576,8 +615,8 @@ func cryptPasswordWithPerm(password, salt string, isWizard bool) (string, types.
 // Ulrich Drepper's SHA-crypt specification (http://www.akkadia.org/drepper/
 // SHA-crypt.txt); md5crypt follows Poul-Henning Kamp's FreeBSD MD5-crypt.
 //
-// The rounds= parameter is HONORED, with clamping ONLY as the spec defines
-// (1000..999999999, default 5000) -- never a silent 1000 cap.  The algorithm
+// The rounds= parameter is honored within 1000..999999999 (default 5000);
+// libxcrypt, which Toast uses, refuses any other value.  The algorithm
 // and the GNU base64 output ordering are ported from the well-known pure-Go
 // implementation github.com/GehirnInc/crypt (BSD-licensed), which is verified
 // against the published Drepper/glibc known-answer vectors.
@@ -594,6 +633,8 @@ const (
 // cryptB64Alphabet is the GNU/crypt base64 alphabet used by md5crypt and
 // SHA-crypt (note: starts with "./", differs from standard base64).
 const cryptB64Alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+func isCryptB64(c byte) bool { return strings.IndexByte(cryptB64Alphabet, c) >= 0 }
 
 // cryptBase64_24Bit encodes bytes using the crypt-specific base64 variant that
 // processes up to 3 bytes at a time in little-endian 6-bit groups, emitting no
@@ -643,49 +684,34 @@ func cryptRepeatBytes(input []byte, length int) []byte {
 	return out
 }
 
-// parseCryptSalt parses a "$<id>$[rounds=N$]salt" prefix.  It returns the salt
-// (truncated to saltLenMax, terminated at the next '$'), the effective rounds
-// (clamped to [shaCryptRoundsMin, shaCryptRoundsMax]), and whether a rounds=
-// parameter was explicitly present.  hasRounds controls whether the rounds=
-// parameter is recognized (md5crypt has no rounds).
-func parseCryptSalt(salt, magic string, hasRounds bool, saltLenMax int) (saltValue string, rounds int, roundsGiven bool) {
+// parseSHACryptSalt parses "$5$[rounds=N$]salt" or "$6$[rounds=N$]salt" as
+// libxcrypt does: a salt that starts with "rounds=" must continue with a number
+// in range, without a leading zero or sign, and a '$'.
+func parseSHACryptSalt(salt string) (saltValue string, rounds int, roundsGiven bool, err error) {
+	rest := salt[3:]
 	rounds = shaCryptRoundsDefault
-	rest := strings.TrimPrefix(salt, magic)
-	if hasRounds && strings.HasPrefix(rest, "rounds=") {
-		afterEq := rest[len("rounds="):]
-		if dollar := strings.IndexByte(afterEq, '$'); dollar >= 0 {
-			if n, err := strconv.Atoi(afterEq[:dollar]); err == nil {
-				rounds = n
-				if rounds < shaCryptRoundsMin {
-					rounds = shaCryptRoundsMin
-				}
-				if rounds > shaCryptRoundsMax {
-					rounds = shaCryptRoundsMax
-				}
-				roundsGiven = true
-				rest = afterEq[dollar+1:]
-			}
+	if after, found := strings.CutPrefix(rest, "rounds="); found {
+		digits, value, terminated := strings.Cut(after, "$")
+		n, err := strconv.ParseUint(digits, 10, 64)
+		if !terminated || err != nil || digits[0] == '0' || n < shaCryptRoundsMin || n > shaCryptRoundsMax {
+			return "", 0, false, fmt.Errorf("invalid rounds")
 		}
+		rest, rounds, roundsGiven = value, int(n), true
 	}
-	// Salt ends at the next '$' (the hash separator) if present.
-	if dollar := strings.IndexByte(rest, '$'); dollar >= 0 {
-		rest = rest[:dollar]
-	}
-	if len(rest) > saltLenMax {
-		rest = rest[:saltLenMax]
-	}
-	return rest, rounds, roundsGiven
+	return cryptSaltValue(rest, shaCryptSaltLenMax), rounds, roundsGiven, nil
+}
+
+// cryptSaltValue ends the salt at the next '$' (the hash separator) and cuts it
+// to the longest salt the method uses.
+func cryptSaltValue(rest string, maxLen int) string {
+	value, _, _ := strings.Cut(rest, "$")
+	return value[:min(len(value), maxLen)]
 }
 
 // cryptMD5 implements Poul-Henning Kamp's MD5-crypt ($1$), the algorithm used
 // by glibc crypt(3) for the "$1$" prefix.
 func cryptMD5(password, salt string) (string, error) {
-	// A random salt is only synthesized when no salt argument was supplied at
-	// all; "$1$$" is a deliberately EMPTY salt (matches glibc crypt(3)).
-	if salt == "" {
-		salt = "$1$" + generateRandomSalt(md5CryptSaltLenMax)
-	}
-	saltValue, _, _ := parseCryptSalt(salt, "$1$", false, md5CryptSaltLenMax)
+	saltValue := cryptSaltValue(salt[len("$1$"):], md5CryptSaltLenMax)
 	key := []byte(password)
 	saltB := []byte(saltValue)
 	keyLen := len(key)
@@ -746,13 +772,13 @@ func cryptMD5(password, salt string) (string, error) {
 }
 
 // cryptSHA256 implements Ulrich Drepper's sha256crypt ($5$), the algorithm used
-// by glibc crypt(3) for the "$5$" prefix.  rounds= is honored (clamped only to
-// the spec range 1000..999999999, default 5000).
+// by glibc crypt(3) for the "$5$" prefix.  rounds= is honored within
+// 1000..999999999 (default 5000).
 func cryptSHA256(password, salt string) (string, error) {
-	if salt == "" {
-		salt = "$5$" + generateRandomSalt(shaCryptSaltLenMax)
+	saltValue, rounds, roundsGiven, err := parseSHACryptSalt(salt)
+	if err != nil {
+		return "", err
 	}
-	saltValue, rounds, roundsGiven := parseCryptSalt(salt, "$5$", true, shaCryptSaltLenMax)
 	sumA := shaCryptDigest(sha256.New, []byte(password), []byte(saltValue), rounds)
 	ordered := []byte{
 		sumA[20], sumA[10], sumA[0],
@@ -771,13 +797,13 @@ func cryptSHA256(password, salt string) (string, error) {
 }
 
 // cryptSHA512 implements Ulrich Drepper's sha512crypt ($6$), the algorithm used
-// by glibc crypt(3) for the "$6$" prefix.  rounds= is honored (clamped only to
-// the spec range 1000..999999999, default 5000).
+// by glibc crypt(3) for the "$6$" prefix.  rounds= is honored within
+// 1000..999999999 (default 5000).
 func cryptSHA512(password, salt string) (string, error) {
-	if salt == "" {
-		salt = "$6$" + generateRandomSalt(shaCryptSaltLenMax)
+	saltValue, rounds, roundsGiven, err := parseSHACryptSalt(salt)
+	if err != nil {
+		return "", err
 	}
-	saltValue, rounds, roundsGiven := parseCryptSalt(salt, "$6$", true, shaCryptSaltLenMax)
 	sumA := shaCryptDigest(sha512.New, []byte(password), []byte(saltValue), rounds)
 	ordered := []byte{
 		sumA[42], sumA[21], sumA[0],
@@ -889,29 +915,38 @@ func shaCryptDigest(newHash func() hash.Hash, key, saltB []byte, rounds int) []b
 	return sumA
 }
 
-func parseBcryptPrefixCost(salt string) (int, error) {
-	separator := strings.IndexByte(salt[4:], '$')
-	if separator < 0 {
-		return 0, nil
+// cryptSHA1 is NetBSD's sha1crypt, "$sha1$<rounds>$<salt>".
+func cryptSHA1(password, salt string) (string, error) {
+	saltValue, rounds, err := parseSHA1CryptSalt(salt)
+	if err != nil || uint64(rounds) > math.MaxUint32 {
+		return "", fmt.Errorf("invalid sha1crypt salt")
 	}
-	separator += 4
-	if len(salt) < 7 || separator == 4 {
-		return 0, fmt.Errorf("invalid bcrypt cost")
+	key := cryptkdf.KeySHA1Crypt([]byte(password), []byte(saltValue), uint32(rounds))
+	return fmt.Sprintf("$sha1$%d$%s$%s", rounds, saltValue, key), nil
+}
+
+// parseSHA1CryptSalt reads the rounds as C's strtoul does: nothing is 0, a sign
+// is allowed, and a negative or oversized number is a huge one.
+func parseSHA1CryptSalt(salt string) (saltValue string, rounds int, err error) {
+	digits, rest, found := strings.Cut(strings.TrimPrefix(salt, "$sha1$"), "$")
+	saltValue, _, _ = strings.Cut(rest, "$")
+	for i := range len(saltValue) {
+		found = found && isCryptB64(saltValue[i])
 	}
-	costToken := salt[4:separator]
-	for _, digit := range costToken {
-		if digit < '0' || digit > '9' {
-			return 0, fmt.Errorf("invalid bcrypt cost")
-		}
+	if !found || saltValue == "" {
+		return "", 0, fmt.Errorf("invalid sha1crypt salt")
 	}
-	cost, err := strconv.Atoi(costToken)
-	if err != nil {
-		return 0, fmt.Errorf("invalid bcrypt cost")
+	if digits == "" {
+		return saltValue, 0, nil
 	}
-	if cost < 4 || cost > 31 {
-		return 0, fmt.Errorf("invalid bcrypt cost: must be 4-31")
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if errors.Is(err, strconv.ErrSyntax) {
+		return "", 0, err
 	}
-	return cost, nil
+	if err != nil || n < 0 {
+		return saltValue, math.MaxInt, nil
+	}
+	return saltValue, int(n), nil
 }
 
 func parseBcryptCost(salt string) (int, error) {
@@ -926,37 +961,30 @@ func parseBcryptCost(salt string) (int, error) {
 	return cost, nil
 }
 
-// cryptBcrypt implements bcrypt ($2a$, $2x$, $2y$)
-func cryptBcrypt(password, salt string) (string, error) {
-	// bcrypt format: $2a$NN$<salt>
-	// Salt can be either 16 raw bytes or 22 base64-encoded chars
-	if len(salt) < 7 {
-		return "", fmt.Errorf("invalid bcrypt salt: too short")
+// parseBcryptSalt parses "$2a$NN$" and the 22 characters that encode the 16 salt
+// bytes; anything after them is ignored.
+func parseBcryptSalt(salt string) (cost int, rawSalt []byte, err error) {
+	cost, err = parseBcryptCost(salt)
+	if err != nil {
+		return 0, nil, err
 	}
-	prefix := salt[:4]
+	if len(salt) < 7+22 {
+		return 0, nil, fmt.Errorf("invalid bcrypt salt: too short")
+	}
+	rawSalt, err = cryptbcrypt.Base64Decode([]byte(salt[7 : 7+22]))
+	if err != nil || len(rawSalt) != 16 {
+		return 0, nil, fmt.Errorf("invalid bcrypt salt")
+	}
+	return cost, rawSalt, nil
+}
 
-	cost, err := parseBcryptCost(salt)
+// cryptBcrypt implements bcrypt ($2a$, $2b$, $2x$, $2y$)
+func cryptBcrypt(password, salt string) (string, error) {
+	cost, rawSalt, err := parseBcryptSalt(salt)
 	if err != nil {
 		return "", err
 	}
-
-	// Salt portion - can be 16 raw bytes or 22 base64 chars
-	saltPortion := salt[7:]
-	var saltEncoded string
-	if len(saltPortion) == 16 {
-		// Raw 16 bytes - encode to 22 base64 chars
-		saltEncoded = bcryptBase64Encode([]byte(saltPortion))
-	} else if len(saltPortion) >= 22 {
-		// Already encoded
-		saltEncoded = saltPortion[:22]
-	} else {
-		return "", fmt.Errorf("invalid bcrypt salt: salt must be 16 or 22 characters")
-	}
-
-	rawSalt, err := cryptbcrypt.Base64Decode([]byte(saltEncoded))
-	if err != nil || len(rawSalt) != 16 {
-		return "", fmt.Errorf("invalid bcrypt salt")
-	}
+	prefix := salt[:4]
 
 	key := []byte(password)
 	if prefix == "$2x$" {
@@ -967,84 +995,27 @@ func cryptBcrypt(password, salt string) (string, error) {
 		return "", err
 	}
 
-	hashStr := string(hash)
-	// GenerateFromPasswordSalt emits $2a$. The 2y corrected variant differs
-	// only in its marker; 2x uses the historical schedule synthesized above.
-	if (prefix == "$2x$" || prefix == "$2y$") && strings.HasPrefix(hashStr, "$2a$") {
-		hashStr = prefix + hashStr[4:]
-	}
-	return hashStr, nil
+	// GenerateFromPasswordSalt emits $2a$. The other corrected variants differ
+	// only in the marker; 2x uses the historical schedule synthesized above.
+	return prefix + string(hash[4:]), nil
 }
 
-// cryptDES implements traditional Unix DES crypt
-// Produces a 13-character result: 2-char salt + 11-char hash
-// On Unix: uses system crypt(3) for compatibility with ToastStunt
-// On Windows: returns error (matches ToastStunt behavior)
+// cryptDES implements traditional Unix DES crypt: the two salt characters and 11
+// characters of hash. Only the first 8 bytes of the password count.
 func cryptDES(password, salt string) (string, error) {
-	const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-	// Generate or validate salt (first 2 characters)
-	var saltChars string
-	if len(salt) >= 2 {
-		saltChars = salt[:2]
-	} else {
-		// Generate random 2-character salt
-		saltBytes := make([]byte, 2)
-		rand.Read(saltBytes)
-		saltChars = string([]byte{alphabet[int(saltBytes[0])%64], alphabet[int(saltBytes[1])%64]})
-	}
-
-	// Use platform-specific implementation
-	// On Unix: calls system crypt(3)
-	// On Windows: returns error
-	return cryptDESPlatform(password, saltChars)
+	return cryptDESPlatform(password, salt[:2])
 }
 
-// cryptDESUnknownPrefix handles crypt fallback for unknown "$"-prefixed salts.
-// Compatibility behavior keeps the original two salt characters in output while
-// normalizing them for hashing.
-func cryptDESUnknownPrefix(password, salt string) (string, error) {
-	if len(salt) < 2 {
-		return cryptDES(password, salt)
+// randomDESSalt is the salt crypt() uses when it is given none.
+func randomDESSalt() string {
+	var salt [2]byte
+	rand.Read(salt[:])
+	for i := range salt {
+		salt[i] = cryptB64Alphabet[salt[i]&0x3f]
 	}
-	original := salt[:2]
-	normalized := string([]byte{
-		normalizeDESSaltChar(original[0]),
-		normalizeDESSaltChar(original[1]),
-	})
-	hash, err := cryptDESPlatform(password, normalized)
-	if err != nil {
-		return "", err
-	}
-	if len(hash) >= 2 {
-		hash = original + hash[2:]
-	}
-	return hash, nil
+	return string(salt[:])
 }
 
-func normalizeDESSaltChar(c byte) byte {
-	const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	if strings.ContainsRune(alphabet, rune(c)) {
-		return c
-	}
-	// Legacy mapping used by old crypt implementations for out-of-alphabet bytes.
-	idx := (int(c) - int('.')) & 0x3f
-	return alphabet[idx]
-}
-
-// extractSalt extracts the salt value from a crypt-style salt string
-// generateRandomSalt creates a random salt string
-func generateRandomSalt(length int) string {
-	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./"
-	bytes := make([]byte, length)
-	rand.Read(bytes)
-	for i := range bytes {
-		bytes[i] = chars[int(bytes[i])%len(chars)]
-	}
-	return string(bytes)
-}
-
-// base64Encode encodes bytes to a crypt-style base64 string
 // ============================================================================
 // HASHING BUILTINS
 // ============================================================================
@@ -1168,9 +1139,9 @@ func builtinBinaryHash(ctx *Execution, args []types.Value) types.Result {
 
 	// Decode binary string
 	var scratch [64]byte
-	bytes, hasErr := appendDecodedBinary(scratch[:0], str.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	bytes, failed := decodeDigestInput(ctx, scratch[:0], str.Str())
+	if failed.IsError() {
+		return failed
 	}
 
 	return parseHashAlgorithm(algo).digest(bytes, binaryOutput)
@@ -1221,9 +1192,9 @@ func builtinStringHmac(ctx *Execution, args []types.Value) types.Result {
 
 	// Decode key as binary string
 	var keyScratch [hmacBlockSize]byte
-	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	key, failed := decodeDigestInput(ctx, keyScratch[:0], keyVal.Str())
+	if failed.IsError() {
+		return failed
 	}
 
 	algo := "sha256"
@@ -1259,15 +1230,15 @@ func builtinBinaryHmac(ctx *Execution, args []types.Value) types.Result {
 
 	// Decode both as binary strings
 	var dataScratch [hmacInlineData]byte
-	data, hasErr := appendDecodedBinary(dataScratch[:0], str.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	data, failed := decodeDigestInput(ctx, dataScratch[:0], str.Str())
+	if failed.IsError() {
+		return failed
 	}
 
 	var keyScratch [hmacBlockSize]byte
-	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	key, failed := decodeDigestInput(ctx, keyScratch[:0], keyVal.Str())
+	if failed.IsError() {
+		return failed
 	}
 
 	algo := "sha256"
@@ -1316,9 +1287,9 @@ func builtinValueHmac(ctx *Execution, args []types.Value) types.Result {
 		return literal
 	}
 	var keyScratch [hmacBlockSize]byte
-	key, hasErr := appendDecodedBinary(keyScratch[:0], keyVal.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	key, failed := decodeDigestInput(ctx, keyScratch[:0], keyVal.Str())
+	if failed.IsError() {
+		return failed
 	}
 
 	return hmacDigest(parseHashAlgorithm(algo), key, literal.Val.Str(), binaryOutput)
@@ -1393,132 +1364,61 @@ func builtinSalt(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
+	prefixStr := prefix.Str()
+	method, count, ok := parseCryptPrefix(prefixStr)
+	if !ok || (method == "" && prefixStr != "" &&
+		(len(prefixStr) < 2 || !isCryptB64(prefixStr[0]) || !isCryptB64(prefixStr[1]))) {
+		return types.Raise(types.NewErr(types.E_INVARG), "Invalid prefix", prefix)
+	}
+
 	// Decode the random data as binary string
 	var randomScratch [64]byte
 	randomBytes, hasErr := appendDecodedBinary(randomScratch[:0], randomVal.Str())
 	if hasErr {
+		return types.Raise(types.NewErr(types.E_INVARG), "Invalid binary input", randomVal)
+	}
+
+	var out [64]byte
+	result := append(out[:0], method...)
+	need := 3
+	switch method {
+	case "":
+		need = 2
+	case "$2a$", "$2x$", "$2y$":
+		need = 16
+	}
+	// Toast's bcrypt salt generator has no "$2x$" variant.
+	if len(randomBytes) < need || method == "$2x$" {
 		return types.Err(types.E_INVARG)
 	}
 
-	prefixStr := prefix.Str()
-	var result string
-
-	switch {
-	case !strings.HasPrefix(prefixStr, "$"):
-		// Unrecognized prefixes fall back to a traditional two-character DES
-		// salt, just like Toast's salt() implementation.
-		if len(randomBytes) < 2 {
-			return types.Err(types.E_INVARG)
+	switch method {
+	case "":
+		result = append(result, cryptB64Alphabet[randomBytes[0]&0x3f], cryptB64Alphabet[randomBytes[1]&0x3f])
+	case "$1$":
+		result = appendCryptSalt(result, randomBytes, 2)
+	case "$5$", "$6$":
+		if count != 0 {
+			result = fmt.Appendf(result, "rounds=%d$", count)
 		}
-		const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-		result = string([]byte{alphabet[randomBytes[0]&0x3f], alphabet[randomBytes[1]&0x3f]})
-
-	case strings.HasPrefix(prefixStr, "$1$"):
-		// MD5 crypt - needs at least 3 bytes for 6 chars
-		if len(randomBytes) < 6 {
-			return types.Err(types.E_INVARG)
-		}
-		var out [3 + 8]byte
-		result = string(appendCryptSalt(append(out[:0], "$1$"...), randomBytes, 8))
-
-	case strings.HasPrefix(prefixStr, "$5$") || strings.HasPrefix(prefixStr, "$6$"):
-		// SHA256/SHA512 - needs at least 3 bytes
-		if len(randomBytes) < 3 {
-			return types.Err(types.E_INVARG)
-		}
-		// Check for rounds specification
-		roundsPrefix := ""
-		if strings.Contains(prefixStr, "rounds=") {
-			// Parse and validate rounds
-			parts := strings.SplitN(prefixStr, "$", 4)
-			if len(parts) >= 3 {
-				var rounds int
-				after, found := strings.CutPrefix(parts[2], "rounds=")
-				if found {
-					roundsStr := strings.TrimSuffix(after, "$")
-					n := 0
-					for _, c := range roundsStr {
-						if c >= '0' && c <= '9' {
-							n = n*10 + int(c-'0')
-						}
-					}
-					rounds = n
-					if rounds < 1000 || rounds > 999999999 {
-						return types.Err(types.E_INVARG)
-					}
-					roundsPrefix = "rounds=" + roundsStr + "$"
-				}
-			}
-		}
-		salt := cryptSaltEncode(randomBytes, 16)
-		if strings.HasPrefix(prefixStr, "$5$") {
-			result = "$5$" + roundsPrefix + salt
-		} else {
-			result = "$6$" + roundsPrefix + salt
-		}
-
-	case strings.HasPrefix(prefixStr, "$2a$") || strings.HasPrefix(prefixStr, "$2y$"):
-		// bcrypt - needs 16 bytes
-		if len(randomBytes) < 16 {
-			return types.Err(types.E_INVARG)
-		}
-		// Get cost factor
-		costStr := "05"
-		if len(prefixStr) > 4 {
-			parts := strings.SplitN(prefixStr, "$", 4)
-			if len(parts) >= 3 {
-				costToken := parts[2]
-				if len(costToken) < 2 {
-					return types.Err(types.E_INVARG)
-				}
-				for _, c := range costToken {
-					if c < '0' || c > '9' {
-						return types.Err(types.E_INVARG)
-					}
-				}
-				cost, err := strconv.Atoi(costToken)
-				if err != nil {
-					return types.Err(types.E_INVARG)
-				}
-				if cost < 4 || cost > 31 {
-					return types.Err(types.E_INVARG)
-				}
-				costStr = fmt.Sprintf("%02d", cost)
-			}
-		}
-		// Encode using bcrypt's radix64 encoding
-		salt := bcryptBase64Encode(randomBytes[:16])
-		result = prefixStr[:4] + costStr + "$" + salt
-
+		result = appendCryptSalt(result, randomBytes, 4)
 	default:
-		return types.Err(types.E_INVARG)
-	}
-
-	return types.Ok(types.NewStr(result))
-}
-
-func cryptSaltEncode(data []byte, length int) string {
-	return string(appendCryptSalt(make([]byte, 0, length), data, length))
-}
-
-// appendCryptSalt appends at most length crypt-alphabet characters encoding
-// data, six bits at a time from the low end.
-func appendCryptSalt(dst, data []byte, length int) []byte {
-	const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	start := len(dst)
-	var bits uint64
-	available := 0
-	for _, b := range data {
-		bits |= uint64(b) << available
-		available += 8
-		for available >= 6 && len(dst)-start < length {
-			dst = append(dst, alphabet[bits&0x3f])
-			bits >>= 6
-			available -= 6
+		if count == 0 {
+			count = 5
 		}
+		result = fmt.Appendf(result, "%02d$", count)
+		result = append(result, bcryptBase64Encode(randomBytes[:16])...)
 	}
-	if available > 0 && len(dst)-start < length {
-		dst = append(dst, alphabet[bits&0x3f])
+	return types.Ok(types.NewStr(string(result)))
+}
+
+// appendCryptSalt appends the crypt-alphabet encoding of data, four characters
+// for each complete group of three bytes, up to maxGroups groups.
+func appendCryptSalt(dst, data []byte, maxGroups int) []byte {
+	for range min(len(data)/3, maxGroups) {
+		v := uint(data[0]) | uint(data[1])<<8 | uint(data[2])<<16
+		dst = append(dst, cryptB64Alphabet[v&0x3f], cryptB64Alphabet[v>>6&0x3f], cryptB64Alphabet[v>>12&0x3f], cryptB64Alphabet[v>>18])
+		data = data[3:]
 	}
 	return dst
 }
@@ -1532,9 +1432,9 @@ func builtinRandomBytes(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 
-	count := int(countVal.Int())
+	count := int(int32(countVal.Int())) // Toast reads the count into a C int.
 	if count < 0 || count > 10000 {
-		return types.Err(types.E_INVARG)
+		return types.Raise(types.NewErr(types.E_INVARG), "Invalid count", countVal)
 	}
 
 	// Check string length limit before generating bytes (update from load_server_options cache first)
@@ -1627,10 +1527,10 @@ func cryptoDescriptors() []Descriptor {
 		function("decode_binary", Ambient, builtinDecodeBinary, 1, 2, 2, -1).memoized(),
 		function("crypt", Ambient, builtinCrypt, 1, 2, 2, 2),
 		function("string_hash", Pure, builtinStringHash, 1, 3, 2, 2, -1),
-		function("binary_hash", Pure, builtinBinaryHash, 1, 3, 2, 2, -1),
+		function("binary_hash", Ambient, builtinBinaryHash, 1, 3, 2, 2, -1).memoized(),
 		function("value_hash", Ambient, builtinValueHash, 1, 3, -1, 2, -1),
-		function("string_hmac", Pure, builtinStringHmac, 2, 4, 2, 2, 2, -1),
-		function("binary_hmac", Pure, builtinBinaryHmac, 2, 4, 2, 2, 2, -1),
+		function("string_hmac", Ambient, builtinStringHmac, 2, 4, 2, 2, 2, -1).memoized(),
+		function("binary_hmac", Ambient, builtinBinaryHmac, 2, 4, 2, 2, 2, -1).memoized(),
 		function("value_hmac", Ambient, builtinValueHmac, 2, 4, -1, 2, 2, -1),
 		function("salt", Pure, builtinSalt, 2, 2, 2, 2),
 		function("random_bytes", Ambient, builtinRandomBytes, 1, 1, 0),

@@ -3,6 +3,7 @@ package builtins
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -11,8 +12,10 @@ import (
 	"net/http"
 	"net/netip"
 	neturl "net/url"
+	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/MongooseMoo/barn/config"
@@ -24,7 +27,7 @@ func builtinCurl(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 	if !ctx.RuntimeOptions.OutboundNetwork {
-		return types.Err(types.E_PERM)
+		return outboundDisabled()
 	}
 	opts, validation := parseCurlOptions(ctx, args)
 	if validation.IsError() {
@@ -162,12 +165,19 @@ func checkedCurlProxy(proxy *neturl.URL, err error) (*neturl.URL, error) {
 }
 
 func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLimit int, client *http.Client) types.Result {
+	if !curlScheme.MatchString(rawURL) {
+		// libcurl takes a URL without a scheme for HTTP.
+		rawURL = "http://" + rawURL
+	}
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
-		return errorMap(types.E_INVARG, err.Error())
+		return errorMap(types.E_INVARG, curlBadURL)
 	}
 	if !curlHTTPProtocol(parsed) {
-		return errorMap(types.E_INVARG, "unsupported protocol")
+		return errorMap(types.E_INVARG, string(curlBadProtocol))
+	}
+	if parsed.Host == "" {
+		return errorMap(types.E_INVARG, curlBadURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, opts.method, rawURL, bytes.NewReader(opts.body))
 	if err != nil {
@@ -185,8 +195,11 @@ func curlRequest(ctx context.Context, rawURL string, opts curlOptions, stringLim
 		if opts.maxRedirects == 0 {
 			return http.ErrUseLastResponse
 		}
-		if len(via) > opts.maxRedirects || !curlHTTPProtocol(next.URL) {
-			return errors.New("redirect limit or protocol rejected")
+		if len(via) > opts.maxRedirects {
+			return curlTooManyHops
+		}
+		if !curlHTTPProtocol(next.URL) {
+			return curlBadProtocol
 		}
 		if opts.includeHeaders && !appendCurlHeaderBlock(&headers, next.Response, limit) {
 			redirectQuota = true
@@ -315,9 +328,62 @@ func errorMap(code types.ErrorCode, message string) types.Result {
 
 func curlTransferError(ctx context.Context, err error) types.Result {
 	if ctx.Err() != nil {
-		return errorMap(types.E_INTRPT, "Transfer aborted")
+		return errorMap(types.E_INTRPT, "Transfer aborted: server is shutting down")
 	}
-	return errorMap(types.E_INVARG, err.Error())
+	return errorMap(types.E_INVARG, curlErrorMessage(err))
+}
+
+const curlBadURL = "URL using bad/illegal format or missing URL"
+
+// curlError is a refusal with libcurl's text.
+type curlError string
+
+func (e curlError) Error() string { return string(e) }
+
+const (
+	curlBadProtocol curlError = "Unsupported protocol"
+	curlTooManyHops curlError = "Number of redirects hit maximum amount"
+)
+
+var curlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:/`)
+
+// curlErrorMessage gives a failed transfer the text of curl_easy_strerror, which
+// Toast returns. An error libcurl does not have keeps its own text.
+func curlErrorMessage(err error) string {
+	var (
+		refusal     curlError
+		timeout     interface{ Timeout() bool }
+		lookup      *net.DNSError
+		operation   *net.OpError
+		certificate *tls.CertificateVerificationError
+		alert       tls.AlertError
+		record      tls.RecordHeaderError
+	)
+	switch {
+	case errors.Is(err, config.ErrOutboundDestination):
+		return err.Error()
+	case errors.As(err, &refusal):
+		return string(refusal)
+	case errors.As(err, &lookup) && !lookup.IsTimeout:
+		return "Couldn't resolve host name"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout() && !errors.Is(err, syscall.ETIMEDOUT):
+		return "Timeout was reached"
+	case errors.As(err, &certificate):
+		return "SSL peer certificate or SSH remote key was not OK"
+	case errors.As(err, &record), errors.As(err, &alert):
+		return "SSL connect error"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "Transferred a partial file"
+	case errors.Is(err, io.EOF):
+		return "Server returned nothing (no headers, no data)"
+	case errors.As(err, &operation) && operation.Op == "dial":
+		return "Couldn't connect to server"
+	case errors.As(err, &operation) && operation.Op == "read":
+		return "Failure when receiving data from the peer"
+	case errors.As(err, &operation) && operation.Op == "write":
+		return "Failed sending data to the peer"
+	}
+	return err.Error()
 }
 
 func curlDescriptors() []Descriptor {

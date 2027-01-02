@@ -14,6 +14,8 @@ type objectScalarWrite struct {
 	owner    types.ObjID
 	flagsSet bool
 	flags    ObjectFlags
+	// playerSince goes with flags.
+	playerSince uint64
 }
 
 func (tx *StoreTxn) ObjectExists(objID types.ObjID) types.ErrorCode {
@@ -309,6 +311,9 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 		tx.privateVerbShape = true
 	}
 	if enabled {
+		if flag.Has(FlagUser) && !obj.flags.Has(FlagUser) {
+			obj.playerSince = tx.store.playerSeq.Add(1)
+		}
 		obj.flags = obj.flags.Set(flag)
 	} else {
 		obj.flags = obj.flags.Clear(flag)
@@ -317,7 +322,7 @@ func (tx *StoreTxn) SetObjectFlag(objID types.ObjID, flag ObjectFlags, enabled b
 	write := st.scalarWrites[objID]
 	write.flagsSet = true
 	tx.resourceAccess(ConflictScalar, objID, "", true)
-	write.flags = obj.flags
+	write.flags, write.playerSince = obj.flags, obj.playerSince
 	lazySet(&st.scalarWrites, objID, write)
 	return types.E_NONE
 }

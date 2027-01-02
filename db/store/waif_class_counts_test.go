@@ -19,7 +19,7 @@ func TestVisitWaifCountsByClassMatchesWaifCountByClass(t *testing.T) {
 		s.RegisterWaif(w.Class(), w)
 	}
 	got := map[types.ObjID]int{}
-	s.visitWaifCountsByClass(func(class types.ObjID, n int) {
+	s.visitWaifCountsByClass(func(types.Value) bool { return false }, func(class types.ObjID, n int) {
 		if _, seen := got[class]; seen {
 			t.Fatalf("class %d visited twice", class)
 		}
@@ -30,4 +30,38 @@ func TestVisitWaifCountsByClassMatchesWaifCountByClass(t *testing.T) {
 		t.Fatalf("visitWaifCountsByClass = %v, WaifCountByClass = %v", got, want)
 	}
 	runtime.KeepAlive(live)
+}
+
+// Toast moves a waif to #-1's count when an access finds its class recycled
+// (waif.cc invalidate_waif), not before.
+func TestWaifOfARecycledClassCountsUnderNothingOnceAccessed(t *testing.T) {
+	s := NewStore()
+	if err := s.Add(NewObject(57, 0)); err != nil {
+		t.Fatal(err)
+	}
+	read, unread := types.NewWaif(57, 0), types.NewWaif(57, 0)
+	s.RegisterWaif(57, read)
+	s.RegisterWaif(57, unread)
+	if err := s.DirectTxn().RecycleLiveObject(57); err != nil {
+		t.Fatal(err)
+	}
+	check := func(tx *StoreTxn, want map[types.ObjID]int) {
+		t.Helper()
+		got := map[types.ObjID]int{}
+		tx.VisitWaifCountsByClass(func(class types.ObjID, n int) { got[class] += n })
+		if !maps.Equal(got, want) {
+			t.Fatalf("counts = %v, want %v", got, want)
+		}
+	}
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	check(tx, map[types.ObjID]int{57: 2})
+	if _, ec := tx.SyncWaifProperties(read); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	check(tx, map[types.ObjID]int{57: 1, types.ObjNothing: 1})
+	check(s.DirectTxn(), map[types.ObjID]int{57: 2})
+	mustOK(t, tx.Commit())
+	check(s.DirectTxn(), map[types.ObjID]int{57: 1, types.ObjNothing: 1})
+	runtime.KeepAlive([]types.Value{read, unread})
 }

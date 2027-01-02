@@ -11,7 +11,7 @@ func (v Value) VisitMapFinalizablePairs(visit func(key, value Value) bool) {
 }
 
 // Return false only if the caller must use its exceptional-key fallback.
-// Even a plain value at a NaN key can displace another entry in tree order.
+// Even a plain value at such a key can displace another entry in tree order.
 func (v Value) visitMapFinalizablePairs(skip func(Value) bool, visit func(key, value Value) bool) bool {
 	if !v.MapStorageMatchesTree() {
 		return false

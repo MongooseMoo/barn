@@ -25,6 +25,7 @@ const (
 	TypeFinally = 8 // Internal for exception handling
 	TypeFloat   = 9
 	TypeMap     = 10
+	typeIter    = 11 // Never written: Toast saves an iterator's current value
 	TypeAnon    = 12
 	TypeWaif    = 13
 	TypeBool    = 14
@@ -393,10 +394,10 @@ func (w *Writer) writeMapContents(m types.Value, depth int) error {
 		return err
 	}
 	for _, pair := range pairs {
-		if err := w.writeNestedValue(pair[0], depth+1); err != nil {
+		if err := w.writeNestedValue(pair[0], depth+2); err != nil {
 			return err
 		}
-		if err := w.writeNestedValue(pair[1], depth+1); err != nil {
+		if err := w.writeNestedValue(pair[1], depth+2); err != nil {
 			return err
 		}
 	}
@@ -468,7 +469,7 @@ func (w *Writer) writeWaif(waif types.Value, depth int) error {
 		if err := w.writeInt(idx); err != nil {
 			return err
 		}
-		if err := w.writeNestedValue(val, depth+1); err != nil {
+		if err := w.writeNestedValue(val, depth+3); err != nil {
 			return err
 		}
 	}

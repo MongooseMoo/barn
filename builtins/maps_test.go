@@ -281,41 +281,27 @@ func TestMultiKeyMapdeleteRaisesMissingAnonymousKeyDetail(t *testing.T) {
 	}
 }
 
-func TestMapdeleteUsesPendingMapValueByteLimit(t *testing.T) {
+// Toast map.cc bf_mapdelete checks no value limit, so entries can be removed
+// from a map that is over max_map_value_bytes.
+func TestMapdeleteIgnoresValueLimits(t *testing.T) {
 	mapping := types.NewMap([][2]types.Value{
 		{types.NewInt(1), types.NewStr("one")},
 		{types.NewInt(2), types.NewStr("two")},
 	})
-	resultMap := mapping.MapDelete(types.NewInt(1))
-
-	for _, test := range []struct {
-		name     string
-		mapLimit int
-		wantErr  types.ErrorCode
-	}{
-		{name: "ignores list limit", mapLimit: ValueBytes(resultMap) + 1, wantErr: types.E_NONE},
-		{name: "enforces map limit", mapLimit: ValueBytes(resultMap) - 1, wantErr: types.E_QUOTA},
+	ctx := newTestExecution()
+	ctx.PendingEffects = []task.PendingEffect{{
+		Kind: task.PendingEffectServerOptions,
+		ServerOptions: &task.PendingServerOptions{
+			MaxListValueBytes: 1, MaxMapValueBytes: 1, MaxConcatCatchable: true,
+		},
+	}}
+	for _, key := range []types.Value{
+		types.NewInt(1),
+		types.NewList([]types.Value{types.NewInt(1)}),
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := newTestExecution()
-			ctx.PendingEffects = []task.PendingEffect{{
-				Kind: task.PendingEffectServerOptions,
-				ServerOptions: &task.PendingServerOptions{
-					MaxListValueBytes:  ValueBytes(resultMap),
-					MaxMapValueBytes:   test.mapLimit,
-					MaxConcatCatchable: true,
-				},
-			}}
-
-			for _, key := range []types.Value{
-				types.NewInt(1),
-				types.NewList([]types.Value{types.NewInt(1)}),
-			} {
-				result := admitTestBuiltin("mapdelete", ctx, []types.Value{mapping, key})
-				if result.Error != test.wantErr {
-					t.Fatalf("mapdelete(%v) error = %v, want %v", key, result.Error, test.wantErr)
-				}
-			}
-		})
+		result := admitTestBuiltin("mapdelete", ctx, []types.Value{mapping, key})
+		if !result.IsNormal() || result.Val.Len() != 1 {
+			t.Errorf("mapdelete(%v) = %+v, want the other entry", key, result)
+		}
 	}
 }

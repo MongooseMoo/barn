@@ -182,6 +182,9 @@ const (
 	// task attempt whose transaction is then discarded and re-executed.
 	PendingEffectAsyncStart
 	PendingEffectConnectionOption
+	// PendingEffectCloseInvalidPlayer closes the connection of BootPlayer, whose
+	// number is no longer valid, after every other effect of the slice.
+	PendingEffectCloseInvalidPlayer
 )
 
 type PendingConnectionOption struct {

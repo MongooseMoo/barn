@@ -606,9 +606,7 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 				return types.Err(errCode)
 			}
 		}
-		if cm := hostOf(ctx).ConnManager; cm != nil {
-			_ = cm.RecyclePlayer(objID)
-		}
+		closeRecycledConnection(ctx, objID)
 		store.NoteVerbCacheClear()
 	}
 	if result, ok := fixupRecycledOwner(ctx, objID); !ok {

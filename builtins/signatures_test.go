@@ -102,8 +102,8 @@ func TestBuiltinDbDiskSizeReportsUnavailableDatabase(t *testing.T) {
 	ctx := newTestExecutionForSession(session)
 
 	result := admitTestBuiltin("db_disk_size", ctx, nil)
-	if !result.IsError() || result.Error != types.E_QUOTA {
-		t.Fatalf("db_disk_size result = %+v, want E_QUOTA", result)
+	if !result.IsError() || result.Error != types.E_QUOTA || result.ErrorMessage() != "No database file(s) available" {
+		t.Fatalf("db_disk_size result = %+v, want E_QUOTA with Toast's message", result)
 	}
 }
 

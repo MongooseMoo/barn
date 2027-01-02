@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
@@ -261,51 +260,73 @@ func builtinExec(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	running := &ctx.Session.runtime.execRunning
+	if running.Add(1) > execMaxProcesses {
+		running.Add(-1)
+		return types.Err(types.E_QUOTA)
+	}
+	release := func() { running.Add(-1) }
+
 	// Every check that can fail without starting a process has passed. Only
 	// now does exec cross the irreversible-effect boundary, so a failing exec
 	// takes no commit gate and leaves the attempt re-runnable.
 	if ctx.Context != nil {
 		if !beginIrreversible(ctx, "exec") {
+			release()
 			return abortedAttempt()
 		}
 		ctx.IrreversibleSideEffect = true
 	}
 
+	command := "executables/" + program
+	process, failed, err := startExecProcess(resolvedPath, append([]string{program}, cmdArgs...), environment, input)
+	if err != nil {
+		release()
+		ctx.Logger().Error("EXEC: cannot start a process", slog.String("command", command), slog.Any("err", err))
+		return types.Err(types.E_EXEC)
+	}
+	if process != nil {
+		// Toast's exec_waiter_suspender writes this line.
+		ctx.Logger().Info(fmt.Sprintf("EXEC: %s (%d) [%s]", command, process.process.Pid, strings.Join(environment, "] [")))
+	}
+	wait := func(waitCtx context.Context) types.Result {
+		defer release()
+		if process == nil {
+			return types.Ok(failed)
+		}
+		return process.wait(waitCtx, limit)
+	}
+
 	if t == nil {
 		// No task context (shouldn't happen in normal execution) — fall back to synchronous
-		return execCommandWithContext(parent, resolvedPath, cmdArgs, input, environment, limit)
+		return wait(parent)
 	}
 
 	// Like Toast, exec has no time limit: the task waits until the child
 	// exits, or until kill_task or runtime shutdown cancels this context.
 	execCtx, execCancel := context.WithCancel(parent)
-	if !t.SuspendExec(filepath.ToSlash(filepath.Join("executables", program)), execCancel) {
+	if !t.SuspendExec(command, execCancel) {
 		execCancel()
+		go wait(execCtx) // kill and reap the program
 		return types.Err(types.E_INVARG)
 	}
 
-	// Launch subprocess in background goroutine
 	go func() {
 		defer execCancel()
 		started := time.Now()
-		result := execCommandWithContext(execCtx, resolvedPath, cmdArgs, input, environment, limit)
+		result := wait(execCtx)
 		slog.Debug("external command completed", slog.Int64("task_id", t.ID),
 			slog.String("command", program), slog.Duration("elapsed", time.Since(started)))
 
 		// Deliver result to the task and transition it to Queued
-		if result.IsNormal() {
+		switch {
+		case result.IsNormal():
 			t.CompleteExec(result.Val)
-		} else if result.Error == types.E_QUOTA {
+		case result.Error == types.E_QUOTA:
 			t.CompleteExec(types.NewErr(types.E_QUOTA))
-		} else {
-			// On exec error, deliver an error list so the MOO code sees a clean result
-			// rather than propagating a Go-level error. Use exit code -1.
-			errResult := []types.Value{
-				types.NewInt(-1),
-				types.NewStr(""),
-				types.NewStr(""),
-			}
-			t.CompleteExec(types.NewList(errResult))
+		default:
+			// The program was killed with its task or the server.
+			t.CompleteExec(execResult(-1, "", ""))
 		}
 	}()
 
@@ -341,7 +362,8 @@ func resolveExecProgram(program string) (path, failureMessage string) {
 
 	failureMessage = "Does not exist"
 	for _, candidate := range append(candidates, program) {
-		fullPath := filepath.Join("executables", candidate)
+		// As Toast does, leave the name as given: "a/" is not the file "a".
+		fullPath := filepath.FromSlash("executables/" + candidate)
 		info, err := os.Stat(fullPath)
 		if err != nil {
 			continue
@@ -354,90 +376,6 @@ func resolveExecProgram(program string) (path, failureMessage string) {
 	return "", failureMessage
 }
 
-// execCommandWithContext runs a command with the given context and returns {exit_code, stdout, stderr}.
-// The context controls cancellation (for kill_task).
-func execCommandWithContext(ctx context.Context, program string, args []string, input []byte, environment []string, limit int) types.Result {
-	var cmdProgram string
-	var cmdArgs []string
-
-	// On Windows, check if this is a batch file that needs cmd.exe
-	if runtime.GOOS == "windows" {
-		lower := strings.ToLower(program)
-		if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") {
-			// Run batch files through cmd.exe
-			cmdProgram = "cmd.exe"
-			// Build args: /c "path\to\file.bat" arg1 arg2
-			cmdArgs = append([]string{"/c", program}, args...)
-		} else {
-			cmdProgram = program
-			cmdArgs = args
-		}
-	} else {
-		cmdProgram = program
-		cmdArgs = args
-	}
-
-	// Create command with context
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cmdProgram, cmdArgs...)
-	// A descendant can keep an inherited pipe open after the direct child exits.
-	cmd.WaitDelay = time.Second
-	cmd.Env = environment
-
-	stdout := execOutput{limit: limit, cancel: cancel}
-	stderr := execOutput{limit: limit, cancel: cancel}
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if stdout.overflow || stderr.overflow {
-		return types.Err(types.E_QUOTA)
-	}
-	if ctx.Err() != nil {
-		return types.Err(types.E_INVARG)
-	}
-
-	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			// Command not found or other error - return E_INVARG per spec
-			return types.Err(types.E_INVARG)
-		}
-	}
-
-	// Return {exit_code, stdout, stderr}
-	result := []types.Value{
-		types.NewInt(int64(exitCode)),
-		types.NewStr(stdout.text.String()),
-		types.NewStr(stderr.text.String()),
-	}
-	return types.Ok(types.NewList(result))
-}
-
-// execOutput retains the encoded bytes of one binary output stream.
-type execOutput struct {
-	text     strings.Builder
-	limit    int
-	cancel   context.CancelFunc
-	overflow bool
-}
-
-func (out *execOutput) Write(data []byte) (int, error) {
-	for i, b := range data {
-		encodeByte(&out.text, b)
-		if out.limit > 0 && out.text.Len() > out.limit {
-			out.overflow = true
-			out.cancel()
-			return i + 1, fmt.Errorf("exec output exceeds string limit")
-		}
-	}
-	return len(data), nil
-}
-
 // builtinTime implements time()
 // Returns the current time as a Unix timestamp (seconds since epoch)
 func builtinTime(ctx *Execution, args []types.Value) types.Result {
@@ -446,9 +384,8 @@ func builtinTime(ctx *Execution, args []types.Value) types.Result {
 
 // builtinFtime implements ftime([time])
 // Returns current time as float (seconds since epoch with fractional seconds)
-// If an argument is provided, Toast returns its monotonic process clock.
-var ftimeEpoch = time.Now()
-
+// If an argument is provided, Toast returns a clock counting from boot: 2 is
+// CLOCK_MONOTONIC_RAW, any other integer CLOCK_MONOTONIC.
 func builtinFtime(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 0 {
 		now := time.Now()
@@ -458,7 +395,7 @@ func builtinFtime(ctx *Execution, args []types.Value) types.Result {
 		if args[0].Type() != types.TYPE_INT {
 			return types.Err(types.E_TYPE)
 		}
-		return types.Ok(types.NewFloat(time.Since(ftimeEpoch).Seconds()))
+		return types.Ok(types.NewFloat(secondsSinceBoot(args[0].Int() == 2)))
 	}
 	return types.Err(types.E_ARGS)
 }
@@ -475,16 +412,17 @@ func builtinCtime(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 	const maxCtime = int64(2147483647) * 31536000
-	if timestamp < -maxCtime {
+	t := time.Unix(min(timestamp, maxCtime), 0)
+	// C counts the year from 1900 in an int; localtime() fails before the first
+	// second, local time, of the earliest such year.
+	const firstSecond = -67768040609740800
+	if _, offset := t.Zone(); timestamp < firstSecond-int64(offset) {
 		return types.Err(types.E_INVARG)
 	}
-	if timestamp > maxCtime {
-		timestamp = maxCtime
-	}
-	t := time.Unix(timestamp, 0)
 	// MOO format matches Toast's ctime: "Sun Dec 26 22:30:00 2025 MST" — the
-	// local timezone abbreviation is appended. Go's _2 gives a space-padded day.
-	return types.Ok(types.NewStr(t.Format("Mon Jan _2 15:04:05 2006 MST")))
+	// local timezone abbreviation is appended. Go's _2 gives a space-padded day;
+	// its 2006 would zero-pad the year.
+	return types.Ok(types.NewStr(t.Format("Mon Jan _2 15:04:05 ") + strconv.Itoa(t.Year()) + t.Format(" MST")))
 }
 
 // builtinServerVersion implements server_version([key])
@@ -522,9 +460,14 @@ func serverVersion(ctx *Execution, args []types.Value, build buildinfo.Info) typ
 		saveFinishedTasks = types.NewInt(DefaultFinishedTasksLimit)
 	}
 	optionInfo := types.NewList([]types.Value{
+		versionPair("NETWORK_PROTOCOL", types.NewStr("NP_TCP")),
 		versionPair("OUTBOUND_NETWORK", types.NewStr(boolOptionState(options.OutboundNetwork))),
 		versionPair("PROMOTE_NUMBERS", types.NewStr(boolOptionState(options.PromoteNumbers))),
 		versionPair("MAX_QUEUED_OUTPUT", types.NewInt(defaultMaxQueuedOutput)),
+		versionPair("MAX_QUEUED_INPUT", types.NewInt(MaxQueuedInput)),
+		versionPair("MAX_LINE_BYTES", types.NewInt(MaxLineBytes)),
+		// Toast gives a macro defined as 0 this shape.
+		versionPair("PLAYER_HUH", types.NewList([]types.Value{types.NewInt(0)})),
 		// Barn integers are always 64-bit; Toast reports an undefined option as #-1.
 		versionPair("ONLY_32_BITS", types.NewObj(-1)),
 		versionPair("SAVE_FINISHED_TASKS", saveFinishedTasks),
@@ -699,13 +642,8 @@ func builtinServerLog(ctx *Execution, args []types.Value) types.Result {
 	case toastErrorLevel:
 		level = slog.LevelError
 	}
-	// Capture the activation now. The VM can reuse args and unwind this frame
-	// before the slice commits.
-	logger, message := ctx.Logger(), args[0].Str()
-	return publishOnCommit(ctx, "server_log", nil, func() {
-		logger.LogAttrs(context.Background(), level, message,
-			slog.String("src", "server_log"), slog.Int64("toast_level", severity))
-	})
+	return LogOnCommit(ctx, "server_log", level, args[0].Str(),
+		slog.String("src", "server_log"), slog.Int64("toast_level", severity))
 }
 
 // builtinLoadServerOptions implements load_server_options()
@@ -853,11 +791,11 @@ func builtinLogCacheStats(ctx *Execution, args []types.Value) types.Result {
 func builtinDbDiskSize(ctx *Execution, args []types.Value) types.Result {
 	measure := hostOf(ctx).DatabaseDiskSize
 	if measure == nil {
-		return types.Err(types.E_QUOTA)
+		return types.Raise(types.NewErr(types.E_QUOTA), "No database file(s) available", types.NewInt(0))
 	}
 	size, err := measure()
 	if err != nil {
-		return types.Err(types.E_QUOTA)
+		return types.Raise(types.NewErr(types.E_QUOTA), "No database file(s) available", types.NewInt(0))
 	}
 	return types.Ok(types.NewInt(size))
 }
@@ -899,7 +837,13 @@ func builtinDumpDatabase(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
-	delay := args[1].Int()
+	result, delay := types.NewStr("Hello, world."), int64(5)
+	if len(args) > 0 {
+		result = args[0]
+	}
+	if len(args) > 1 {
+		delay = args[1].Int()
+	}
 	if delay < 0 {
 		return types.Err(types.E_INVARG)
 	}
@@ -907,7 +851,7 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_QUOTA)
 	}
 	if delay == 0 || !threadedCall(ctx) {
-		return types.Ok(args[0])
+		return types.Ok(result)
 	}
 	if delay > math.MaxInt64/int64(time.Second) {
 		return types.Err(types.E_INVARG)
@@ -918,7 +862,6 @@ func builtinBackgroundTest(ctx *Execution, args []types.Value) types.Result {
 		runtimeContext = context.Background()
 	}
 	duration := time.Duration(delay) * time.Second
-	result := args[0]
 	return runInBackground(ctx, func() types.Result {
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
@@ -988,7 +931,7 @@ func builtinReadStdin(ctx *Execution, args []types.Value) types.Result {
 
 func systemDescriptors() []Descriptor {
 	return []Descriptor{
-		function("background_test", Ambient, builtinBackgroundTest, 2, 2, 2, 0).plainArityError().withCapability(config.BackgroundTasks),
+		function("background_test", Ambient, builtinBackgroundTest, 0, 2, 2, 0).withCapability(config.BackgroundTasks),
 		function("db_disk_size", Ambient, builtinDbDiskSize, 0, 0),
 		function("dump_database", Ambient, builtinDumpDatabase, 0, 0),
 		function("getenv", Ambient, builtinGetenv, 1, 1, 2).repeatable(),

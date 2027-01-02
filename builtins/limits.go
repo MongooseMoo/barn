@@ -19,10 +19,14 @@ const MinListValueBytesLimit = 1021
 // Each session caches its server options, matching ToastStunt's
 // _server_int_option_cache. load_server_options() updates the current session.
 const (
-	defaultMaxStringConcat    = 64537861
-	defaultMaxListValueBytes  = 64537861
-	defaultMaxMapValueBytes   = 64537861
-	defaultMaxQueuedOutput    = 65536
+	defaultMaxStringConcat   = 64537861
+	defaultMaxListValueBytes = 64537861
+	defaultMaxMapValueBytes  = 64537861
+	defaultMaxQueuedOutput   = 65536
+	// MaxQueuedInput and MaxLineBytes are Toast's MAX_QUEUED_INPUT and
+	// MAX_LINE_BYTES, which the server's connection readers enforce.
+	MaxQueuedInput            = 65536
+	MaxLineBytes              = 5242880
 	defaultFgTicks            = 60000
 	defaultBgTicks            = 30000
 	defaultFgSeconds          = 5

@@ -54,10 +54,10 @@ func TestSQLiteAttachmentConfinement(t *testing.T) {
 	}
 
 	const want = "invalid SQLite attachment path"
-	if got := query("ATTACH ' ' AS invalid_query"); !strings.Contains(got, want) {
+	if got := query("ATTACH '..' AS invalid_query"); !strings.Contains(got, want) {
 		t.Fatalf("invalid literal path = %s, want %q", got, want)
 	}
-	if got := execute("ATTACH ? AS invalid_execute", types.NewStr(" ")); !strings.Contains(got, want) {
+	if got := execute("ATTACH ? AS invalid_execute", types.NewStr("..")); !strings.Contains(got, want) {
 		t.Fatalf("invalid bound path = %s, want %q", got, want)
 	}
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/MongooseMoo/barn/types"
 	"slices"
@@ -26,6 +27,8 @@ func (s *Store) createAnonymous(parents []types.ObjID, owner types.ObjID) (types
 	obj := NewObject(newID, owner)
 	obj.parents = append([]types.ObjID(nil), parents...)
 	obj.anonymous = true
+	// Toast's db_init_object gives only numbered objects an empty map.
+	obj.lastMove = types.NewInt(0)
 	obj.properties = s.copyInheritedPropertiesLocked(obj.parents, obj.owner)
 	s.shareCreatedProperties(obj.properties)
 	// Inherited slots are clear placeholders with no finalizers to escape.
@@ -234,7 +237,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	// Mark as recycled and invalid
 	if !obj.anonymous && isPlayerImage(obj) {
 		tx.adoptPlayerSetChange(ts)
-		s.setPlayerMembershipLocked(id, false, ts)
+		s.setPlayerMembershipLocked(id, 0, ts)
 	}
 	obj.recycled = true
 	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
@@ -414,19 +417,48 @@ func isPlayerImage(obj *Object) bool {
 	return obj != nil && !obj.recycled && obj.flags.Has(FlagUser)
 }
 
-func (s *Store) setPlayerMembershipLocked(id types.ObjID, member bool, ts uint64) {
-	i, present := slices.BinarySearch(s.playerIDs, id)
-	if member && !present {
-		s.playerIDs = slices.Insert(s.playerIDs, i, id)
-	} else if !member && present {
-		s.playerIDs = slices.Delete(s.playerIDs, i, i+1)
+// playerSince is the object's place in the order of players(), or 0 when it is
+// not a player.
+func playerSince(obj *Object) uint64 {
+	if !isPlayerImage(obj) {
+		return 0
+	}
+	return obj.playerSince
+}
+
+// playerEntry is a player and its place. Toast keeps its list of players in
+// the order they became players (db_objects.cc all_users), not by number.
+type playerEntry struct {
+	id    types.ObjID
+	since uint64
+}
+
+func comparePlayerOrder(a, b playerEntry) int {
+	return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
+}
+
+func comparePlayerID(a playerEntry, id types.ObjID) int { return cmp.Compare(a.id, id) }
+
+// setPlayerMembershipLocked records that id is a player since the given place,
+// or with since 0 that it is none.
+func (s *Store) setPlayerMembershipLocked(id types.ObjID, since, ts uint64) {
+	s.players = slices.DeleteFunc(s.players, func(e playerEntry) bool { return e.id == id })
+	if since != 0 {
+		entry := playerEntry{id, since}
+		i, _ := slices.BinarySearchFunc(s.players, entry, comparePlayerOrder)
+		s.players = slices.Insert(s.players, i, entry)
 	}
 	s.playersChangeTS.Store(ts)
 }
 
 // Players reads numbered player membership from the transaction's view.
 func (tx *StoreTxn) Players() []types.ObjID {
-	return slices.Clone(tx.playerListView().ids)
+	players := tx.playerListView().players
+	ids := make([]types.ObjID, len(players))
+	for i, player := range players {
+		ids[i] = player.id
+	}
+	return ids
 }
 
 // PlayersList returns the immutable MOO list of numbered player objects.
@@ -436,16 +468,28 @@ func (tx *StoreTxn) PlayersList() types.Value {
 
 type playerListSnapshot struct {
 	changeTS uint64
-	ids      []types.ObjID
+	players  []playerEntry // in the order of list
+	byID     []playerEntry // only on the committed list, for since
 	list     types.Value
 }
 
-func newPlayerList(ids []types.ObjID, changeTS uint64) playerListSnapshot {
-	values := make([]types.Value, len(ids))
-	for i, id := range ids {
-		values[i] = types.NewObj(id)
+func newPlayerList(players []playerEntry, changeTS uint64) playerListSnapshot {
+	if !slices.IsSortedFunc(players, comparePlayerOrder) {
+		slices.SortFunc(players, comparePlayerOrder)
 	}
-	return playerListSnapshot{changeTS: changeTS, ids: ids, list: types.NewList(values)}
+	values := make([]types.Value, len(players))
+	for i, player := range players {
+		values[i] = types.NewObj(player.id)
+	}
+	return playerListSnapshot{changeTS: changeTS, players: players, list: types.NewList(values)}
+}
+
+// since is id's place in the list, or 0.
+func (l *playerListSnapshot) since(id types.ObjID) uint64 {
+	if i, member := slices.BinarySearchFunc(l.byID, id, comparePlayerID); member {
+		return l.byID[i].since
+	}
+	return 0
 }
 
 func (tx *StoreTxn) playerListView() playerListSnapshot {
@@ -470,11 +514,13 @@ func (tx *StoreTxn) playerListView() playerListSnapshot {
 	}
 
 	if cached == nil || cached.changeTS != changeTS {
-		ids, current := tx.indexedPlayers(changeTS)
+		players, current := tx.indexedPlayers(changeTS)
 		if !current {
 			return newPlayerList(tx.scanPlayers(), changeTS)
 		}
-		built := newPlayerList(ids, changeTS)
+		built := newPlayerList(players, changeTS)
+		built.byID = slices.Clone(players)
+		slices.SortFunc(built.byID, func(a, b playerEntry) int { return comparePlayerID(a, b.id) })
 		if s.playersChangeTS.Load() == changeTS {
 			s.playerList.CompareAndSwap(cached, &built)
 		}
@@ -485,7 +531,7 @@ func (tx *StoreTxn) playerListView() playerListSnapshot {
 
 // Take a copy between publications, including commits that replace several
 // slots together under playersMu while sharing the store read lock.
-func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]types.ObjID, bool) {
+func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]playerEntry, bool) {
 	s := tx.store
 	if !tx.locked {
 		s.mu.RLock()
@@ -496,7 +542,7 @@ func (tx *StoreTxn) indexedPlayers(changeTS uint64) ([]types.ObjID, bool) {
 	if s.playersChangeTS.Load() != changeTS {
 		return nil, false
 	}
-	return append([]types.ObjID{}, s.playerIDs...), true
+	return slices.Clone(s.players), true
 }
 
 func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
@@ -504,10 +550,10 @@ func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
 		return base
 	}
 	// Keep the warm read cheap when only a few objects have been touched.
-	if tx.objects.len() < len(base.ids) {
+	if tx.objects.len() < len(base.players) {
 		changed := false
 		for id, obj := range tx.objects.all {
-			if _, member := slices.BinarySearch(base.ids, id); member != isPlayerImage(obj) {
+			if base.since(id) != playerSince(obj) {
 				changed = true
 				break
 			}
@@ -518,15 +564,15 @@ func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
 	}
 	// Staged demotions, recycles and explicit forgets all change the
 	// transaction's object binding. Copy only at the first difference.
-	var ids []types.ObjID
-	for i, id := range base.ids {
-		if obj, seen := tx.objects.get(id); seen && !isPlayerImage(obj) {
-			if ids == nil {
-				ids = make([]types.ObjID, i, len(base.ids))
-				copy(ids, base.ids[:i])
+	var players []playerEntry
+	for i, player := range base.players {
+		if obj, seen := tx.objects.get(player.id); seen && playerSince(obj) != player.since {
+			if players == nil {
+				players = make([]playerEntry, i, len(base.players))
+				copy(players, base.players[:i])
 			}
-		} else if ids != nil {
-			ids = append(ids, id)
+		} else if players != nil {
+			players = append(players, player)
 		}
 	}
 	// Only a staged flag write can add a player to this generation, even
@@ -537,31 +583,30 @@ func (tx *StoreTxn) overlayPlayers(base playerListSnapshot) playerListSnapshot {
 			if !w.flagsSet || !isPlayerImage(obj) || obj.anonymous {
 				continue
 			}
-			if _, present := slices.BinarySearch(base.ids, id); present {
+			if base.since(id) == obj.playerSince {
 				continue
 			}
-			if ids == nil {
-				ids = make([]types.ObjID, len(base.ids), len(base.ids)+1)
-				copy(ids, base.ids)
+			if players == nil {
+				players = make([]playerEntry, len(base.players), len(base.players)+1)
+				copy(players, base.players)
 			}
-			ids = append(ids, id)
+			players = append(players, playerEntry{id, obj.playerSince})
 		}
 	}
-	if ids == nil {
+	if players == nil {
 		return base
 	}
-	slices.Sort(ids)
-	return newPlayerList(ids, base.changeTS)
+	return newPlayerList(players, base.changeTS)
 }
 
-func (tx *StoreTxn) scanPlayers() []types.ObjID {
+func (tx *StoreTxn) scanPlayers() []playerEntry {
 	s := tx.store
 	if !tx.locked {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 	}
 
-	result := []types.ObjID{}
+	var result []playerEntry
 	s.dir.forEach(func(id types.ObjID, slot *objectSlot) bool {
 		if tx.createdObject(id) != nil {
 			return true
@@ -574,17 +619,16 @@ func (tx *StoreTxn) scanPlayers() []types.ObjID {
 			}
 		}
 		if isPlayerImage(obj) {
-			result = append(result, id)
+			result = append(result, playerEntry{id, obj.playerSince})
 		}
 		return true
 	})
-	if tx.staged != nil && len(tx.staged.createdObjects) > 0 {
+	if tx.staged != nil {
 		for id := range tx.staged.createdObjects {
-			if isPlayerImage(tx.objects.value(id)) {
-				result = append(result, id)
+			if obj := tx.objects.value(id); isPlayerImage(obj) {
+				result = append(result, playerEntry{id, obj.playerSince})
 			}
 		}
-		slices.Sort(result)
 	}
 	return result
 }

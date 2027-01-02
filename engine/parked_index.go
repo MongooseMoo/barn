@@ -65,8 +65,8 @@ func (h *parkedTimers) Pop() any {
 }
 
 func (p *parkedIndex) remove(t *Task) {
-	if p.awake[t.ID] == t {
-		delete(p.awake, t.ID)
+	if p.awake[t.leaseKey()] == t {
+		delete(p.awake, t.leaseKey())
 	}
 	if t.parkedMark.position != 0 {
 		heap.Remove(&p.timers, t.parkedMark.position-1)
@@ -101,19 +101,19 @@ func (t *Task) TaskChanged() {
 	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if m.unfinished[t.ID] == t {
+	if m.unfinished[t.leaseKey()] == t {
 		m.queued.place(t)
 		if _, parked := t.ParkedWake(); !parked && t.parkedMark.position != 0 {
 			m.placeLocked(t) // a delayed fork that is no longer one
 		}
 	}
-	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
-		m.parked.awake[t.ID] = t
+	if m.parked.unfile(t) && m.unfinished[t.leaseKey()] == t {
+		m.parked.awake[t.leaseKey()] = t
 	}
 	for child := range m.parked.filedBy[&t.State] {
 		m.parked.unfile(child)
-		if m.unfinished[child.ID] == child {
-			m.parked.awake[child.ID] = child
+		if m.unfinished[child.leaseKey()] == child {
+			m.parked.awake[child.leaseKey()] = child
 		}
 	}
 }
@@ -124,11 +124,11 @@ func (t *Task) TaskChanged() {
 func (m *TaskManager) File(t *Task, changes uint64, readier *task.State, readierChanges uint64) bool {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if t.filedMark.filed || m.parked.awake[t.ID] != t || t.Changes() != changes ||
+	if t.filedMark.filed || m.parked.awake[t.leaseKey()] != t || t.Changes() != changes ||
 		readier != nil && readier.Changes() != readierChanges {
 		return false
 	}
-	delete(m.parked.awake, t.ID)
+	delete(m.parked.awake, t.leaseKey())
 	t.filedMark.filed = true
 	if readier != nil {
 		t.filedMark.readier = readier
@@ -161,8 +161,8 @@ func (m *TaskManager) Changed(now time.Time) (awake, returned []*Task) {
 func (m *TaskManager) Unfile(t *Task) {
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if m.parked.unfile(t) && m.unfinished[t.ID] == t {
-		m.parked.awake[t.ID] = t
+	if m.parked.unfile(t) && m.unfinished[t.leaseKey()] == t {
+		m.parked.awake[t.leaseKey()] = t
 	}
 }
 
@@ -197,7 +197,7 @@ func (p *parkedIndex) place(t *Task, wake time.Time, parked bool) {
 	p.remove(t)
 	switch {
 	case !parked:
-		p.awake[t.ID] = t
+		p.awake[t.leaseKey()] = t
 	case !wake.IsZero():
 		t.parkedMark.wake = wake
 		heap.Push(&p.timers, t)
@@ -214,7 +214,7 @@ func (t *Task) TaskParked(wake time.Time, parked bool) {
 	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
-	if m.unfinished[t.ID] == t {
+	if m.unfinished[t.leaseKey()] == t {
 		m.parked.place(t, wake, parked)
 	}
 }
@@ -231,7 +231,7 @@ func (m *TaskManager) Awake(now time.Time) []*Task {
 func (m *TaskManager) awakeLocked(now time.Time) []*Task {
 	for len(m.parked.timers) != 0 && !m.parked.timers[0].parkedMark.wake.After(now) {
 		t := heap.Pop(&m.parked.timers).(*Task)
-		m.parked.awake[t.ID] = t
+		m.parked.awake[t.leaseKey()] = t
 	}
 	tasks := make([]*Task, 0, len(m.parked.awake))
 	for _, t := range m.parked.awake {

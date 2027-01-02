@@ -3,13 +3,15 @@ package builtins
 import (
 	"bytes"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 )
 
-// stripJSONComments replaces complete comments outside strings with whitespace.
-func stripJSONComments(s string) string {
-	if !strings.Contains(s, "//") && !strings.Contains(s, "/*") {
+// normalizeJSONSpace replaces what only Toast's lexer (yajl_lex.c) skips
+// between tokens, complete comments and the vertical tab and form feed, with
+// spaces.
+func normalizeJSONSpace(s string) string {
+	if !strings.Contains(s, "//") && !strings.Contains(s, "/*") &&
+		strings.IndexByte(s, '\v') < 0 && strings.IndexByte(s, '\f') < 0 {
 		return s
 	}
 
@@ -22,6 +24,10 @@ func stripJSONComments(s string) string {
 			quoted = !quoted
 		case quoted && s[i] == '\\':
 			i++
+		case !quoted && (s[i] == '\v' || s[i] == '\f'):
+			out.WriteString(s[start:i])
+			out.WriteByte(' ')
+			start = i + 1
 		case !quoted && s[i] == '/' && i+1 < len(s):
 			body := s[i+2:]
 			var end int
@@ -76,8 +82,11 @@ func decodeMOOJSONString(raw []byte, limit int) (string, bool) {
 		b := raw[0]
 		switch {
 		case b == '\\':
-			escape := raw[1]
-			raw = raw[2:]
+			escape := byte('"') // the closing quote, after a skipped backslash
+			if len(raw) > 1 {
+				escape = raw[1]
+			}
+			raw = raw[min(2, len(raw)):]
 			switch escape {
 			case 'b':
 				out.WriteString("~08")
@@ -90,23 +99,32 @@ func decodeMOOJSONString(raw []byte, limit int) (string, bool) {
 			case 't':
 				out.WriteByte('\t')
 			case 'u':
-				r := jsonEscapeRune(raw[:4])
-				raw = raw[4:]
-				if r >= 0xD800 && r <= 0xDBFF && len(raw) >= 6 && raw[0] == '\\' && raw[1] == 'u' {
-					if pair := utf16.DecodeRune(r, jsonEscapeRune(raw[2:6])); pair != utf8.RuneError {
-						r = pair
-						raw = raw[6:]
+				r := jsonEscapeRune(raw)
+				raw = raw[min(4, len(raw)):]
+				if r >= 0xD800 && r <= 0xDBFF {
+					if !bytes.HasPrefix(raw, []byte(`\u`)) {
+						// Toast writes "?" for the unpaired half and skips
+						// the character after it, even a backslash.
+						out.WriteByte('?')
+						_, width := utf8.DecodeRune(raw)
+						raw = raw[width:]
+						break
 					}
+					// Toast pairs it with any escape, by its low ten bits.
+					r = 0x10000 + (r&0x3FF)<<10 | jsonEscapeRune(raw[2:])&0x3FF
+					raw = raw[min(6, len(raw)):]
 				}
 				var buf [utf8.UTFMax]byte
-				for _, b := range utf8.AppendRune(buf[:0], r) {
+				for _, b := range appendCodePoint(buf[:0], r) {
 					const hex = "0123456789ABCDEF"
 					out.WriteByte('~')
 					out.WriteByte(hex[b>>4])
 					out.WriteByte(hex[b&15])
 				}
-			default:
+			case '"', '\\', '/':
 				out.WriteByte(escape)
+			default:
+				out.WriteByte('?') // only after a skipped backslash
 			}
 		case b < utf8.RuneSelf:
 			out.WriteByte(b)
@@ -127,9 +145,19 @@ func decodeMOOJSONString(raw []byte, limit int) (string, bool) {
 	return out.String(), true
 }
 
+// appendCodePoint is utf8.AppendRune, except that a surrogate half is encoded
+// like any other code point, as Toast encodes one.
+func appendCodePoint(dst []byte, r rune) []byte {
+	if r >= 0xD800 && r <= 0xDFFF {
+		return append(dst, 0xE0|byte(r>>12), 0x80|byte(r>>6)&0x3F, 0x80|byte(r)&0x3F)
+	}
+	return utf8.AppendRune(dst, r)
+}
+
+// jsonEscapeRune reads the four hex digits at the start of raw.
 func jsonEscapeRune(raw []byte) rune {
 	var r rune
-	for _, digit := range raw {
+	for _, digit := range raw[:min(4, len(raw))] {
 		value, _ := hexDigit(digit)
 		r = r<<4 | rune(value)
 	}

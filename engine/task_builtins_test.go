@@ -31,7 +31,8 @@ func callTaskBuiltin(name string, ctx *builtins.Execution, args []types.Value) t
 	return fn(ctx, args)
 }
 
-func TestQueuedTasksOmitsAnonymousThisFromUnrelatedViewer(t *testing.T) {
+// Toast lists the task and hides the object (anonymizing_var_ref).
+func TestQueuedTasksHidesAnonymousThisFromUnrelatedViewer(t *testing.T) {
 	store := dbstore.NewStore()
 	if err := store.Add(dbstore.NewObject(0, 0)); err != nil {
 		t.Fatalf("add root: %v", err)
@@ -65,14 +66,15 @@ func TestQueuedTasksOmitsAnonymousThisFromUnrelatedViewer(t *testing.T) {
 	if result.IsError() {
 		t.Fatalf("queued_tasks failed: %v", result.Error)
 	}
-	for _, entry := range result.Val.Elements() {
-		if entry.Get(1).Int() == taskID {
-			t.Fatalf("queued_tasks exposed task %d with unrelated anonymous this", taskID)
-		}
+	if result.Val.Len() != 1 || result.Val.Get(1).Get(1).Int() != taskID {
+		t.Fatalf("queued_tasks() = %v, want task %d", result.Val, taskID)
+	}
+	if this := result.Val.Get(1).Get(9); this.Type() != types.TYPE_ANON || this.ID() == anon {
+		t.Fatalf("queued_tasks() shows this %v, want a hidden anonymous object", this)
 	}
 	count := callTaskBuiltin("queued_tasks", ctx, []types.Value{types.NewInt(1), types.NewInt(1)})
-	if count.IsError() || count.Val.Int() != 0 {
-		t.Fatalf("queued_tasks(1, 1) = %+v, want 0", count)
+	if count.IsError() || count.Val.Int() != 1 {
+		t.Fatalf("queued_tasks(1, 1) = %+v, want 1", count)
 	}
 }
 

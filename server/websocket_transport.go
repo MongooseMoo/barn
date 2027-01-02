@@ -38,6 +38,15 @@ type WebSocketTransport struct {
 	// conn.Read, or nil when no read is in flight. Guarded by mu. readMu
 	// serializes readers, so there is at most one in-flight read at a time.
 	readCancel context.CancelFunc
+	// parked is a read that outlived its deadline. The next read waits for it.
+	// Guarded by readMu.
+	parked chan webSocketMessage
+}
+
+type webSocketMessage struct {
+	kind    websocket.MessageType
+	payload []byte
+	err     error
 }
 
 func NewWebSocketTransport(conn wsConn, remoteAddr string) *WebSocketTransport {
@@ -51,10 +60,7 @@ func (t *WebSocketTransport) ReadLine() (string, error) {
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
 
-	ctx, cancel := t.beginRead()
-	defer t.endRead(cancel)
-
-	messageType, payload, err := t.conn.Read(ctx)
+	messageType, payload, err := t.readMessage()
 	if err != nil {
 		return "", err
 	}
@@ -74,6 +80,41 @@ func (t *WebSocketTransport) ReadLine() (string, error) {
 		return "", errWebSocketInvalidInput
 	}
 	return string(payload), nil
+}
+
+// readMessage returns context.DeadlineExceeded at the read deadline. The
+// WebSocket read stays active then, because a read whose context ends closes
+// the connection, and a login that timed out still gets its message.
+func (t *WebSocketTransport) readMessage() (websocket.MessageType, []byte, error) {
+	deadline := t.readDeadline()
+	if deadline.IsZero() && t.parked == nil {
+		ctx, cancel := t.beginRead()
+		defer t.endRead(cancel)
+		return t.conn.Read(ctx)
+	}
+	if t.parked == nil {
+		parked := make(chan webSocketMessage, 1)
+		t.parked = parked
+		ctx, cancel := t.beginRead()
+		go func() {
+			defer t.endRead(cancel)
+			kind, payload, err := t.conn.Read(ctx)
+			parked <- webSocketMessage{kind, payload, err}
+		}()
+	}
+	var expired <-chan time.Time
+	if !deadline.IsZero() {
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case message := <-t.parked:
+		t.parked = nil
+		return message.kind, message.payload, message.err
+	case <-expired:
+		return 0, nil, context.DeadlineExceeded
+	}
 }
 
 func (t *WebSocketTransport) ValidateOutput(message string) error {
@@ -135,20 +176,13 @@ func (t *WebSocketTransport) WakeReader() {
 	}
 }
 
-// beginRead builds the context for the next conn.Read, honoring any deadline
-// set via SetReadDeadline, and records its cancel func so WakeReader can
-// interrupt the read while it is parked.
+// beginRead builds the context for the next conn.Read and records its cancel
+// func so WakeReader can interrupt the read while it is parked.
 func (t *WebSocketTransport) beginRead() (context.Context, context.CancelFunc) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if t.deadline.IsZero() {
-		ctx, cancel = context.WithCancel(ctx)
-	} else {
-		ctx, cancel = context.WithDeadline(ctx, t.deadline)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
 	t.readCancel = cancel
 	return ctx, cancel
 }

@@ -4,7 +4,6 @@ package server
 
 import (
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,15 +15,17 @@ func listenSignals() (<-chan os.Signal, func()) {
 	sigs := []os.Signal{
 		syscall.SIGINT, syscall.SIGTERM, syscall.SIGUSR1, syscall.SIGUSR2,
 		syscall.SIGILL, syscall.SIGQUIT, syscall.SIGSEGV, syscall.SIGBUS,
-		syscall.SIGFPE, syscall.SIGPIPE, syscall.SIGALRM,
+		syscall.SIGFPE, syscall.SIGALRM,
 	}
 	// Preserve an ignored HUP inherited from the launching process.
 	if !signal.Ignored(syscall.SIGHUP) {
 		sigs = append(sigs, syscall.SIGHUP)
 	}
 	// Notify delivers externally sent fault signals here. Synchronous faults
-	// still belong to the Go runtime; exec.Cmd owns child waiting and reaping.
+	// still belong to the Go runtime; exec() waits for its own children.
 	signal.Notify(ch, sigs...)
+	// Toast ignores SIGPIPE, and the programs exec() starts inherit that.
+	signal.Ignore(syscall.SIGPIPE)
 	return ch, func() { signal.Stop(ch) }
 }
 
@@ -53,7 +54,6 @@ func (s *Server) handleOSSignal(sig os.Signal) error {
 	case syscall.SIGHUP, syscall.SIGILL, syscall.SIGQUIT, syscall.SIGSEGV, syscall.SIGBUS:
 		s.connManager.CloseListeners()
 		s.connManager.CloseConnections("server panic")
-		slog.Info("PANIC-DUMPING")
 		return s.Panic(fmt.Sprintf("Caught signal %d", sig))
 	}
 	return nil

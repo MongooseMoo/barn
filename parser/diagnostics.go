@@ -89,9 +89,9 @@ func (p *Parser) parseProgramWithDiagnostics(checkBuiltin func(string, ir.Positi
 			p.diagnostics = append(p.diagnostics, quoteError)
 		}
 	}
-	if malformed := p.lexer.malformedNumber; malformed != nil &&
-		(syntaxError == nil || malformed.Position.Offset <= syntaxError.Position.Offset) {
-		p.diagnostics = append(p.diagnostics, malformed)
+	if stopped := p.lexer.streamError; stopped != nil &&
+		(syntaxError == nil || stopped.Position.Offset <= syntaxError.Position.Offset) {
+		p.diagnostics = append(p.diagnostics, stopped)
 	}
 	if p.lexer.lexicalError != nil {
 		p.diagnostics = append(p.diagnostics, p.lexer.lexicalError)
