@@ -24,12 +24,18 @@ type readSource struct {
 	player                        types.ObjID
 	connectionID, lastInputTaskID int64
 	offline                       bool
+	closed                        bool // booted by an earlier task and still registered
 }
 
 func findReadSource(ctx *Execution, player types.ObjID) (source readSource, found bool) {
 	source.player = player
 	if conn := resolveConnection(ctx, player); conn != nil {
 		source.connectionID = conn.ConnectionID()
+		select {
+		case <-conn.Done():
+			source.closed = true
+		default:
+		}
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			source.lastInputTaskID = inputConn.LastInputTaskID()
 		}
@@ -43,7 +49,7 @@ func findReadSource(ctx *Execution, player types.ObjID) (source readSource, foun
 // isOut reports that no line is left and none will come (tasks.cc is_out_of_input).
 func (source readSource) isOut(ctx *Execution) bool {
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
-	return source.offline && (queue == nil || !queue.HasPendingInput(source.player, source.connectionID))
+	return (source.offline || source.closed) && (queue == nil || !queue.HasPendingInput(source.player, source.connectionID))
 }
 
 // beginReading makes the attempt final: consuming input or registering a reader
@@ -55,10 +61,13 @@ func beginReading(ctx *Execution, builtin string) bool {
 	if ctx.Context != nil {
 		ctx.IrreversibleSideEffect = true
 		// The reader observes force_input, flush_input and option writes that
-		// precede it in the same slice.
+		// precede it in the same slice. A connection that the slice boots stays
+		// its until it ends: Toast's main loop closes it after that.
+		boots := holdBackBoots(ctx)
 		if len(ctx.PendingEffects) != 0 {
 			FlushPendingEffects(ctx)
 		}
+		ctx.PendingEffects = append(ctx.PendingEffects, boots...)
 	}
 	return true
 }

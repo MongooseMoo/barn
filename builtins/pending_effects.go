@@ -116,6 +116,29 @@ func pendingPlayerView(ctx *Execution, player types.ObjID) pendingPlayer {
 	return view
 }
 
+// holdBackBoots takes the boot_player() calls out of the pending effects. It
+// leaves them when a switch_player() is pending, because their order decides
+// which connection is booted.
+func holdBackBoots(ctx *Execution) (boots []task.PendingEffect) {
+	isBoot := func(effect task.PendingEffect) bool { return effect.Kind == task.PendingEffectBootPlayer }
+	if !slices.ContainsFunc(ctx.PendingEffects, isBoot) ||
+		slices.ContainsFunc(ctx.PendingEffects, func(effect task.PendingEffect) bool {
+			return effect.Kind == task.PendingEffectConnectionSwitch
+		}) {
+		return nil
+	}
+	var others []task.PendingEffect
+	for _, effect := range ctx.PendingEffects {
+		if isBoot(effect) {
+			boots = append(boots, effect)
+		} else {
+			others = append(others, effect)
+		}
+	}
+	ctx.PendingEffects = others
+	return boots
+}
+
 // connectedPlayers lists the connected players as this task sees them, with its
 // pending calls applied. A switched connection keeps its place in the list and
 // counts as logged in.
