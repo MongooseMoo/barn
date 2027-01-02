@@ -1573,6 +1573,17 @@ func appendMOORegexpClass(result []byte, pattern string, start int, caseSensitiv
 		switch {
 		case inRange:
 			// The first endpoint was already included as a member.
+			// The stock engine folds the subject before consulting
+			// the class. No input can reach A..Z after ASCII folding.
+			// Leaving those bytes in a range would let the regexp
+			// engine admit their lowercase counterparts as well.
+			if !caseSensitive && previous < 'A' && member > 'Z' {
+				if previous < '@' {
+					result = append(result, '-', '@')
+				}
+				result = appendMOORegexpClassMember(result, '[')
+				previous = '['
+			}
 			if previous < member {
 				result = append(result, '-')
 				result = appendMOORegexpClassMember(result, member)
