@@ -602,12 +602,12 @@ func (tx *StoreTxn) preflightStagedToLiveLocked(writes *writeSet) types.ErrorCod
 		}
 		return s.liveObjectLocked(id)
 	}
-	for key := range st.verbWrites {
-		if baseObject(key.objID).verbByID(key.id) == nil {
+	for key, write := range st.verbWrites {
+		if !write.added && baseObject(key.objID).verbByID(key.id) == nil {
 			return types.E_VERBNF
 		}
 	}
-	if errCode := tx.validateVerbDeleteTargetsLocked(); errCode != types.E_NONE {
+	if errCode := tx.validateVerbEditsLocked(); errCode != types.E_NONE {
 		return errCode
 	}
 	for key := range st.propertyDefines {

@@ -100,7 +100,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		return PropertyView{}, false
 	}
 	if p.Kind == slotop.Discard {
-		if entry := tx.accessRecord(id, name); entry != nil {
+		if entry := tx.accessRecord(propResolveKey{objID: id, name: name, kind: resolveDiscard}); entry != nil {
 			return entry.prop.View(entry.key), entry.ec == types.E_NONE
 		}
 	}
@@ -109,7 +109,7 @@ func (tx *StoreTxn) ProjectProperty(id types.ObjID, name string, p *slotop.Plan,
 		return PropertyView{}, false
 	}
 	if p.Kind == slotop.Discard {
-		prop, key, _, ec := tx.resolveAccess(id, obj, name, false)
+		prop, key, ec := tx.resolveDiscardedProperty(id, obj, name)
 		return prop.View(key), ec == types.E_NONE
 	}
 	key, prop, ok := obj.properties.find(name)

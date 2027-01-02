@@ -102,7 +102,6 @@ func TestSucceedingCoarseBuiltinsCrossBoundary(t *testing.T) {
 	}{
 		{"chparent", builtinChparent, []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)}},
 		{"chparents", builtinChparents, []types.Value{types.NewObj(1), types.NewList(nil)}},
-		{"add_verb", builtinAddVerb, []types.Value{types.NewObj(1), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,16 +127,17 @@ func TestSucceedingCoarseBuiltinsCrossBoundary(t *testing.T) {
 func TestCoarseBuiltinAbortsWhenBoundaryRequestsRetry(t *testing.T) {
 	ctx, store, _ := coarseValidationContext(t)
 	defer func() { ctx.StoreTxn.Release() }()
+	maxObject := store.DirectTxn().MaxObject()
 	ctx.BeforeIrreversibleEffect = func(string) bool {
 		ctx.ConflictRetryRequested = true
 		return true
 	}
-	result := builtinAddVerb(ctx, []types.Value{types.NewObj(1), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")})
+	result := builtinChparent(ctx, []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)})
 	if result.Flow != types.FlowAbortAttempt {
 		t.Fatalf("result = %+v, want abort", result)
 	}
-	if _, err := store.DirectTxn().FindVerbOnObject(1, "x"); err == nil {
-		t.Error("aborted add_verb added the verb")
+	if ctx.LiveStoreMutated || store.DirectTxn().MaxObject() != maxObject {
+		t.Error("aborted chparent reached the live store")
 	}
 }
 
@@ -162,20 +162,20 @@ func BenchmarkFailingCoarseBuiltin(b *testing.B) {
 	}
 }
 
-// BenchmarkSucceedingCoarseBuiltin is a wizard set_verb_args that rewrites
-// #0:look's argument spec unchanged: every check passes and the call mutates.
+// BenchmarkSucceedingCoarseBuiltin is a wizard chparent that leaves #1
+// without a parent, as it was: every check passes and the call mutates.
 func BenchmarkSucceedingCoarseBuiltin(b *testing.B) {
 	ctx, store, _ := coarseValidationContext(b)
 	ctx.StoreTxn.Release()
 	ctx.Programmer = 0
 	setProgrammerWizard(ctx.Context, true)
-	args := []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("none", "none", "none")}
+	args := []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		ctx.StoreTxn = store.BeginSnapshot(0)
 		ctx.LiveStoreMutated = false
-		if result := builtinSetVerbArgs(ctx, args); result.IsError() {
+		if result := builtinChparent(ctx, args); result.IsError() {
 			b.Fatalf("result = %+v, want success", result)
 		}
 		ctx.StoreTxn.Release()
@@ -196,21 +196,6 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 		check  func(*testing.T, *dbstore.Store)
 	}{
 		{
-			name: "add_verb_object_write_flag",
-			fn:   builtinAddVerb,
-			args: []types.Value{types.NewObj(3), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")},
-			revoke: func(t *testing.T, store *dbstore.Store) {
-				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
-					t.Fatalf("revoke write flag: %v", errCode)
-				}
-			},
-			check: func(t *testing.T, store *dbstore.Store) {
-				if _, err := store.DirectTxn().FindVerbOnObject(3, "x"); err == nil {
-					t.Error("add_verb ran after its permission was revoked")
-				}
-			},
-		},
-		{
 			name: "chparent_object_owner",
 			fn:   builtinChparent,
 			args: []types.Value{types.NewObj(1), types.NewObj(3)},
@@ -222,22 +207,6 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 			check: func(t *testing.T, store *dbstore.Store) {
 				if parents, errCode := store.DirectTxn().Parents(1); errCode != types.E_NONE || len(parents) != 0 {
 					t.Errorf("chparent ran after its permission was revoked: parents %v, %v", parents, errCode)
-				}
-			},
-		},
-		{
-			name: "set_verb_args_verb_write_bit",
-			fn:   builtinSetVerbArgs,
-			args: []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("any", "none", "none")},
-			revoke: func(t *testing.T, store *dbstore.Store) {
-				if errCode := store.SetVerbInfo(0, "look", 0, dbstore.VerbRead|dbstore.VerbExecute, []string{"look"}); errCode != types.E_NONE {
-					t.Fatalf("revoke verb write bit: %v", errCode)
-				}
-			},
-			check: func(t *testing.T, store *dbstore.Store) {
-				verb, err := store.DirectTxn().FindVerbOnObject(0, "look")
-				if err != nil || verb.ArgSpec.This != "none" {
-					t.Errorf("set_verb_args ran after its permission was revoked: %+v, %v", verb, err)
 				}
 			},
 		},
@@ -288,7 +257,7 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 
 func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
 	ctx, store, _ := coarseValidationContext(t)
-	addTxnObject(t, store, 3, 0, dbstore.FlagWrite)
+	addTxnObject(t, store, 3, 0, dbstore.FlagFertile)
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer func() { ctx.StoreTxn.Release() }()
@@ -300,8 +269,8 @@ func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
 	// A standalone hook validates under the gate but cannot ask the runtime
 	// to rerun. It keeps its failed transaction and returns false.
 	ctx.BeforeIrreversibleEffect = func(string) bool {
-		if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
-			t.Fatalf("revoke write permission: %v", errCode)
+		if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagFertile, false); errCode != types.E_NONE {
+			t.Fatalf("revoke fertile flag: %v", errCode)
 		}
 		grant, err := store.AcquireExclusive(context.Background())
 		if err != nil {
@@ -316,15 +285,15 @@ func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
 		return false
 	}
 
-	result := builtinAddVerb(ctx, []types.Value{types.NewObj(3), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")})
+	result := builtinChparent(ctx, []types.Value{types.NewObj(1), types.NewObj(3)})
 	if result.Flow != types.FlowException || result.Error != types.E_INVARG {
-		t.Fatalf("add_verb returned %+v, want stale transaction error", result)
+		t.Fatalf("chparent returned %+v, want stale transaction error", result)
 	}
 	if ctx.LiveStoreMutated || store.DirectTxn().Valid(created) {
 		t.Fatal("failed coarse boundary published the staged create")
 	}
-	if _, err := store.DirectTxn().FindVerbOnObject(3, "x"); err == nil {
-		t.Fatal("failed coarse boundary published the verb")
+	if parents, errCode := store.DirectTxn().Parents(1); errCode != types.E_NONE || len(parents) != 0 {
+		t.Fatal("failed coarse boundary published the new parent")
 	}
 }
 
@@ -364,6 +333,96 @@ func TestCoarsePreflightFailuresRetainReadDependencies(t *testing.T) {
 			}
 			if written, errCode := store.DirectTxn().HasObjectFlag(1, dbstore.FlagWrite); errCode != types.E_NONE || written {
 				t.Fatalf("dependent flag committed: %v, %v", written, errCode)
+			}
+		})
+	}
+}
+
+// The verb builtins stage their edit without crossing the boundary, so another
+// task can commit meanwhile. A permission that one of those commits revokes
+// makes this task's commit lose, and the re-run sees E_PERM.
+func TestStagedVerbEditPermissionRevokedBeforeCommit(t *testing.T) {
+	cases := []struct {
+		name   string
+		fn     func(*Execution, []types.Value) types.Result
+		args   []types.Value
+		revoke func(*testing.T, *dbstore.Store)
+		check  func(*testing.T, *dbstore.Store)
+	}{
+		{
+			name: "add_verb_object_write_flag",
+			fn:   builtinAddVerb,
+			args: []types.Value{types.NewObj(3), verbInfoArg(1, "x"), verbArgsArg("none", "none", "none")},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagWrite, false); errCode != types.E_NONE {
+					t.Fatalf("revoke write flag: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				if _, err := store.DirectTxn().FindVerbOnObject(3, "x"); err == nil {
+					t.Error("add_verb ran after its permission was revoked")
+				}
+			},
+		},
+		{
+			name: "set_verb_args_verb_write_bit",
+			fn:   builtinSetVerbArgs,
+			args: []types.Value{types.NewObj(0), types.NewStr("look"), verbArgsArg("any", "none", "none")},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.SetVerbInfo(0, "look", 0, dbstore.VerbRead|dbstore.VerbExecute, []string{"look"}); errCode != types.E_NONE {
+					t.Fatalf("revoke verb write bit: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				verb, err := store.DirectTxn().FindVerbOnObject(0, "look")
+				if err != nil || verb.ArgSpec.This != "none" {
+					t.Errorf("set_verb_args ran after its permission was revoked: %+v, %v", verb, err)
+				}
+			},
+		},
+		{
+			name: "set_verb_info_verb_write_bit",
+			fn:   builtinSetVerbInfo,
+			args: []types.Value{types.NewObj(0), types.NewStr("look"), verbInfoArg(0, "renamed")},
+			revoke: func(t *testing.T, store *dbstore.Store) {
+				if errCode := store.SetVerbInfo(0, "look", 0, dbstore.VerbRead|dbstore.VerbExecute, []string{"look"}); errCode != types.E_NONE {
+					t.Fatalf("revoke verb write bit: %v", errCode)
+				}
+			},
+			check: func(t *testing.T, store *dbstore.Store) {
+				verb, err := store.DirectTxn().FindVerbOnObject(0, "look")
+				if err != nil {
+					t.Errorf("set_verb_info ran after its permission was revoked: %+v, %v", verb, err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store, crossings := coarseValidationContext(t)
+			addTxnObject(t, store, 3, 0, dbstore.FlagWrite)
+			if errCode := store.SetVerbInfo(0, "look", 0, dbstore.VerbRead|dbstore.VerbWrite|dbstore.VerbExecute, []string{"look"}); errCode != types.E_NONE {
+				t.Fatal(errCode)
+			}
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			defer func() { ctx.StoreTxn.Release() }()
+			if result := tc.fn(ctx, tc.args); result.IsError() {
+				t.Fatalf("result = %+v, want success", result)
+			}
+			if *crossings != 0 || ctx.LiveStoreMutated {
+				t.Fatalf("crossings = %d, live mutated = %v, want a staged edit", *crossings, ctx.LiveStoreMutated)
+			}
+			tc.revoke(t, store)
+			if errCode := ctx.StoreTxn.Commit(); errCode == types.E_NONE || !ctx.StoreTxn.ValidationFailed() {
+				t.Fatalf("commit = %s, want a validation loss", errCode)
+			}
+			tc.check(t, store)
+
+			ctx.StoreTxn.Release()
+			ctx.StoreTxn = store.BeginSnapshot(0)
+			if result := tc.fn(ctx, tc.args); result.Flow != types.FlowException || result.Error != types.E_PERM {
+				t.Fatalf("fresh attempt returned %+v, want E_PERM", result)
 			}
 		})
 	}

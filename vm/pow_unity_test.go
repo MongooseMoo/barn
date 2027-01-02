@@ -12,9 +12,10 @@ import (
 func TestPowersNearOne(t *testing.T) {
 	// Independent reference by repeated squaring. Even the largest exponent
 	// here can amplify the rounding errors by at most 63 bits.
-	for _, x := range []float64{1 + 0x1p-52, 1 - 0x1p-53, 1 + 0x1p-24, 1 - 0x1p-16, -(1 + 0x1p-52)} {
-		for _, n := range []int64{1<<16 + 1, 1 << 24, 1<<52 - 1, 1 << 52, 1 << 53, -1 << 52, -1 << 53, 1 << 61, -1 << 61} {
-			if math.Abs((math.Abs(x)-1)*float64(n)) > 710 {
+	for _, x := range []float64{1 + 0x1p-52, 1 - 0x1p-53, 1 + 0x1p-24, 1 - 0x1p-16, -(1 + 0x1p-52), 1.5, -0.75} {
+		for _, n := range []int64{35, -35, -1800, 2551, 1<<16 + 1, 1 << 24, 1<<52 - 1, 1 << 52, 1 << 53, -1 << 52, -1 << 53, 1 << 61, -1 << 61} {
+			// Include subnormal results but exclude overflow and zero underflow.
+			if z := math.Log(math.Abs(x)) * float64(n); z < -745 || z > 709 {
 				continue
 			}
 			p := new(big.Float).SetPrec(256).SetFloat64(x)

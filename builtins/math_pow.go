@@ -42,10 +42,10 @@ func integerPowerMagnitude(x, n float64) float64 {
 	hi, lo, m := expDD(p)
 	// |tail| <= 2^-44, so exp(tail) = 1 + tail to within 2^-87.
 	// Allow for the amplified logarithm error and the exponential bound.
-	lo += hi * tail
+	hi, lo = fastTwoSum(hi, lo+hi*tail)
 	bound := hi * (2*math.Abs(n)*err + 0x1p-69)
-	if r, ok := zivRound(hi, lo, bound); ok && m >= -1021 {
-		return math.Ldexp(r, m)
+	if r, ok := roundExp(hi, lo, bound, m); ok {
+		return r
 	}
 	// |n log(x)| < 746, so 16 guard bits cover error amplification.
 	return zivBig(func(prec uint) *big.Float {

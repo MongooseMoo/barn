@@ -32,8 +32,11 @@ func (o *ownerIDs) note(id types.ObjID) {
 	}
 }
 
-// noteObject notes every owner in an image that did not come from this store.
-func (o *ownerIDs) noteObject(obj *Object) {
+// noteImportedObject records owners and checks slot provenance in the same
+// pass. A positional layout names inherited slots from ancestor definitions.
+// Arbitrary named images (including partial replays) have no such guarantee.
+func (s *Store) noteImportedObject(obj *Object) {
+	o := &s.owners
 	last := obj.owner
 	o.note(last)
 	for _, verb := range obj.verbList {
@@ -43,6 +46,9 @@ func (o *ownerIDs) noteObject(obj *Object) {
 		}
 	}
 	for _, prop := range obj.properties.all() {
+		if !obj.anonymous && (prop.defined && prop.clear || !prop.defined && obj.properties.s.base == nil) {
+			s.verifyInheritedSlots.Store(true)
+		}
 		if prop.owner != last {
 			last = prop.owner
 			o.note(last)

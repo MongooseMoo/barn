@@ -391,7 +391,13 @@ func (vm *VM) executePow() error {
 		return nil
 	}
 
-	result := builtins.FloatPower(af, bf)
+	var result float64
+	// Keep math.Pow's direct square root and reciprocal square root.
+	if af > 0 && af < 0x1p-1022 && math.Abs(bf) != 0.5 && !math.IsNaN(bf) && bf != math.Trunc(bf) {
+		result = subnormalPower(af, bf)
+	} else {
+		result = builtins.FloatPower(af, bf)
+	}
 
 	if math.IsNaN(result) || math.IsInf(result, 0) {
 		return newMooError(types.E_FLOAT, "result is NaN or Inf")
@@ -405,6 +411,24 @@ func (vm *VM) executePow() error {
 
 	vm.Push(types.NewFloat(result))
 	return nil
+}
+
+// subnormalPower avoids passing a subnormal to the logarithm in math.Pow.
+// Write x = m * 2^e, then separate e*y into an integer scale and a small
+// residual. FMA retains the low bits that rounding e*y first would lose.
+func subnormalPower(x, y float64) float64 {
+	// x < 2^-1022, so beyond these bounds even the largest base
+	// must underflow to zero or overflow. Bound the integer conversion too.
+	if y >= 2 {
+		return 0
+	}
+	if y <= -2 {
+		return math.Inf(1)
+	}
+	m, e := math.Frexp(x)
+	scale := math.RoundToEven(float64(e) * y)
+	fraction := math.FMA(float64(e), y, -scale)
+	return math.Ldexp(math.Pow(m, y)*math.Exp2(fraction), int(scale))
 }
 
 func intPowNonnegative(base, exp int64) int64 {

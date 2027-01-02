@@ -61,6 +61,10 @@ func TestRelativeHeadingLargeCoordinates(t *testing.T) {
 		{name: "horizontal and vertical subtraction", start: point(-max, -max, max), end: point(max, max, -max), xy: 44, z: -35},
 		{name: "vertical subtraction", start: point(0, 0, -max), end: point(max, 0, max), xy: 0, z: 63},
 		{name: "tiny horizontal direction", start: point(0, 0, -max), end: point(0, -math.SmallestNonzeroFloat64, max), xy: 270, z: 89},
+		// Toast's degree conversion gives just under 180 for +pi and just
+		// over 180 for -pi after wrapping, before truncation to int.
+		{name: "below negative axis", start: origin, end: point(-1e300, -1e-300, 0), xy: 180, z: 0},
+		{name: "above negative axis", start: origin, end: point(-1e300, 1e-300, 0), xy: 179, z: 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

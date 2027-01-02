@@ -87,6 +87,7 @@ type pcrePattern struct {
 	re2Contextual   bool
 	re2Dollar       bool
 	re2Nullable     bool
+	re2Run          *[128]bool // greedy runs of one class, on ASCII subjects
 	re2Prefix       pcreLiteral
 	re2Literals     []pcreLiteral
 	prefilter       *regexp.Regexp
@@ -158,18 +159,11 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 		return entry.pcre, entry.err
 	}
 
-	cc := pcre2.NewCompileContext()
-	// The stock oracle uses PCRE2 10.42, before variable lookbehind.
-	cc.SetMaxVarlookbehind(0)
 	if !caseSensitive {
 		options |= pcre2.PCRE2_CASELESS
 	}
-	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
-	if code == nil {
-		if rc == pcreLookbehindBranchLen {
-			rc = pcreLookbehindNotFixed
-		}
-		err := &pcreCompileError{rc, offset}
+	pattern, code, err := compileStockPCRE(pattern, options)
+	if err != nil {
 		storeRegexpCacheEntry(key, regexpCacheEntry{err: err})
 		return nil, err
 	}

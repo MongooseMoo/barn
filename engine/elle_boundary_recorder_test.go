@@ -86,10 +86,8 @@ func TestElleRecorderFailureAfterIrreversiblePublicationKeepsBothOutcomes(t *tes
 		t.Skip("commit failure outcome hook requires -tags elle")
 	}
 	store := newBoundaryTestStore(t)
-	for _, id := range []types.ObjID{1, 2} {
-		if err := store.Add(dbstore.NewObject(id, 0)); err != nil {
-			t.Fatal(err)
-		}
+	if err := store.Add(dbstore.NewObject(2, 0)); err != nil {
+		t.Fatal(err)
 	}
 	recorder := newElleRecorder()
 	var observe builtins.BuiltinFunc = recorder.observe

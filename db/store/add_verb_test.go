@@ -122,8 +122,7 @@ func TestAddVerbSharesUnchangedVerbs(t *testing.T) {
 	}
 }
 
-// One op adds V verbs to one object in one task, each the way the
-// add_verb builtin does: publish it, then adopt it into the task's view.
+// One op adds V verbs to one object in one task and commits them.
 func BenchmarkAddVerb(b *testing.B) {
 	for _, size := range []int{300, 3000} {
 		b.Run(fmt.Sprintf("V%d", size), func(b *testing.B) {
@@ -136,13 +135,12 @@ func BenchmarkAddVerb(b *testing.B) {
 				s, ids := immutFixture(b, 1)
 				tx := s.BeginSnapshot(0)
 				for _, verb := range verbs {
-					if _, ec := s.AddVerb(ids[0], verb); ec != types.E_NONE {
+					if _, ec := tx.AddVerb(ids[0], verb); ec != types.E_NONE {
 						b.Fatal(ec)
 					}
-					tx.MarkLiveMutated()
-					if ec := tx.AdoptLiveVerbs(ids[0]); ec != types.E_NONE {
-						b.Fatal(ec)
-					}
+				}
+				if ec := tx.Commit(); ec != types.E_NONE {
+					b.Fatal(ec)
 				}
 				tx.Release()
 			}

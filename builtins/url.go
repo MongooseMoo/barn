@@ -53,26 +53,37 @@ func builtinUrlDecode(ctx *Execution, args []types.Value) types.Result {
 }
 
 func toastURLDecode(s string) string {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != '%' || i+2 >= len(s) {
-			out = append(out, s[i])
-			continue
-		}
-		hi, okHi := fromHex(s[i+1])
-		lo, okLo := fromHex(s[i+2])
-		if !okHi || !okLo {
-			out = append(out, s[i])
-			continue
-		}
-		b := hi<<4 | lo
-		if b == 0 {
+	var out strings.Builder
+	start := 0
+	for pos := 0; pos+2 < len(s); {
+		next := strings.IndexByte(s[pos:], '%')
+		if next < 0 || pos+next+2 >= len(s) {
 			break
 		}
-		out = append(out, b)
-		i += 2
+		pos += next
+		hi, okHi := fromHex(s[pos+1])
+		lo, okLo := fromHex(s[pos+2])
+		if !okHi || !okLo {
+			pos++
+			continue
+		}
+		if start == 0 {
+			out.Grow(len(s))
+		}
+		out.WriteString(s[start:pos])
+		b := hi<<4 | lo
+		if b == 0 {
+			return out.String()
+		}
+		out.WriteByte(b)
+		pos += 3
+		start = pos
 	}
-	return string(out)
+	if start == 0 {
+		return s
+	}
+	out.WriteString(s[start:])
+	return out.String()
 }
 
 func fromHex(b byte) (byte, bool) {
