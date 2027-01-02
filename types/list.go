@@ -318,6 +318,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
 			continue
 		}
+		// A shared string header or the same inline byte window proves
+		// equality. Keep the normal folded comparison for distinct strings.
+		if TypeCode(a.tag) == TYPE_STR && b.tag == a.tag && a.ref == b.ref && a.n == b.n {
+			continue
+		}
 		if !a.Equal(b) {
 			return false
 		}
