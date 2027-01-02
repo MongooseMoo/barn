@@ -100,13 +100,15 @@ func TestSucceedingCoarseBuiltinsCrossBoundary(t *testing.T) {
 		fn   func(*Execution, []types.Value) types.Result
 		args []types.Value
 	}{
-		{"chparent", builtinChparent, []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)}},
-		{"chparents", builtinChparents, []types.Value{types.NewObj(1), types.NewList(nil)}},
+		{"renumber", builtinRenumber, []types.Value{types.NewObj(2)}},
+		{"reset_max_object", builtinResetMaxObject, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, _, crossings := coarseValidationContext(t)
 			defer func() { ctx.StoreTxn.Release() }()
+			ctx.Programmer = 0
+			setProgrammerWizard(ctx.Context, true)
 			result := tc.fn(ctx, tc.args)
 			if result.IsError() {
 				t.Fatalf("result = %+v, want success", result)
@@ -132,18 +134,20 @@ func TestCoarseBuiltinAbortsWhenBoundaryRequestsRetry(t *testing.T) {
 		ctx.ConflictRetryRequested = true
 		return true
 	}
-	result := builtinChparent(ctx, []types.Value{types.NewObj(1), types.NewObj(types.ObjNothing)})
+	ctx.Programmer = 0
+	setProgrammerWizard(ctx.Context, true)
+	result := builtinRenumber(ctx, []types.Value{types.NewObj(2)})
 	if result.Flow != types.FlowAbortAttempt {
 		t.Fatalf("result = %+v, want abort", result)
 	}
 	if ctx.LiveStoreMutated || store.DirectTxn().MaxObject() != maxObject {
-		t.Error("aborted chparent reached the live store")
+		t.Error("aborted renumber reached the live store")
 	}
 }
 
-// BenchmarkFailingCoarseBuiltin is a non-wizard chparent that fails E_PERM
+// BenchmarkFailingChparent is a non-wizard chparent that fails E_PERM
 // while the task holds one staged create (issue #1298).
-func BenchmarkFailingCoarseBuiltin(b *testing.B) {
+func BenchmarkFailingChparent(b *testing.B) {
 	ctx, store, _ := coarseValidationContext(b)
 	ctx.StoreTxn.Release()
 	args := []types.Value{types.NewObj(2), types.NewObj(1)}
@@ -162,9 +166,9 @@ func BenchmarkFailingCoarseBuiltin(b *testing.B) {
 	}
 }
 
-// BenchmarkSucceedingCoarseBuiltin is a wizard chparent that leaves #1
-// without a parent, as it was: every check passes and the call mutates.
-func BenchmarkSucceedingCoarseBuiltin(b *testing.B) {
+// BenchmarkChparent is a wizard chparent that leaves #1 without a parent, as it
+// was: every check passes and the call stages the change.
+func BenchmarkChparent(b *testing.B) {
 	ctx, store, _ := coarseValidationContext(b)
 	ctx.StoreTxn.Release()
 	ctx.Programmer = 0
@@ -196,17 +200,23 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 		check  func(*testing.T, *dbstore.Store)
 	}{
 		{
-			name: "chparent_object_owner",
-			fn:   builtinChparent,
+			// Only a slot this task recycled sends recreate to the live store.
+			name: "recreate_parent_fertile",
+			fn: func(ctx *Execution, args []types.Value) types.Result {
+				if _, errCode := ctx.StoreTxn.RecycleObject(args[0].ID()); errCode != types.E_NONE {
+					return types.Err(errCode)
+				}
+				return builtinRecreate(ctx, args)
+			},
 			args: []types.Value{types.NewObj(1), types.NewObj(3)},
 			revoke: func(t *testing.T, store *dbstore.Store) {
-				if errCode := store.DirectTxn().SetObjectOwner(1, 0); errCode != types.E_NONE {
-					t.Fatalf("change object owner: %v", errCode)
+				if errCode := store.DirectTxn().SetObjectFlag(3, dbstore.FlagFertile, false); errCode != types.E_NONE {
+					t.Fatalf("revoke fertile flag: %v", errCode)
 				}
 			},
 			check: func(t *testing.T, store *dbstore.Store) {
 				if parents, errCode := store.DirectTxn().Parents(1); errCode != types.E_NONE || len(parents) != 0 {
-					t.Errorf("chparent ran after its permission was revoked: parents %v, %v", parents, errCode)
+					t.Errorf("recreate ran after its permission was revoked: parents %v, %v", parents, errCode)
 				}
 			},
 		},
@@ -214,7 +224,7 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, store, _ := coarseValidationContext(t)
-			addTxnObject(t, store, 3, 0, dbstore.FlagWrite|dbstore.FlagFertile)
+			addTxnObject(t, store, 3, 0, dbstore.FlagFertile)
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
@@ -265,6 +275,9 @@ func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
 	if errCode != types.E_NONE {
 		t.Fatalf("stage create: %v", errCode)
 	}
+	if fertile, errCode := ctx.StoreTxn.HasObjectFlag(3, dbstore.FlagFertile); errCode != types.E_NONE || !fertile {
+		t.Fatalf("read fertile flag: %v, %v", fertile, errCode)
+	}
 
 	// A standalone hook validates under the gate but cannot ask the runtime
 	// to rerun. It keeps its failed transaction and returns false.
@@ -285,15 +298,14 @@ func TestCoarseBuiltinRefusesBoundaryConflictWithoutRetry(t *testing.T) {
 		return false
 	}
 
-	result := builtinChparent(ctx, []types.Value{types.NewObj(1), types.NewObj(3)})
+	ctx.Programmer = 0
+	setProgrammerWizard(ctx.Context, true)
+	result := builtinRenumber(ctx, []types.Value{types.NewObj(3)})
 	if result.Flow != types.FlowException || result.Error != types.E_INVARG {
-		t.Fatalf("chparent returned %+v, want stale transaction error", result)
+		t.Fatalf("renumber returned %+v, want stale transaction error", result)
 	}
 	if ctx.LiveStoreMutated || store.DirectTxn().Valid(created) {
 		t.Fatal("failed coarse boundary published the staged create")
-	}
-	if parents, errCode := store.DirectTxn().Parents(1); errCode != types.E_NONE || len(parents) != 0 {
-		t.Fatal("failed coarse boundary published the new parent")
 	}
 }
 

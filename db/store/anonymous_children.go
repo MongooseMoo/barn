@@ -25,6 +25,14 @@ func (s *anonymousChildSet) remove(id types.ObjID) {
 	}
 }
 
+func (s *anonymousChildSet) edit(d contentsDelta) {
+	if d.add {
+		s.add(d.id)
+	} else {
+		s.remove(d.id)
+	}
+}
+
 func (s anonymousChildSet) ids() []types.ObjID {
 	if s.len() == 0 {
 		return nil

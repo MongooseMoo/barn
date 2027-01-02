@@ -1143,8 +1143,8 @@ func (tx *StoreTxn) readPropMemo(key propResolveKey, root *Object, entry *propMe
 // and builds the result from the slots that view holds. An object the txn has
 // not privatized is its snapshot's image, which the clock vouches for. A
 // private copy can differ from it by the txn's own writes, but never in its
-// parents (topology changes are live mutations, which turn the memo off), so
-// the walk would visit it in the same place and act on it the same way exactly
+// parents (a path through an object whose parents it changed is not replayed),
+// so the walk would visit it in the same place and act on it the same way exactly
 // when it is valid alike, has a slot for the name alike, and that slot is
 // clear except at the holder. It reports false, having marked nothing, when
 // that does not hold.
@@ -1164,7 +1164,7 @@ func (tx *StoreTxn) replayPropMemo(key propResolveKey, name string, entry *propM
 		obj := tx.object(st.id)
 		owned := tx.owned[st.id] != 0
 		unowned = unowned && !owned
-		if validLiveObject(obj) != st.valid {
+		if validLiveObject(obj) != st.valid || owned && tx.parentsStaged(st.id) {
 			sc.steps = steps[:0]
 			return Property{}, types.E_NONE, false
 		}

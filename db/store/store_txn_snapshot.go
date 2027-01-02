@@ -1,7 +1,6 @@
 package store
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -62,8 +61,8 @@ const (
 	facetProperties
 	facetPropOrder
 	facetVerbs
-	// facetsAll is every facet a write can change in place. Parents,
-	// anonymousChildren and chparentChildren are only ever replaced whole.
+	// facetsAll is every facet a write can change in place. Parents and
+	// anonymousChildren are only ever replaced whole.
 	facetsAll = facetObject | facetProperties | facetPropOrder | facetVerbs
 )
 
@@ -242,6 +241,9 @@ func (tx *StoreTxn) markPropertyReadKey(objID types.ObjID, key string, prop Prop
 	}
 	wkey := propertyWriteKey(rkey)
 	if st := tx.staged; st != nil {
+		if st.reseeded[objID] {
+			return // reseedView recorded every slot, and some are this txn's own
+		}
 		if _, staged := st.propertyDefines[wkey]; staged {
 			return
 		}
@@ -306,7 +308,7 @@ func (tx *StoreTxn) markPropertyAccess(objID types.ObjID, key string, prop Prope
 		return false
 	}
 	if st := tx.staged; st != nil {
-		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil || len(st.propertyRenames) != 0 {
+		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil || st.reseeded[objID] || len(st.propertyRenames) != 0 {
 			return false
 		}
 	}
@@ -377,11 +379,6 @@ func cloneObjectNonVerbState(obj *Object) *Object {
 	clone.propOrder = append([]string(nil), obj.propOrder...)
 
 	clone.properties = obj.properties.clone()
-	// Every writer of chparentChildren makes the map when it is nil.
-	clone.chparentChildren = nil
-	if len(obj.chparentChildren) > 0 {
-		clone.chparentChildren = maps.Clone(obj.chparentChildren)
-	}
 	return &clone
 }
 

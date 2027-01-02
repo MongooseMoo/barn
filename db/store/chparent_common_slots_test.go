@@ -12,7 +12,7 @@ import (
 // recursing at :997-1046). On the txn path the values are written in the same
 // txn as the chparent, as the builtin sees them.
 func TestChangeParentsKeepsCommonAncestorSlots(t *testing.T) {
-	for _, path := range []string{"direct", "committed", "txn"} {
+	for _, path := range []string{"direct", "committed", "txn", "staged"} {
 		t.Run(path, func(t *testing.T) {
 			s := NewStore()
 			do := func(f func(tx *StoreTxn)) {
@@ -64,10 +64,18 @@ func TestChangeParentsKeepsCommonAncestorSlots(t *testing.T) {
 					t.Fatalf("ChangeParents: %v", code)
 				}
 			}
-			if path != "txn" {
+			switch path {
+			case "direct", "committed":
 				do(write)
 				move()
-			} else {
+			case "staged":
+				do(func(tx *StoreTxn) {
+					write(tx)
+					if code := tx.ChangeParents(x, []types.ObjID{d}, nil); code != types.E_NONE {
+						t.Fatalf("ChangeParents: %v", code)
+					}
+				})
+			default:
 				do(func(tx *StoreTxn) {
 					write(tx)
 					move()

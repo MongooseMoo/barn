@@ -103,8 +103,24 @@ func PropertyNameKey(name string) string {
 	return propertyNameKey(name)
 }
 
-// reseedInheritedPropertiesLocked rebuilds the inherited slots of obj, whose
-// parents were oldParents, and of every descendant of obj.
+// slotReseed rebuilds the inherited slots of an object that changed parents, and
+// of its descendants, on the images of one kind of writer: a coarse operation on
+// the live store, or a transaction on its private view.
+type slotReseed struct {
+	ts uint64 // the version of every slot it rewrites
+	// object returns a valid object as it is now, or nil.
+	object  func(types.ObjID) *Object
+	subtree func(types.ObjID) *Object // object, for the walk down the children
+	inherit func(parents []types.ObjID, owner types.ObjID) propTable
+	// writable returns a descendant's image with a property table of its own.
+	writable func(*Object) *Object
+	// changed follows the rewrite of obj's slots. dropped reports whether a
+	// value that may hold a reference went away.
+	changed func(obj *Object, dropped bool)
+}
+
+// run rebuilds the inherited slots of obj, whose parents were oldParents, and
+// of every descendant of obj.
 //
 // obj's slots are each rewritten at ts: a read of a clear slot depends on the
 // ancestry it resolved through, so its version must change with it. A
@@ -113,44 +129,65 @@ func PropertyNameKey(name string) string {
 // through obj, and keeps the rest as they are: a read that resolves a clear slot
 // of it through obj records obj's rewritten slot. A descendant with no slot to
 // lose or gain is left alone.
-func (s *Store) reseedInheritedPropertiesLocked(obj *Object, oldParents []types.ObjID, ts uint64, writable func(*Object) *Object) {
+func (r slotReseed) run(obj *Object, oldParents []types.ObjID) {
+	ancestry := movedAncestry{moved: obj.id, oldParents: oldParents, object: r.object}
+	subtree, inSubtree := inheritanceSubtree(obj.id, r.subtree)
+	r.changed(obj, r.rebuild(obj, ancestry))
+	if len(subtree) == 1 {
+		// No descendant takes the ancestry change.
+		return
+	}
+	// obj is not its own ancestor, so its rebuild changed nothing these read.
+	lost, gained := changedAncestors(oldParents, obj.parents, r.object)
+	var gainedSlots []gainedSlot
+	for ancestorID, names := range gained {
+		for _, name := range names {
+			if from, ok := obj.properties.lookup(name); ok {
+				gainedSlots = append(gainedSlots, gainedSlot{ancestorID, name, from})
+			}
+		}
+	}
+	others := otherAncestors(obj.id, inSubtree, r.object)
+	for _, id := range subtree[1:] {
+		current, other := r.object(id), others(id)
+		if !current.properties.shadows() && !ancestorChangeTouches(current, lost, gained, other) {
+			continue
+		}
+		current = r.writable(current)
+		slots := sameNameSlots(current, lost, gained, other)
+		dropped := applyAncestorChange(current, lost, gainedSlots, other, slots, r.ts)
+		for name, slots := range slots {
+			from, _ := obj.properties.lookup(name)
+			if ancestry.relayout(current, name, slots, from, r.ts) {
+				dropped = true
+			}
+		}
+		r.changed(current, dropped)
+	}
+}
+
+// liveSlotReseedLocked is slotReseed on the live store, for an operation that
+// holds store.mu.Lock and owns the image of each object it runs on.
+func (s *Store) liveSlotReseedLocked(ts uint64, writable func(*Object) *Object) slotReseed {
 	object := func(id types.ObjID) *Object {
 		if o := s.liveObjectLocked(id); validLiveObject(o) {
 			return o
 		}
 		return nil
 	}
-	ancestry := movedAncestry{moved: obj.id, oldParents: oldParents, object: object}
-	subtree, inSubtree := inheritanceSubtree(obj.id, object)
-	if s.rebuildInheritedSlotsLocked(obj, ancestry, ts) {
-		s.refreshDirectRefs(obj.id)
-	}
-	if len(subtree) == 1 {
-		// No descendant takes the ancestry change.
-		return
-	}
-	// obj is not its own ancestor, so its rebuild changed nothing these read.
-	lost, gained := changedAncestors(oldParents, obj.parents, object)
-	others := otherAncestors(obj.id, inSubtree, object)
-	for _, id := range subtree[1:] {
-		current, other := object(id), others(id)
-		if !current.properties.shadows() && !ancestorChangeTouches(current, lost, gained, other) {
-			continue
-		}
-		current = writable(current)
-		current.properties = current.properties.clone()
-		slots := sameNameSlots(current, lost, gained, other)
-		refsChanged := applyAncestorChange(current, obj, lost, gained, other, slots, ts)
-		for name, slots := range slots {
-			from, _ := obj.properties.lookup(name)
-			if ancestry.relayout(current, name, slots, from, ts) {
-				refsChanged = true
+	return slotReseed{
+		ts: ts, object: object, subtree: object, inherit: s.copyInheritedPropertiesLocked,
+		writable: func(o *Object) *Object {
+			o = writable(o)
+			o.properties = o.properties.clone()
+			return o
+		},
+		changed: func(o *Object, dropped bool) {
+			stampObjectProperties(o, ts)
+			if dropped {
+				s.refreshDirectRefs(o.id)
 			}
-		}
-		stampObjectProperties(current, ts)
-		if refsChanged {
-			s.refreshDirectRefs(id)
-		}
+		},
 	}
 }
 
@@ -205,16 +242,15 @@ func loses(lost map[types.ObjID][]string, other map[types.ObjID]bool, name strin
 	return false
 }
 
-// rebuildInheritedSlotsLocked rebuilds current's inherited slots from its
-// parents, keeping those of ancestors common to its old and new ancestry, and
-// rewrites each at ts.
-func (s *Store) rebuildInheritedSlotsLocked(current *Object, ancestry movedAncestry, ts uint64) bool {
-	newProps := s.copyInheritedPropertiesLocked(current.parents, current.owner)
+// rebuild builds current's inherited slots from its parents, keeping those of
+// ancestors common to its old and new ancestry, and rewrites each at r.ts.
+func (r slotReseed) rebuild(current *Object, ancestry movedAncestry) bool {
+	newProps := r.inherit(current.parents, current.owner)
 	old := current.properties
 	refsChanged := keepCommonAncestorSlots(current, newProps, keptInheritedNames(current.id, ancestry.moved, ancestry.oldParents, ancestry.object))
 	for name, prop := range newProps.all() {
 		if !prop.defined {
-			prop.version = ts
+			prop.version = r.ts
 			newProps.put(name, prop)
 		}
 	}
@@ -222,19 +258,27 @@ func (s *Store) rebuildInheritedSlotsLocked(current *Object, ancestry movedAnces
 	for _, name := range old.shadowedNames() {
 		// The new parents define the name once at most, or the move is refused.
 		from, _ := newProps.lookup(name)
-		if ancestry.relayout(current, name, old.named(name), from, ts) {
+		if ancestry.relayout(current, name, old.named(name), from, r.ts) {
 			refsChanged = true
 		}
 	}
 	return refsChanged
 }
 
+// gainedSlot is the moved object's slot of a property defined by an ancestor it
+// gained.
+type gainedSlot struct {
+	ancestorID types.ObjID
+	name       string
+	from       Property
+}
+
 // applyAncestorChange removes obj's slots of the properties defined by the
-// ancestors in lost, and gives it a new clear slot, at ts and from moved's
-// slot, of each property defined by those in gained, skipping the ancestors in
-// other and the names in skip. Slots obj defines stay. New clear slots carry no direct references, so
-// only the removal or replacement of an existing value can change the index.
-func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]string, other map[types.ObjID]bool, skip map[string][]Property, ts uint64) bool {
+// ancestors in lost, and gives it a new clear slot, at ts, for each of gained,
+// skipping the ancestors in other and the names in skip. Slots obj defines
+// stay. New clear slots carry no direct references, so only the removal or
+// replacement of an existing value can change the index.
+func applyAncestorChange(obj *Object, lost map[types.ObjID][]string, gained []gainedSlot, other map[types.ObjID]bool, skip map[string][]Property, ts uint64) bool {
 	refsChanged := false
 	for ancestorID, names := range lost {
 		if other[ancestorID] {
@@ -250,25 +294,19 @@ func applyAncestorChange(obj, moved *Object, lost, gained map[types.ObjID][]stri
 			}
 		}
 	}
-	for ancestorID, names := range gained {
-		if other[ancestorID] {
+	for _, g := range gained {
+		if other[g.ancestorID] || skip[g.name] != nil {
 			continue
 		}
-		for _, name := range names {
-			from, ok := moved.properties.lookup(name)
-			if !ok || skip[name] != nil {
+		if prop, ok := obj.properties.lookup(g.name); ok {
+			if prop.defined {
 				continue
 			}
-			if prop, ok := obj.properties.lookup(name); ok {
-				if prop.defined {
-					continue
-				}
-				refsChanged = refsChanged || prop.value.MayHoldFinalizable()
-			}
-			slot := inheritedSlot(from, obj.owner)
-			slot.version = ts
-			obj.properties.put(name, slot)
+			refsChanged = refsChanged || prop.value.MayHoldFinalizable()
 		}
+		slot := inheritedSlot(g.from, obj.owner)
+		slot.version = ts
+		obj.properties.put(g.name, slot)
 	}
 	return refsChanged
 }

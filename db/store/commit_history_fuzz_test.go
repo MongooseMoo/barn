@@ -23,6 +23,7 @@ import (
 //     (validateReadsLocked, store_txn_validation.go:32);
 //   - a transaction with no staged writes reads exactly the committed state at
 //     its snapshot, however many commits land after it;
+//   - a commit fails only when something was published since its snapshot;
 //   - reads carried across a boundary are still current at the final commit.
 //
 // Property reads go through FindPropertyRenewing, as the VM's do, and every
@@ -69,6 +70,7 @@ const (
 	readDefined
 	readProp
 	readVerb
+	readInheritedVerb
 )
 
 type historyReadKey struct {
@@ -100,6 +102,12 @@ func historyRead(tx *StoreTxn, k historyReadKey) string {
 			return ec.String()
 		}
 		return fmt.Sprintf("%s owner=%d clear=%v defined=%v", p.Value, p.Owner, p.Clear, p.Defined)
+	case readInheritedVerb:
+		v, at, err := tx.FindVerb(k.obj, k.name)
+		if err != nil {
+			return "no verb"
+		}
+		return fmt.Sprint(at, v.Names, v.Code)
 	default:
 		v, err := tx.FindVerbOnObject(k.obj, k.name)
 		if err != nil {
@@ -120,7 +128,8 @@ func historyKeys(maxID types.ObjID) []historyReadKey {
 			keys = append(keys, historyReadKey{kind: readProp, obj: id, name: name})
 		}
 		for _, name := range historyVerbs {
-			keys = append(keys, historyReadKey{kind: readVerb, obj: id, name: name})
+			keys = append(keys, historyReadKey{kind: readVerb, obj: id, name: name},
+				historyReadKey{kind: readInheritedVerb, obj: id, name: name})
 		}
 	}
 	return keys
@@ -161,6 +170,8 @@ const (
 	opRecycle
 	opDeleteVerb
 	opSetVerbCode
+	opAddVerb
+	opChangeParents
 	opMapFetch    // the map of #0.m[key], before the key is evaluated
 	opMapEntry    // [key] of the most recent unread fetch
 	opMapWrite    // #0.m[key] = value
@@ -174,6 +185,8 @@ type historyOp struct {
 	obj   types.ObjID
 	name  string
 	value int64
+	// parents are the new parents of a change of parents.
+	parents []types.ObjID
 	// created is the id a create allocated; the replay creates the same id.
 	created types.ObjID
 	// absent is set when an object operand did not exist in the txn's view.
@@ -182,8 +195,8 @@ type historyOp struct {
 }
 
 func (op historyOp) String() string {
-	return fmt.Sprintf("{kind:%d read:%+v obj:#%d name:%q value:%d created:#%d absent:%v result:%q}",
-		op.kind, op.read, op.obj, op.name, op.value, op.created, op.absent, op.result)
+	return fmt.Sprintf("{kind:%d read:%+v obj:#%d name:%q value:%d parents:%v created:#%d absent:%v result:%q}",
+		op.kind, op.read, op.obj, op.name, op.value, op.parents, op.created, op.absent, op.result)
 }
 
 // apply runs op on tx and returns its rendered result. On the replay store,
@@ -291,6 +304,11 @@ func (op *historyOp) applyOne(tx *StoreTxn, forceID func(types.ObjID), caps *[]h
 			return "no verb"
 		}
 		return tx.DeleteResolvedVerb(resolved).String()
+	case opAddVerb:
+		_, ec := tx.AddVerb(op.obj, historyVerb(op.name))
+		return ec.String()
+	case opChangeParents:
+		return changeHistoryParents(tx, op.obj, op.parents)
 	default:
 		return tx.SetVerbCode(op.obj, op.name, []string{fmt.Sprintf("return %d;", op.value)}).String()
 	}
@@ -308,16 +326,24 @@ type historyTxn struct {
 	// carried holds reads from earlier segments with their value at the
 	// boundary that carried them.
 	carried map[historyReadKey]string
+	// published is commitHistory.published when the segment began.
+	published int
 }
 
 type commitHistory struct {
+	// published counts the publications so far.
+	published int
+	lastObj   types.ObjID // the last object an op drew
 	t         *rapid.T
 	real, ref *Store
 	txns      [3]*historyTxn
 }
 
+// historyBystander is an object no operation here names.
+const historyBystander types.ObjID = 4
+
 // newHistoryStore builds #0 defining a, #1 (child of #0) defining b with verb
-// v0, #2 (child of #1) and #3 (child of #0).
+// v0, #2 (child of #1), #3 (child of #0) and the bystander.
 func newHistoryStore(t *rapid.T) *Store {
 	s := NewStore()
 	if err := s.Add(NewObject(0, types.ObjNothing)); err != nil {
@@ -328,6 +354,9 @@ func newHistoryStore(t *rapid.T) *Store {
 		if _, ec := d.CreateObject([]types.ObjID{parent}, types.ObjNothing); ec != types.E_NONE {
 			t.Fatalf("create under #%d: %s", parent, ec)
 		}
+	}
+	if _, ec := d.CreateObject(nil, types.ObjNothing); ec != types.E_NONE {
+		t.Fatalf("create bystander: %s", ec)
 	}
 	for id, name := range []string{"a", "b"} {
 		id := types.ObjID(id)
@@ -395,7 +424,7 @@ func (h *commitHistory) releaseAll() {
 }
 
 func (h *commitHistory) begin(tx *StoreTxn, carried map[historyReadKey]string) *historyTxn {
-	return &historyTxn{tx: tx, begin: h.committedDump(h.ref), carried: carried}
+	return &historyTxn{tx: tx, begin: h.committedDump(h.ref), carried: carried, published: h.published}
 }
 
 func (h *commitHistory) dumpRange() types.ObjID {
@@ -416,32 +445,53 @@ func (h *commitHistory) requireSameCommitted(after string) {
 }
 
 func (h *commitHistory) drawObject(label string) types.ObjID {
-	return types.ObjID(rapid.IntRange(0, int(h.dumpRange())).Draw(h.t, label))
+	id := types.ObjID(rapid.IntRange(0, int(h.dumpRange())-1).Draw(h.t, label))
+	if id >= historyBystander {
+		id++
+	}
+	return id
 }
 
 func (h *commitHistory) drawOp() historyOp {
 	t := h.t
-	// Draws past the last kind are reads too, so about a third of ops read.
-	kind := historyOpKind(rapid.IntRange(0, int(lastHistoryOp)+3).Draw(t, "op"))
+	// Five even bits, since rapid's ranges favor their low end. Values past the
+	// last kind are reads too, so about a fifth of ops read.
+	bits := 0
+	for range 5 {
+		bits <<= 1
+		if rapid.Bool().Draw(t, "op bit") {
+			bits++
+		}
+	}
+	kind := historyOpKind(bits / 2)
 	if kind > lastHistoryOp {
 		kind = opRead
 	}
+	// Half of the ops stay on the object of the one before.
+	if !rapid.Bool().Draw(t, "same object") {
+		h.lastObj = h.drawObject("object")
+	}
 	op := historyOp{
 		kind:  kind,
-		obj:   h.drawObject("object"),
+		obj:   h.lastObj,
 		value: int64(rapid.IntRange(0, 3).Draw(t, "value")),
 	}
 	switch kind {
 	case opRead:
-		op.read = historyReadKey{kind: historyReadKind(rapid.IntRange(0, int(readVerb)).Draw(t, "read")), obj: op.obj}
+		op.read = historyReadKey{kind: historyReadKind(rapid.IntRange(0, int(readInheritedVerb)).Draw(t, "read")), obj: op.obj}
 		switch op.read.kind {
 		case readProp:
 			op.read.name = rapid.SampledFrom(historyProps).Draw(t, "prop")
-		case readVerb:
+		case readVerb, readInheritedVerb:
 			op.read.name = rapid.SampledFrom(historyVerbs).Draw(t, "verb")
 		}
-	case opDeleteVerb, opSetVerbCode:
+	case opDeleteVerb, opSetVerbCode, opAddVerb:
 		op.name = rapid.SampledFrom(historyVerbs).Draw(t, "verb")
+	case opChangeParents:
+		op.parents = make([]types.ObjID, rapid.IntRange(0, 2).Draw(t, "parents"))
+		for i := range op.parents {
+			op.parents[i] = h.drawObject("new parent")
+		}
 	case opMapFetch, opMapEntry, opMapWrite:
 		op.obj = 0
 		op.name = rapid.SampledFrom(historyMapKeys).Draw(t, "key")
@@ -456,6 +506,9 @@ func (h *commitHistory) operate(slot int) {
 	op := h.drawOp()
 	// tx.object records no read, so peeking leaves the read set as op makes it.
 	op.absent = !validLiveObject(ht.tx.object(op.obj))
+	for _, parent := range op.parents {
+		op.absent = op.absent || !validLiveObject(ht.tx.object(parent))
+	}
 	unwritten := !ht.tx.HasWrites()
 	var next *StoreTxn
 	op.result, next = op.apply(ht.tx, nil, &ht.caps, true)
@@ -490,7 +543,9 @@ func (h *commitHistory) commit(slot int) {
 	h.txns[slot] = nil
 	defer ht.tx.Release()
 	validated := ht.tx.HasWrites()
+	h.commitUnrelated()
 	if ec := ht.tx.Commit(); ec != types.E_NONE {
+		h.requireConflict(slot, ht, ec)
 		return
 	}
 	if validated {
@@ -502,8 +557,10 @@ func (h *commitHistory) commit(slot int) {
 
 func (h *commitHistory) boundary(slot int) {
 	ht := h.txns[slot]
+	h.commitUnrelated()
 	next, _, ec := ht.tx.CommitAndRenewCarryingReads()
 	if ec != types.E_NONE {
+		h.requireConflict(slot, ht, ec)
 		ht.tx.Release()
 		h.txns[slot] = nil
 		return
@@ -529,6 +586,29 @@ func (h *commitHistory) boundary(slot int) {
 	h.txns[slot] = h.begin(next, carried)
 }
 
+// commitUnrelated publishes a write no transaction here reads. A commit that
+// follows no other would skip the check of its reads.
+func (h *commitHistory) commitUnrelated() {
+	tx := h.real.BeginSnapshot(0)
+	defer tx.Release()
+	if ec := tx.SetObjectName(historyBystander, "renamed"); ec != types.E_NONE {
+		h.t.Fatal(ec)
+	}
+	if ec := tx.Commit(); ec != types.E_NONE {
+		h.t.Fatal(ec)
+	}
+}
+
+// requireConflict checks that a transaction that failed to commit had something
+// to lose to: one that began after the last publication conflicts with nothing,
+// and would fail the same way on every retry.
+func (h *commitHistory) requireConflict(slot int, ht *historyTxn, ec types.ErrorCode) {
+	if ht.published == h.published {
+		h.t.Fatalf("txn %d failed to commit (%s, stale on %s) though nothing was published since it began; segment %v",
+			slot, ec, ht.tx.StaleReads(4), ht.ops)
+	}
+}
+
 // isMissingRead reports a read of something gone; the boundary drops such
 // reads from the carried set (store_txn_commit.go:103-107).
 func isMissingRead(v string) bool {
@@ -549,6 +629,7 @@ func (h *commitHistory) requireCarriedCurrent(slot int, ht *historyTxn) {
 // replay applies the segment's ops on the serial store at the commit point;
 // each must give the result it gave the committed transaction.
 func (h *commitHistory) replay(slot int, ht *historyTxn) {
+	h.published++
 	tx := h.ref.BeginSnapshot(0)
 	defer tx.Release()
 	forceID := func(id types.ObjID) {
@@ -580,37 +661,39 @@ func (h *commitHistory) replay(slot int, ht *historyTxn) {
 	}
 }
 
-// chparentRefusal is the check builtinChparent (builtins/objects_hierarchy.go)
-// makes before Store.ChangeParents, or "" when the change may go ahead.
-func chparentRefusal(s *Store, obj types.ObjID, parents []types.ObjID) string {
-	d := s.DirectTxn()
-	if !d.Valid(obj) {
+// changeHistoryParents is chparents() without its permission checks
+// (builtins/objects_hierarchy.go).
+func changeHistoryParents(tx *StoreTxn, obj types.ObjID, parents []types.ObjID) string {
+	if !tx.Valid(obj) {
 		return "E_INVARG"
 	}
 	for _, p := range parents {
-		if p == obj || s.HasDescendant(obj, p) {
-			return "E_RECMOVE"
-		}
-		if !d.Valid(p) {
-			return "E_INVARG"
-		}
-		if conflict, ec := d.HasDefinedPropertyConflictWithAncestry(obj, []types.ObjID{p}); ec != types.E_NONE || conflict {
-			return "E_INVARG"
-		}
-		names, ec := d.DefinedPropertyNamesInAncestry(p)
-		if ec != types.E_NONE {
-			return ec.String()
-		}
-		if conflict, ec := d.HasChparentDescendantPropertyConflict(obj, names); ec != types.E_NONE || conflict {
+		if !tx.Valid(p) {
 			return "E_INVARG"
 		}
 	}
-	return ""
+	for _, p := range parents {
+		if tx.HasAncestor(p, obj) {
+			return "E_RECMOVE"
+		}
+	}
+	if len(parents) == 2 && parents[0] == parents[1] {
+		return "E_INVARG"
+	}
+	conflict, ec := tx.HasDuplicatePropertyInAncestry(parents)
+	if ec == types.E_NONE && !conflict {
+		conflict, ec = tx.HasChparentPropertyConflict(obj, parents)
+	}
+	if ec != types.E_NONE || conflict {
+		return "E_INVARG"
+	}
+	return tx.ChangeParents(obj, parents, nil).String()
 }
 
 // coarse runs one live store operation on both stores, as a coarse builtin
 // does while its task holds the commit gate exclusively.
 func (h *commitHistory) coarse() {
+	h.published++
 	t := h.t
 	obj := h.drawObject("coarse object")
 	var describe string
@@ -632,10 +715,7 @@ func (h *commitHistory) coarse() {
 		}
 		describe = fmt.Sprintf("chparent #%d %v", obj, parents)
 		run = func(s *Store) string {
-			if refusal := chparentRefusal(s, obj, parents); refusal != "" {
-				return refusal
-			}
-			return s.ChangeParents(obj, parents).String()
+			return changeHistoryParents(s.DirectTxn(), obj, parents)
 		}
 	case 3:
 		describe = fmt.Sprintf("recycle #%d", obj)
@@ -658,4 +738,10 @@ func (h *commitHistory) coarse() {
 		t.Fatalf("%s gives %q, serial replay %q", describe, got, want)
 	}
 	h.requireSameCommitted(describe)
+}
+
+// The same property on generated histories, which reach longer ones than the
+// fuzzer's mutated bytes do. -rapid.checks sets how many.
+func TestStoreCommitsMatchSerialReplay(t *testing.T) {
+	rapid.Check(t, storeCommitsMatchSerialReplay)
 }

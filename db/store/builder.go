@@ -237,9 +237,6 @@ func (b *ObjectBuilder) Build() *Object {
 	if b.obj.contents.flat == nil {
 		b.obj.contents.flat = []types.ObjID{}
 	}
-	if b.obj.chparentChildren == nil {
-		b.obj.chparentChildren = make(map[types.ObjID]bool)
-	}
 	b.obj.propOrder = definedPropOrder(b.obj)
 	return b.obj
 }

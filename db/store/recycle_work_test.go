@@ -98,16 +98,15 @@ func TestRecycleDescendantSnapshot(t *testing.T) {
 	if _, ok, ec := s.DirectTxn().LocalProperty(leaf, "inherited"); ec != types.E_NONE || ok {
 		t.Fatalf("live descendant slot: %t, %v", ok, ec)
 	}
-	// A subsequent tracked reparent must detach the map shared by the
-	// relationship-only recycle image and its pre-operation snapshot.
+	// A later reparent must leave the earlier images of the parent alone.
 	mustOK(t, s.ChangeParents(right, []types.ObjID{left}))
-	if original.chparentChildren[right] || !s.load(left).chparentChildren[right] {
-		t.Fatal("tracked child addition did not isolate the old parent")
+	if original.children.contains(right) || !s.load(left).children.contains(right) {
+		t.Fatal("child addition did not isolate the old parent")
 	}
-	tracked := s.load(left)
+	added := s.load(left)
 	mustOK(t, s.ChangeParents(right, nil))
-	if !tracked.chparentChildren[right] || s.load(left).chparentChildren[right] {
-		t.Fatal("tracked child removal did not isolate the old parent")
+	if !added.children.contains(right) || s.load(left).children.contains(right) {
+		t.Fatal("child removal did not isolate the old parent")
 	}
 }
 

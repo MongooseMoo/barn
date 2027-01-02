@@ -1,33 +1,16 @@
 package store
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/MongooseMoo/barn/types"
 )
 
-func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.ObjID, anonymous bool, chparent bool, ts uint64) {
+func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.ObjID, ts uint64) {
 	for _, parentID := range parents {
-		parent := s.load(parentID)
-		if !validLiveObject(parent) {
-			continue
-		}
-		if anonymous {
-			parent.anonymousChildren.add(childID)
-			continue
-		}
-		parent.children = parent.children.edit(contentsDelta{id: childID, add: true})
-		parent.childrenVersion = ts
-		if chparent {
-			if len(parent.chparentChildren) == 0 {
-				// A loaded object carries an empty map; cloning it would
-				// allocate the same empty map.
-				parent.chparentChildren = make(map[types.ObjID]bool)
-			} else {
-				parent.chparentChildren = maps.Clone(parent.chparentChildren)
-			}
-			parent.chparentChildren[childID] = true
+		if parent := s.load(parentID); validLiveObject(parent) {
+			parent.children = parent.children.edit(contentsDelta{id: childID, add: true})
+			parent.childrenVersion = ts
 		}
 	}
 }
@@ -35,30 +18,6 @@ func (s *Store) attachChildToParentsLocked(childID types.ObjID, parents []types.
 // ancestorWalkInline is how many queued parent ids a HasAncestor walk holds on
 // the stack before it spills to the heap.
 const ancestorWalkInline = 32
-
-func (s *Store) HasDescendant(objID, descendantID types.ObjID) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	obj := s.liveObjectLocked(objID)
-	if obj == nil {
-		return false
-	}
-	return s.hasDescendantLocked(obj, descendantID)
-}
-
-func (s *Store) hasDescendantLocked(obj *Object, descendantID types.ObjID) bool {
-	for _, childID := range obj.children.ids() {
-		if childID == descendantID {
-			return true
-		}
-		child := s.liveObjectLocked(childID)
-		if validLiveObject(child) && s.hasDescendantLocked(child, descendantID) {
-			return true
-		}
-	}
-	return false
-}
 
 // relationshipImageScan is how many images relationshipWritableImages finds by
 // scanning before it indexes them in a map.
@@ -115,61 +74,9 @@ func (s *Store) relationshipWritableImages(ts uint64) func(*Object) *Object {
 	}
 }
 
+// ChangeParents gives objID new parents in the live store now.
 func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types.ErrorCode {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	obj := s.liveObjectLocked(objID)
-	if obj == nil {
-		return types.E_INVIND
-	}
-
-	ts := s.bumpClockLocked()
-	writable := s.relationshipWritableImages(ts)
-	s.noteWaifRootsChanged()
-	s.noteResolutionShapeChanged()
-	for _, oldParentID := range obj.parents {
-		oldParent := s.load(oldParentID)
-		if !validLiveObject(oldParent) {
-			continue
-		}
-		oldParent = writable(oldParent)
-		if obj.anonymous {
-			oldParent.anonymousChildren.remove(objID)
-		}
-		removeNumberedChild(oldParent, objID, ts)
-		if oldParent.chparentChildren[objID] {
-			if len(oldParent.chparentChildren) == 1 {
-				// Every writer makes the map when it is nil.
-				oldParent.chparentChildren = nil
-			} else {
-				oldParent.chparentChildren = maps.Clone(oldParent.chparentChildren)
-				delete(oldParent.chparentChildren, objID)
-			}
-		}
-		stampObjectRelationship(oldParent, ts)
-	}
-
-	obj = writable(obj)
-	oldParents := obj.parents
-	obj.parents = append([]types.ObjID(nil), newParents...)
-	for _, parentID := range obj.parents {
-		// republish the new parent so attachChildToParentsLocked (which mutates
-		// parent.children via s.load) writes the fresh image, not a shared alias.
-		writable(s.load(parentID))
-	}
-	s.attachChildToParentsLocked(objID, obj.parents, obj.anonymous, true, ts)
-	s.reseedInheritedPropertiesLocked(obj, oldParents, ts, writable)
-	stampObjectRelationship(obj, ts)
-	stampObjectParents(obj, ts)
-	stampObjectProperties(obj, ts)
-	// A verb walk that scanned obj went on to these parents; its scan mark is
-	// what fails the walker's commit.
-	stampObjectVerbs(obj, ts)
-	for _, parentID := range obj.parents {
-		stampObjectRelationship(s.load(parentID), ts)
-	}
-	return types.E_NONE
+	return s.DirectTxn().ChangeParents(objID, newParents, nil)
 }
 
 // removeNumberedChild preserves the numbered version when membership is unchanged.

@@ -557,12 +557,17 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 					errCode = types.E_INVARG
 				}
 				if errCode == types.E_NONE {
-					errCode = changeParentsLive(ctx, child, parents)
+					errCode = tx.ChangeParents(child, parents, ctx.ReleaseFinalizable)
 				}
 				if errCode != types.E_NONE {
 					return types.Err(errCode)
 				}
 			}
+			// The live recycle must find the children under their new parents.
+			if errCode := flushStagedBeforeCoarse(ctx); errCode != types.E_NONE {
+				return types.Err(errCode)
+			}
+			tx = readTxn(ctx)
 			children, anonymousChildren = nil, nil
 		}
 		if err := tx.RecycleLiveObject(objID); err != nil {

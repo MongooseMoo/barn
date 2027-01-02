@@ -294,13 +294,8 @@ func TestClearAfterParentChangeCommits(t *testing.T) {
 	if ec := tx.SetPropertyValue(3, "q", types.NewInt(5)); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if ec := s.ChangeParents(3, []types.ObjID{2, 1}); ec != types.E_NONE {
-		t.Fatal(ec)
-	}
 	for _, step := range []func() types.ErrorCode{
-		func() types.ErrorCode { return tx.AdoptLiveRelationships(1, 2, 3) },
-		func() types.ErrorCode { return tx.AdoptLiveVerbs(3) },
-		func() types.ErrorCode { return tx.ReseedInheritedProperties(3, []types.ObjID{1}) },
+		func() types.ErrorCode { return tx.ChangeParents(3, []types.ObjID{2, 1}, nil) },
 		func() types.ErrorCode { return tx.ClearPropertyOverride(3, "q") },
 	} {
 		if ec := step(); ec != types.E_NONE {

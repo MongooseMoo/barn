@@ -34,7 +34,17 @@ func newBoundaryTestStore(t *testing.T) *dbstore.Store {
 	if err := store.Add(root.Build()); err != nil {
 		t.Fatalf("store.Add failed: %v", err)
 	}
-	if err := store.Add(dbstore.NewObject(1, 0)); err != nil { // a parent for chparent()
+	if err := store.Add(dbstore.NewObject(1, 0)); err != nil {
+		t.Fatalf("store.Add failed: %v", err)
+	}
+	return store
+}
+
+// newCoarseBoundaryTestStore adds #9, which the coarse renumber(#9) moves to #2.
+func newCoarseBoundaryTestStore(t *testing.T) *dbstore.Store {
+	t.Helper()
+	store := newBoundaryTestStore(t)
+	if err := store.Add(dbstore.NewObject(9, 0)); err != nil {
 		t.Fatalf("store.Add failed: %v", err)
 	}
 	return store
@@ -80,7 +90,7 @@ func assertCommitGateReleased(t *testing.T, store *dbstore.Store) {
 }
 
 func TestTaskCanceledAtIrreversibleBoundaryDoesNotRetry(t *testing.T) {
-	store := newBoundaryTestStore(t)
+	store := newCoarseBoundaryTestStore(t)
 	var cancelAtBoundary builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
 		before := ctx.BeforeIrreversibleEffect
 		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
@@ -94,7 +104,7 @@ func TestTaskCanceledAtIrreversibleBoundaryDoesNotRetry(t *testing.T) {
 	queued := NewTaskFull(3105, 0, compileTestProgram(t, rt.registry, `
 #0.write_value = 42;
 cancel_at_boundary();
-chparent(#0, #1);
+renumber(#9);
 `), ticks, seconds)
 	held, err := store.AcquireExclusive(context.Background())
 	if err != nil {
@@ -111,7 +121,7 @@ chparent(#0, #1);
 }
 
 func TestStandaloneHookCanceledAtIrreversibleBoundary(t *testing.T) {
-	store := newBoundaryTestStore(t)
+	store := newCoarseBoundaryTestStore(t)
 	var rt *Runtime
 	var createdForks []int64
 	var cancelAtBoundary builtins.BuiltinFunc = func(ctx *builtins.Execution, _ []types.Value) types.Result {
@@ -130,7 +140,7 @@ fork (60)
   return 0;
 endfork
 cancel_at_boundary();
-chparent(#0, #1);
+renumber(#9);
 `)
 	held, err := store.AcquireExclusive(context.Background())
 	if err != nil {
@@ -160,7 +170,7 @@ func assertCanceledBoundaryUnpublished(t *testing.T, store *dbstore.Store) {
 	if got, code := store.DirectTxn().PropertyValue(0, "write_value"); code != types.E_NONE || got.Int() != 0 {
 		t.Fatalf("canceled boundary published write_value = %v (%v)", got, code)
 	}
-	if parents, code := store.DirectTxn().Parents(0); code != types.E_NONE || len(parents) != 0 {
+	if store.DirectTxn().Valid(2) {
 		t.Fatal("canceled boundary performed its irreversible effect")
 	}
 }
@@ -168,24 +178,20 @@ func assertCanceledBoundaryUnpublished(t *testing.T, store *dbstore.Store) {
 func TestStandaloneHookHoldsCommitGateAfterCoarseBuiltin(t *testing.T) {
 	for _, entry := range []string{"CallVerb", "CallVerbWithArgstr"} {
 		t.Run(entry, func(t *testing.T) {
-			store := newBoundaryTestStore(t)
-			var hookOwnsGate, snapshotSawParent, snapshotMustValidate bool
+			store := newCoarseBoundaryTestStore(t)
+			var hookOwnsGate, snapshotSawMove, snapshotMustValidate bool
 			observe := builtins.BuiltinFunc(func(ctx *builtins.Execution, _ []types.Value) types.Result {
 				hookOwnsGate = ctx.StoreTxn.IsCommitGateExempt()
 				snapshot := store.BeginSnapshot(0)
 				defer snapshot.Release()
-				parents, errCode := snapshot.Parents(0)
-				if errCode != types.E_NONE {
-					return types.Err(errCode)
-				}
-				snapshotSawParent = slices.Contains(parents, 1)
+				snapshotSawMove = snapshot.Valid(2)
 				snapshotMustValidate = snapshot.HasWrites()
 				return types.Ok(types.NewInt(0))
 			})
 			rt := newTestRuntimeWithBuiltins(t, store, testBuiltinSlot("observe_coarse_hook", 0, 0, nil, &observe))
 			defer rt.Stop()
 			admissionVerb(t, store, "coarse_hook", `
-chparent(#0, #1);
+renumber(#9);
 observe_coarse_hook();
 #0.write_value = 42;
 return #0.write_value;
@@ -200,9 +206,9 @@ return #0.write_value;
 			if result.Flow != types.FlowReturn || result.Val.Type() != types.TYPE_INT || result.Val.Int() != 42 {
 				t.Fatalf("hook result = %+v, want return 42", result)
 			}
-			if !snapshotSawParent || !hookOwnsGate || !snapshotMustValidate {
-				t.Fatalf("snapshot saw the new parent = %v, hook owns gate = %v, snapshot must validate = %v, want all true",
-					snapshotSawParent, hookOwnsGate, snapshotMustValidate)
+			if !snapshotSawMove || !hookOwnsGate || !snapshotMustValidate {
+				t.Fatalf("snapshot saw the renumbered object = %v, hook owns gate = %v, snapshot must validate = %v, want all true",
+					snapshotSawMove, hookOwnsGate, snapshotMustValidate)
 			}
 			value, errCode := store.DirectTxn().PropertyValue(0, "write_value")
 			if errCode != types.E_NONE || value.Int() != 42 {
@@ -399,10 +405,10 @@ return before;
 
 // A coarse builtin mutates the live store directly, which a whole-task re-run
 // could not undo either, so it crosses the same boundary before touching
-// anything: stale reads are answered by re-running, the parent is changed
+// anything: stale reads are answered by re-running, the object is renumbered
 // once, and no E_INVARG reaches the task.
 func TestRunTaskRetriesStaleReadsBeforeFirstCoarseBuiltin(t *testing.T) {
-	store := newBoundaryTestStore(t)
+	store := newCoarseBoundaryTestStore(t)
 	descriptor, _ := bumpReadValueLiveOnce(t, store)
 	s := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 1, descriptor)
 	defer s.Stop()
@@ -411,17 +417,17 @@ func TestRunTaskRetriesStaleReadsBeforeFirstCoarseBuiltin(t *testing.T) {
 	queued := NewTaskFull(3104, 0, compileTestProgram(t, s.registry, `
 before = #0.read_value;
 bump_read_value_live_once();
-chparent(#0, #1);
+renumber(#9);
 #0.write_value = before + 10;
-return {before, parent(#0)};
+return {before, valid(#2)};
 `), ticks, seconds)
 	makeTestWizard(queued.Context, store)
 
 	if err := s.runTask(queued); err != nil {
 		t.Fatalf("runTask failed: %v", err)
 	}
-	if queued.Result.Flow != types.FlowReturn || queued.Result.Val.String() != `{1, #1}` {
-		t.Fatalf("result = flow %v val %v err %v, want return {1, #1} (re-read value; parent changed)", queued.Result.Flow, queued.Result.Val, queued.Result.Error)
+	if queued.Result.Flow != types.FlowReturn || queued.Result.Val.String() != `{1, 1}` {
+		t.Fatalf("result = flow %v val %v err %v, want return {1, 1} (re-read value; object moved)", queued.Result.Flow, queued.Result.Val, queued.Result.Error)
 	}
 	if got := store.CommitRetries(); got != 1 {
 		t.Fatalf("commit retries = %d, want 1", got)

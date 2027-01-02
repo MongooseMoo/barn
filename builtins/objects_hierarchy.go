@@ -115,8 +115,6 @@ func authorizeParentChange(ctx *Execution, objID types.ObjID, parentIDs []types.
 // builtinChparent implements chparent(object, new_parent)
 // Changes object's parent (single inheritance)
 func builtinChparent(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	// ToastStunt's chparent takes exactly two arguments (function_info reports
 	// {"chparent", 2, 2, ...}); a third argument is E_ARGS.
 	if len(args) != 2 {
@@ -161,15 +159,9 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
-	// The checks above read only the task's view, so a failing call never
-	// takes the commit gate (#1298). The recursion check reads the live store.
-	if res, ok := beforeCoarse(ctx, "chparent"); !ok {
-		return res
-	}
-
 	// Like chparents, check for recursion after validity and permission.
 	if newParentVal.ID() != types.ObjNothing &&
-		(objVal.ID() == newParentVal.ID() || store.HasDescendant(objVal.ID(), newParentVal.ID())) {
+		readTxn(ctx).HasAncestor(newParentVal.ID(), objVal.ID()) {
 		return types.Err(types.E_RECMOVE)
 	}
 
@@ -182,7 +174,7 @@ func builtinChparent(ctx *Execution, args []types.Value) types.Result {
 	// Note: ToastStunt does NOT invalidate anonymous descendants when the parent
 	// hierarchy changes; they remain valid.
 
-	if errCode := changeParentsLive(ctx, objVal.ID(), newParents); errCode != types.E_NONE {
+	if errCode := readTxn(ctx).ChangeParents(objVal.ID(), newParents, ctx.ReleaseFinalizable); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 
@@ -205,40 +197,9 @@ func refuseParentProperties(ctx *Execution, objID types.ObjID, newParents []type
 	return errCode
 }
 
-// changeParentsLive reparents objID in the live store and brings the task's
-// transaction up to the facets that change moved: the relationships of objID
-// and of its old and new parents, objID's verb-scan version (a verb walk
-// through objID depends on its parents, so the store moves it), and the
-// inherited property slots of objID's subtree.
-func changeParentsLive(ctx *Execution, objID types.ObjID, newParents []types.ObjID) types.ErrorCode {
-	tx := readTxn(ctx)
-	oldParents, errCode := tx.Parents(objID)
-	if errCode != types.E_NONE {
-		return errCode
-	}
-	if ctx.ReleaseFinalizable != nil {
-		ctx.Store.VisitSubtreeFinalizableValues(objID, ctx.ReleaseFinalizable)
-	}
-	if errCode := ctx.Store.ChangeParents(objID, newParents); errCode != types.E_NONE {
-		return errCode
-	}
-	markLiveStoreMutated(ctx)
-	adoptIDs := append([]types.ObjID{objID}, oldParents...)
-	adoptIDs = append(adoptIDs, newParents...)
-	if errCode := tx.AdoptLiveRelationships(adoptIDs...); errCode != types.E_NONE {
-		return errCode
-	}
-	if errCode := tx.AdoptLiveVerbs(objID); errCode != types.E_NONE {
-		return errCode
-	}
-	return tx.ReseedInheritedProperties(objID, oldParents)
-}
-
 // builtinChparents implements chparents(object, parents_list)
 // Changes object's parents (multiple inheritance)
 func builtinChparents(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 2 {
 		return types.Err(types.E_ARGS)
 	}
@@ -287,14 +248,8 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(errCode)
 	}
 
-	// The checks above read only the task's view, so a failing call never
-	// takes the commit gate (#1298). The recursion check reads the live store.
-	if res, ok := beforeCoarse(ctx, "chparents"); !ok {
-		return res
-	}
-
 	for _, parentID := range newParents {
-		if parentID == objID || store.HasDescendant(objID, parentID) {
+		if readTxn(ctx).HasAncestor(parentID, objID) {
 			return types.Err(types.E_RECMOVE)
 		}
 	}
@@ -314,7 +269,7 @@ func builtinChparents(ctx *Execution, args []types.Value) types.Result {
 	// Note: ToastStunt does NOT invalidate anonymous descendants when the parent
 	// hierarchy changes; they remain valid.
 
-	if errCode := changeParentsLive(ctx, objID, newParents); errCode != types.E_NONE {
+	if errCode := readTxn(ctx).ChangeParents(objID, newParents, ctx.ReleaseFinalizable); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
 
@@ -739,8 +694,8 @@ func objectsHierarchyDescriptors() []Descriptor {
 		function("ancestors", Snapshot, builtinAncestors, 1, 2, -1, -1).repeatable(),
 		function("descendants", Snapshot, builtinDescendants, 1, 2, -1, -1).repeatable(),
 		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag).frameless(),
-		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1).gated(),
-		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4).gated(),
+		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1),
+		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4),
 		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
 		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag).repeatable(),
 		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),

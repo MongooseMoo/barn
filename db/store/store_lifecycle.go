@@ -156,6 +156,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	objParents := obj.parents
+	reseed := s.liveSlotReseedLocked(ts, writable)
 	for _, childID := range obj.children.ids() {
 		child := s.load(childID)
 		if !validLiveObject(child) {
@@ -170,7 +171,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		// objects.cc), so the child and its descendants lose the slots of the
 		// properties the recycled object defined. Reseed while obj is still
 		// live so its defined names count as lost ancestry.
-		s.reseedInheritedPropertiesLocked(child, oldChildParents, ts, writable)
+		reseed.run(child, oldChildParents)
 		stampObjectRelationship(child, ts)
 		stampObjectParents(child, ts)
 		stampObjectProperties(child, ts)
@@ -186,7 +187,7 @@ func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
 		child = writable(child)
 		oldParents := child.parents
 		child.parents = parentsAfterRecycle(oldParents, id, objParents)
-		s.reseedInheritedPropertiesLocked(child, oldParents, ts, writable)
+		reseed.run(child, oldParents)
 		stampObjectRelationship(child, ts)
 		stampObjectParents(child, ts)
 		stampObjectProperties(child, ts)
@@ -368,7 +369,7 @@ func (s *Store) Recreate(id types.ObjID, parent types.ObjID, owner types.ObjID) 
 	if parent != types.ObjNothing {
 		writable := s.relationshipWritableImages(ts)
 		writable(s.load(parent))
-		s.attachChildToParentsLocked(id, newObj.parents, false, false, ts)
+		s.attachChildToParentsLocked(id, newObj.parents, ts)
 		stampObjectRelationship(s.load(parent), ts)
 	}
 
@@ -782,16 +783,6 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			stampObjectRelationship(other, ts)
 		}
 
-		// Update ChparentChildren
-		if other.chparentChildren != nil {
-			if other.chparentChildren[oldID] {
-				makeWritable()
-				delete(other.chparentChildren, oldID)
-				other.chparentChildren[newID] = true
-				stampObjectRelationship(other, ts)
-			}
-		}
-
 		// Update Location
 		if other.location == oldID {
 			makeWritable()
@@ -873,11 +864,6 @@ func (tx *StoreTxn) RenumberLiveObject(oldID, newID types.ObjID) error {
 			relationship = true
 		}
 		relationship = anon.anonymousChildren.replace(oldID, newID) || relationship
-		if anon.chparentChildren != nil && anon.chparentChildren[oldID] {
-			delete(anon.chparentChildren, oldID)
-			anon.chparentChildren[newID] = true
-			relationship = true
-		}
 		if anon.location == oldID {
 			anon.location = newID
 			relationship = true

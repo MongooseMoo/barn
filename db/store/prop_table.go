@@ -405,6 +405,20 @@ func (s *propState) deriveBase(owner types.ObjID, pool *lockedPropPool) *propBas
 	return p.base(s.base.shape, p.owners, p.perms)
 }
 
+// sharesBase reports whether t and other read the same base, so that a slot
+// neither stores itself is the same in both.
+func (t propTable) sharesBase(other propTable) bool {
+	return t.s != nil && other.s != nil && t.s.base == other.s.base
+}
+
+// restamp gives each slot t stores itself the version that version returns.
+func (t propTable) restamp(version func(key string, prop Property) uint64) {
+	s := t.s
+	edit := s.editor()
+	s.set = s.set.restamp(edit, func(i int32, prop Property) uint64 { return version(s.base.shape.keys[i], prop) })
+	s.over = s.over.restamp(edit, version)
+}
+
 // clone returns an independent table sharing the immutable base and chunks.
 func (t propTable) clone() propTable {
 	s := t.s
