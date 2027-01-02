@@ -91,6 +91,9 @@ func TestCommittedMongooseProfilesEnablePromotion(t *testing.T) {
 			if !options.JSONDiagnostics || entry.ExpectedFeatures[config.FeatureJSONDiagnostics] != true {
 				t.Fatal("parse_json() diagnostics are disabled")
 			}
+			if !options.OfflineURLCoding || entry.ExpectedFeatures[config.FeatureOfflineURLCoding] != true {
+				t.Fatal("url_encode() and url_decode() need outbound networking")
+			}
 			if entry.ExpectedFeatures[config.FeatureValidIncarnation] != true {
 				t.Fatalf("expected valid incarnation feature = %#v", entry.ExpectedFeatures[config.FeatureValidIncarnation])
 			}

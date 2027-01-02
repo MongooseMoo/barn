@@ -10,6 +10,7 @@ const (
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
 	FeatureRespondToWaifs        = "option.RESPOND_TO_WAIFS"
 	FeatureJSONDiagnostics       = "option.JSON_DIAGNOSTICS"
+	FeatureOfflineURLCoding      = "option.OFFLINE_URL_CODING"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -29,6 +30,9 @@ type Options struct {
 	RespondToWaifs bool
 	// JSONDiagnostics includes the Mongoose fork's parser detail in E_INVARG.
 	JSONDiagnostics bool
+	// OfflineURLCoding lets url_encode() and url_decode() run with outbound
+	// networking off, as the Mongoose fork does. Stock Toast raises E_PERM.
+	OfflineURLCoding bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -123,6 +127,7 @@ func (o Options) FeatureMap() map[string]any {
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
 		FeatureRespondToWaifs:   o.RespondToWaifs,
 		FeatureJSONDiagnostics:  o.JSONDiagnostics,
+		FeatureOfflineURLCoding: o.OfflineURLCoding,
 	}
 }
 

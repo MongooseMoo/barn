@@ -125,6 +125,8 @@ func Parse(r io.Reader, source string) (Options, error) {
 			booleanOption = &options.RespondToWaifs
 		case "JSON_DIAGNOSTICS":
 			booleanOption = &options.JSONDiagnostics
+		case "OFFLINE_URL_CODING":
+			booleanOption = &options.OfflineURLCoding
 		case "CONFLICT_CENSUS":
 			booleanOption = &options.ConflictCensus
 		case "COMMIT_LOG":
