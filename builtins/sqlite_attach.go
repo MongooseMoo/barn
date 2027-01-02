@@ -76,21 +76,23 @@ func sqliteAttachmentPath(tls *libc.TLS, ctx uintptr, _ int32, argv uintptr) {
 	sqlite3.Xsqlite3_result_text(tls, ctx, p, int32(len(path)), sqlite3.SQLITE_TRANSIENT)
 }
 
-// sqlitePathInFiles makes an absolute path under files/, such as PRAGMA
-// database_list returns, relative to files/. Any other path is unchanged, and
-// is confined to files/ by the caller.
+// sqlitePathInFiles makes a path that SQLite would find under files/ relative
+// to files/: an absolute one, such as PRAGMA database_list returns, or one
+// relative to the working directory, such as "files/a.db". Any other path is
+// unchanged, and is confined to files/ by the caller.
 func sqlitePathInFiles(path string) string {
-	if !filepath.IsAbs(path) {
-		return path
-	}
 	root, err := filepath.Abs("files")
-	if err == nil {
+	if err == nil && filepath.IsAbs(path) {
 		root, err = filepath.EvalSymlinks(root)
 	}
-	if err != nil || !pathWithinRoot(root, path) {
+	if err != nil {
 		return path
 	}
-	rel, err := filepath.Rel(root, path)
+	target, err := filepath.Abs(path)
+	if err != nil || !pathWithinRoot(root, target) {
+		return path
+	}
+	rel, err := filepath.Rel(root, target)
 	if err != nil {
 		return path
 	}

@@ -2,26 +2,9 @@
 
 ## Overview
 
-Functions for embedded SQLite database operations (ToastStunt optional extension).
+These functions work on embedded SQLite databases. They exist only when the server was built with the SQLite library.
 
-**Availability:** SQLite functions are only available when Toast is compiled with `SQLITE3_FOUND` flag. Not all Toast builds include SQLite support.
-
-**Permissions:** All SQLite functions require wizard permissions. Non-wizard callers receive `E_PERM`.
-
-**Threading:** `sqlite_query()` and `sqlite_execute()` run in background threads to avoid blocking the server during long-running queries.
-
-### Vector search in Barn
-
-Barn includes [sqlite-vec](https://github.com/asg017/sqlite-vec) on connections opened by `sqlite_open()`. Use a `vec0` virtual table to store embeddings and query their nearest neighbors.
-
-```moo
-db = sqlite_open(":memory:");
-sqlite_query(db, "CREATE VIRTUAL TABLE embeddings USING vec0(embedding float[2])");
-sqlite_execute(db, "INSERT INTO embeddings(rowid, embedding) VALUES (1, ?), (2, ?)", {"[3,4]", "[0,0]"});
-rows = sqlite_execute(db, "SELECT rowid, distance FROM embeddings WHERE embedding MATCH ? AND k = 1 ORDER BY distance", {"[0,0]"});
-// => {{2, 0.0}}
-sqlite_close(db);
-```
+**Permissions:** Every function requires a wizard programmer; anyone else gets `E_PERM`. A wrong argument count (`E_ARGS`) or type (`E_TYPE`) is raised before that check.
 
 ---
 
@@ -29,70 +12,70 @@ sqlite_close(db);
 
 ### 1.1 sqlite_open
 
-**Signature:** `sqlite_open(path [, flags]) → INT`
+**Signature:** `sqlite_open(STR path [, INT options]) → INT`
 
-**Description:** Opens or creates SQLite database file. Returns a numeric handle for use with other SQLite functions.
+**Description:** Opens an SQLite database and returns a handle for the other functions. A file that does not exist is created.
 
 **Parameters:**
-- `path`: Database file path (STR). Use `":memory:"` (or `""`) for an in-memory database.
-- `flags`: Optional integer option bits (parse types, parse objects, sanitize strings; reported by `sqlite_info()`)
+- `path`: the database file, below the files directory. `":memory:"` and `""` open a new empty database that is gone once it is closed, and put no file in the files directory.
+- `options`: the sum of the option values below. Without the argument the value is 6.
 
-**Returns:** Database handle (INT).
+| Value | Option | Effect when set | Default |
+|---|---|---|---|
+| 2 | `SQLITE_PARSE_TYPES` | result text that looks like a number becomes INT or FLOAT (section 6); when unset every result value is a string | set |
+| 4 | `SQLITE_PARSE_OBJECTS` | result text such as `"#123"` becomes OBJ; has no effect without `SQLITE_PARSE_TYPES` | set |
+| 8 | `SQLITE_SANITIZE_STRINGS` | each newline in a result string becomes a tab | unset |
+
+The argument replaces the default, so `sqlite_open(path, 8)` turns both kinds of parsing off and `sqlite_open(path, 14)` sets all three. Only the low 8 bits are kept, and bits other than these three have no effect.
 
 **Path resolution:** Any path other than `":memory:"` or `""` is resolved the
-way the file I/O builtins resolve names: it must pass the file I/O path check
-(otherwise `E_INVARG`), one leading `/` is dropped, and the file I/O
-subdirectory prefix (`files/`) is prepended. The resolved string, with forward
-slashes, is what `sqlite_info(handle)["path"]` reports: `sqlite_open("x.sqlite")`
-and `sqlite_open("/x.sqlite")` both report `"files/x.sqlite"`. In-memory
-databases keep `":memory:"` or `""` unresolved.
+way the file I/O builtins resolve names ([fileio.md](fileio.md), section 1): it must pass the file I/O path check
+(otherwise plain `E_INVARG`), one leading `/` is dropped, and the files
+directory (`files/`) is prepended. The resolved string is what
+`sqlite_info(handle)["path"]` reports: `sqlite_open("x.sqlite")`
+and `sqlite_open("/x.sqlite")` both report `"files/x.sqlite"`. `":memory:"` and `""` are reported
+as given. `file:` URIs and `?` parameters have no
+special meaning; they are part of the file name.
 
 **Duplicate opens:** Opening a file-backed database whose resolved path is
 already open raises `E_INVARG` with message `"Database already open with
 handle: N"` and the existing handle `N` as the error value; no second handle is
-allocated. In-memory databases are never duplicates: each `sqlite_open(":memory:")`
-returns a distinct handle.
+opened. The strings are compared, not the files: `"x.sqlite"` and `"./x.sqlite"` can both be open.
+Each `sqlite_open(":memory:")` or `sqlite_open("")` opens a separate database.
+
+**Handle numbers** start at 1 and count up. A closed handle's number is not reused while another handle is open, and an open that SQLite refuses uses up a number too. Numbering restarts at 1 when no handle is open.
 
 **Examples:**
 ```moo
-// Open file-based database
-db = sqlite_open("data.db");
-
-// Open in-memory database
-tempdb = sqlite_open(":memory:");
+db = sqlite_open("data.db");         // files/data.db
+tempdb = sqlite_open(":memory:");    // in memory
+raw = sqlite_open("data2.db", 0);    // every result value is a string
 ```
 
-**Errors:**
+**Errors**, in the order they are checked:
 - E_PERM: Caller is not wizard
 - E_QUOTA: Too many handles open (message `"Too many database connections open."`, value 0)
 - E_INVARG: Path rejected by the file I/O path check, or the database is already open (see above)
-- E_NONE: `sqlite3_open` failed; raised with the `sqlite3_errmsg` text as the message and value 0
+- E_NONE: SQLite could not open the file; raised with SQLite's message and value 0, for example `"unable to open database file"` for a path in a missing directory
 
-**Limits:** Maximum number of open handles is controlled by `$server_options.sqlite_max_handles` (compiled default `SQLITE_MAX_HANDLES`).
+A file that is not a database is opened without an error; the first statement on it returns `"file is not a database"`.
+
+**Limits:** `$server_options.sqlite_max_handles` is the maximum number of open handles (default 20). It is read at every open. A value that is not an INT means the default, and a negative one means no limit.
 
 ---
 
 ### 1.2 sqlite_close
 
-**Signature:** `sqlite_close(handle) → none`
+**Signature:** `sqlite_close(INT handle) → INT`
 
-**Description:** Closes database connection and frees resources. The handle becomes invalid after closing.
-
-**Parameters:**
-- `handle`: Database handle from `sqlite_open()` (INT)
-
-**Examples:**
-```moo
-db = sqlite_open("data.db");
-// ... use database ...
-sqlite_close(db);
-```
+**Description:** Closes the connection and returns 0. The handle becomes invalid. A transaction that was not committed is rolled back.
 
 **Errors:**
 - E_PERM: Caller is not wizard
-- E_INVARG: Invalid handle
+- E_INVARG: Invalid handle (message `"Invalid database handle"`, the handle as value)
+- E_PERM: A threaded `sqlite_query()` or `sqlite_execute()` on the handle has not finished (message `"Handle can't be closed until all worker threads are finished"`, value 0)
 
-**Note:** Connections are automatically closed when the server shuts down. However, explicitly closing connections when done is good practice.
+**Note:** The server closes every connection when it shuts down. Handles do not survive a restart.
 
 ---
 
@@ -100,17 +83,7 @@ sqlite_close(db);
 
 **Signature:** `sqlite_handles() → LIST`
 
-**Description:** Returns list of all currently open SQLite database handles.
-
-**Returns:** List of integers representing open handles.
-
-**Examples:**
-```moo
-db1 = sqlite_open("data1.db");
-db2 = sqlite_open("data2.db");
-handles = sqlite_handles();
-// => {1, 2}
-```
+**Description:** Returns the open handles, in no particular order.
 
 **Errors:**
 - E_PERM: Caller is not wizard
@@ -119,20 +92,20 @@ handles = sqlite_handles();
 
 ### 1.4 sqlite_info
 
-**Signature:** `sqlite_info(handle) → MAP`
+**Signature:** `sqlite_info(INT handle) → MAP`
 
-**Description:** Returns information about an open database connection as a map.
+**Description:** Returns a map that describes an open handle:
 
-**Parameters:**
-- `handle`: Database handle (INT)
-
-**Returns:** Map with keys `"path"` (the resolved path string, see `sqlite_open`), `"parse_types"`, `"parse_objects"`, `"sanitize_strings"` (each 0 or 1, from the open flags), and `"locks"` (the number of worker threads currently using the handle).
+| Key | Value |
+|---|---|
+| `"path"` | the resolved path (see `sqlite_open`) |
+| `"parse_types"`, `"parse_objects"`, `"sanitize_strings"` | 1 if the option is set, else 0 |
+| `"locks"` | the number of `sqlite_query()` and `sqlite_execute()` calls on the handle that have not finished |
 
 **Examples:**
 ```moo
-db = sqlite_open("data.db");
-sqlite_info(db)["path"];
-// => "files/data.db"
+sqlite_info(sqlite_open("data.db"))
+// => ["locks" -> 0, "parse_objects" -> 1, "parse_types" -> 1, "path" -> "files/data.db", "sanitize_strings" -> 0]
 ```
 
 **Errors:**
@@ -145,88 +118,73 @@ sqlite_info(db)["path"];
 
 ### 2.1 sqlite_query
 
-**Signature:** `sqlite_query(handle, sql [, include_headers]) → LIST`
+**Signature:** `sqlite_query(INT handle, STR sql [, ANY include_headers]) → LIST | STR | ERR`
 
-**Description:** Executes SQL query and returns results. Runs in background thread to avoid blocking server.
+**Description:** Runs every statement in `sql` in order.
 
 **Parameters:**
-- `handle`: Database handle (INT)
-- `sql`: SQL query string (STR)
-- `include_headers`: Optional boolean. If true, includes column names in results (BOOL)
+- `sql`: one or more statements separated by `;`. Text with no statement in it returns `{}`.
+- `include_headers`: if true, each value in the result is paired with its column's name
 
-**Returns:** List of rows, where each row is a list of values. If `include_headers` is true, format changes to include column information.
+**Returns:** a list of rows, each a list of values converted as in section 6. Rows of several statements follow one another in one list. Statements that give no rows add nothing, so an `INSERT` or `CREATE` alone returns `{}`. With `include_headers` each value is `{column name, value}`; a query without rows still returns `{}`.
 
 **Examples:**
 ```moo
-db = sqlite_open("data.db");
+db = sqlite_open(":memory:");
+sqlite_query(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");   // => {}
+sqlite_query(db, "INSERT INTO users (name) VALUES ('Alice'); INSERT INTO users (name) VALUES ('Bob')");
 
-// Create and populate table
-sqlite_query(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
-sqlite_query(db, "INSERT INTO users (name) VALUES ('Alice')");
-sqlite_query(db, "INSERT INTO users (name) VALUES ('Bob')");
-
-// Query without headers
-rows = sqlite_query(db, "SELECT * FROM users");
+sqlite_query(db, "SELECT * FROM users");
 // => {{1, "Alice"}, {2, "Bob"}}
 
-// Query with headers
-rows = sqlite_query(db, "SELECT * FROM users", 1);
-// Returns results with column information
+sqlite_query(db, "SELECT * FROM users", 1);
+// => {{{"id", 1}, {"name", "Alice"}}, {{"id", 2}, {"name", "Bob"}}}
 
-sqlite_close(db);
+sqlite_query(db, "SELECT 1; SELECT 2, 3");
+// => {{1}, {2, 3}}
 ```
 
 **Errors:**
 - E_PERM: Caller is not wizard
-- E_INVARG: Invalid handle
-- A statement that fails to prepare or step is not raised: the call returns the `sqlite3_errmsg()` text as a STR. For example, a second `BEGIN TRANSACTION;` inside a transaction returns `"cannot start a transaction within a transaction"`, and `SELECT * FROM nosuch` returns `"no such table: nosuch"`.
+- An invalid handle is not raised: the call returns the value `E_INVARG`.
+- An SQL error is not raised: the call returns SQLite's message as a STR. For example, a second `BEGIN TRANSACTION;` inside a transaction returns `"cannot start a transaction within a transaction"`, and `SELECT * FROM nosuch` returns `"no such table: nosuch"`. Rows already collected are lost, the statements before the failing one keep their effect, and the ones after it do not run.
+- E_QUOTA: see section 11
 
-**Threading:** Executes in a background thread, suspending the task until it completes. When the running activation has disabled threading (`set_thread_mode(0)`), the statement runs inline and the task is not suspended, so its tick budget keeps counting down. The connection is locked during execution to prevent concurrent access.
+**Threading:** see section 11.
 
 ---
 
 ### 2.2 sqlite_execute
 
-**Signature:** `sqlite_execute(handle, sql, params) → LIST`
+**Signature:** `sqlite_execute(INT handle, STR sql, LIST params) → LIST | STR | ERR`
 
-**Description:** Executes parameterized SQL query. Always requires parameters list (use `{}` for no parameters). Runs in background thread.
+**Description:** Prepares one statement, binds `params` to its parameters and runs it. Only the first statement in `sql` is used; anything after it is ignored, even if it is not valid SQL. There is no way to ask for column names.
 
 **Parameters:**
-- `handle`: Database handle (INT)
-- `sql`: SQL statement with `?` placeholders (STR)
-- `params`: List of parameter values to bind to placeholders (LIST) - **REQUIRED**, use `{}` if none
+- `sql`: a statement with `?` placeholders, or with parameters of the forms `?2`, `:name`, `@name` or `$name`
+- `params`: the values, by parameter number, converted as in section 6. Use `{}` if there are none. Extra values are ignored, and a parameter without a value is NULL.
 
-**Returns:** List of rows for SELECT queries. Empty list for other statements.
+**Returns:** a list of rows, as `sqlite_query()` without headers.
 
 **Examples:**
 ```moo
-db = sqlite_open("data.db");
-
-// Create table (no parameters needed, but must pass empty list)
-sqlite_execute(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)", {});
-
-// Insert with parameters (SQL injection safe)
-sqlite_execute(db, "INSERT INTO users (name) VALUES (?)", {"Alice"});
-sqlite_execute(db, "INSERT INTO users (name) VALUES (?)", {"Bob"});
-
-// Query with parameters
-rows = sqlite_execute(db, "SELECT * FROM users WHERE name = ?", {"Alice"});
+db = sqlite_open(":memory:");
+sqlite_execute(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)", {});   // => {}
+sqlite_execute(db, "INSERT INTO users (name) VALUES (?)", {"Alice"});               // => {}
+sqlite_execute(db, "SELECT * FROM users WHERE name = ?", {"Alice"});
 // => {{1, "Alice"}}
-
-// Update with multiple parameters
-sqlite_execute(db, "UPDATE users SET name = ? WHERE id = ?", {"Carol", 1});
-
-sqlite_close(db);
+sqlite_execute(db, "UPDATE users SET name = ? WHERE id = ?", {"Carol", 1});         // => {}
 ```
 
 **Errors:**
 - E_PERM: Caller is not wizard
-- E_INVARG: Invalid handle
-- A statement that fails to prepare or on its first step is not raised: the call returns the `sqlite3_errmsg()` text as a STR (for example `"no such table: nosuch"`).
+- An invalid handle is not raised: the call returns the value `E_INVARG`.
+- An error while the statement is prepared, or before its first row, is not raised: the call returns SQLite's message as a STR, for example `"no such table: nosuch"` or `"UNIQUE constraint failed: t.a"`.
+- An error after the first row is not reported at all: the call returns the rows before it. `sqlite_query()` returns the message in that case.
+- `sql` with no statement in it returns the string `"not an error"`.
+- E_QUOTA: see section 11
 
-**Security:** Always use parameterized queries with `?` placeholders to prevent SQL injection attacks. Never concatenate user input directly into SQL strings.
-
-**Threading:** Same as `sqlite_query()`: background thread unless the running activation has disabled threading, in which case it runs inline without suspending. The connection is locked during execution.
+**Threading:** see section 11.
 
 ---
 
@@ -234,84 +192,67 @@ sqlite_close(db);
 
 ### 3.1 sqlite_last_insert_row_id
 
-**Signature:** `sqlite_last_insert_row_id(handle) → INT`
+**Signature:** `sqlite_last_insert_row_id(INT handle) → INT`
 
-**Description:** Returns the ROWID of the most recent successful INSERT into a rowid table.
-
-**Parameters:**
-- `handle`: Database handle (INT)
-
-**Returns:** Integer ROWID of last inserted row.
+**Description:** Returns the rowid of the most recent successful INSERT on the connection into a table that has rowids, or 0 if there was none.
 
 **Examples:**
 ```moo
-db = sqlite_open("data.db");
+db = sqlite_open(":memory:");
 sqlite_execute(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)", {});
 sqlite_execute(db, "INSERT INTO users (name) VALUES (?)", {"Alice"});
-id = sqlite_last_insert_row_id(db);
-// => 1
+sqlite_last_insert_row_id(db);   // => 1
 sqlite_execute(db, "INSERT INTO users (name) VALUES (?)", {"Bob"});
-id = sqlite_last_insert_row_id(db);
-// => 2
-sqlite_close(db);
+sqlite_last_insert_row_id(db);   // => 2
 ```
 
 **Errors:**
 - E_PERM: Caller is not wizard
 - E_INVARG: Invalid handle
 
-**Note:** Only updated for INSERT operations on tables with rowid. Not updated for INSERT OR IGNORE, INSERT OR REPLACE when row already exists, or tables created with WITHOUT ROWID.
+**Note:** An INSERT that fails, an `INSERT OR IGNORE` that is ignored, and an INSERT into a `WITHOUT ROWID` table leave the value unchanged. An `INSERT OR REPLACE` that replaces a row sets it.
 
 ---
 
 ### 3.2 sqlite_limit
 
-**Signature:** `sqlite_limit(handle, category, value) → INT`
+**Signature:** `sqlite_limit(INT handle, STR|INT category, INT value) → INT`
 
-**Description:** Sets runtime limits on various SQLite constructs for a connection. Returns the previous limit value.
+**Description:** Sets one of the connection's run-time limits and returns its previous value.
 
 **Parameters:**
-- `handle`: Database handle (INT)
-- `category`: Limit category as string or integer (STR or INT)
-- `value`: New limit value, or -1 to query current value without changing (INT)
+- `category`: a name or number from the table. Names are case-sensitive.
+- `value`: the new limit. A negative value changes nothing, so -1 reads the limit. A value above SQLite's compiled-in maximum sets that maximum.
 
-**Categories:**
-- `"LIMIT_LENGTH"` or `0` - Maximum string or BLOB length
-- `"LIMIT_SQL_LENGTH"` or `1` - Maximum SQL statement length
-- `"LIMIT_COLUMN"` or `2` - Maximum columns in table
-- `"LIMIT_EXPR_DEPTH"` or `3` - Maximum expression tree depth
-- `"LIMIT_COMPOUND_SELECT"` or `4` - Maximum UNION/INTERSECT/EXCEPT terms
-- `"LIMIT_VDBE_OP"` or `5` - Maximum bytecode instructions
-- `"LIMIT_FUNCTION_ARG"` or `6` - Maximum function arguments
-- `"LIMIT_ATTACHED"` or `7` - Maximum attached databases
-- `"LIMIT_LIKE_PATTERN_LENGTH"` or `8` - Maximum LIKE pattern length
-- `"LIMIT_VARIABLE_NUMBER"` or `9` - Maximum parameter binding number
-- `"LIMIT_TRIGGER_DEPTH"` or `10` - Maximum trigger recursion depth
-- `"LIMIT_WORKER_THREADS"` or `11` - Maximum worker threads
+| Name | Number | Limit | Initial value |
+|---|---|---|---|
+| `"LIMIT_LENGTH"` | 0 | bytes in a string, BLOB or row | 1000000000 |
+| `"LIMIT_SQL_LENGTH"` | 1 | bytes in an SQL statement | 1000000000 |
+| `"LIMIT_COLUMN"` | 2 | columns in a table, index or result, and terms in a GROUP BY or ORDER BY | 2000 |
+| `"LIMIT_EXPR_DEPTH"` | 3 | depth of an expression's parse tree | 1000 |
+| `"LIMIT_COMPOUND_SELECT"` | 4 | terms in a compound SELECT | 500 |
+| `"LIMIT_VDBE_OP"` | 5 | instructions in a prepared statement | 250000000 |
+| `"LIMIT_FUNCTION_ARG"` | 6 | arguments of a function | 127 |
+| `"LIMIT_ATTACHED"` | 7 | databases attached at the same time | 10 |
+| `"LIMIT_LIKE_PATTERN_LENGTH"` | 8 | bytes in a LIKE or GLOB pattern | 50000 |
+| `"LIMIT_VARIABLE_NUMBER"` | 9 | highest parameter number | 250000 |
+| `"LIMIT_TRIGGER_DEPTH"` | 10 | trigger recursion depth | 1000 |
+| `"LIMIT_WORKER_THREADS"` | 11 | threads that help a statement sort; 0 for none | 0 |
 
-**Returns:** Previous limit value (INT).
+The initial values are those of Debian's SQLite 3.40.1.
 
 **Examples:**
 ```moo
-db = sqlite_open("data.db");
-
-// Query current column limit
-old_limit = sqlite_limit(db, "LIMIT_COLUMN", -1);
-
-// Set maximum columns to 100
-previous = sqlite_limit(db, "LIMIT_COLUMN", 100);
-
-// Using integer category
-sqlite_limit(db, 2, 100);  // Same as "LIMIT_COLUMN"
-
-sqlite_close(db);
+sqlite_limit(db, "LIMIT_COLUMN", -1);    // => 2000, unchanged
+sqlite_limit(db, "LIMIT_COLUMN", 100);   // => 2000, now 100
+sqlite_limit(db, 2, -1);                 // => 100
 ```
 
 **Errors:**
 - E_PERM: Caller is not wizard
-- E_INVARG: Invalid handle or category
+- E_INVARG: Invalid handle, unknown category, or a category that is neither STR nor INT
 
-**Reference:** [SQLite C API: sqlite3_limit](https://www.sqlite.org/c3ref/c_limit_attached.html)
+**Reference:** [SQLite C API: run-time limit categories](https://www.sqlite.org/c3ref/c_limit_attached.html)
 
 ---
 
@@ -319,440 +260,163 @@ sqlite_close(db);
 
 ### 4.1 sqlite_interrupt
 
-**Signature:** `sqlite_interrupt(handle) → none`
+**Signature:** `sqlite_interrupt(INT handle) → INT`
 
-**Description:** Causes any pending database operation to abort at the earliest opportunity. Used to cancel long-running queries.
+**Description:** Stops the statements running on the connection as soon as possible and returns 0. With nothing running it does nothing, and a statement started later is not affected. Interrupting an INSERT, UPDATE or DELETE inside a transaction rolls the whole transaction back.
 
-**Parameters:**
-- `handle`: Database handle (INT)
+An interrupted `sqlite_query()` returns the string `"interrupted"`. So does `sqlite_execute()` if it has no row yet; otherwise it returns the rows it had (section 2.2).
 
 **Examples:**
 ```moo
-// In one task
 db = sqlite_open("data.db");
-fork task_id (5)
-    // Long-running query
-    result = sqlite_query(db, "SELECT * FROM huge_table WHERE complex_calculation(...)");
+fork (5)
+    sqlite_interrupt(db);      // stop the query below if it is still running
 endfork
-
-// In another task, cancel the query
-sqlite_interrupt(db);
+result = sqlite_query(db, "SELECT count(*) FROM huge_table AS a, huge_table AS b");
+// => "interrupted", or the rows if the query took less than 5 seconds
 ```
 
 **Errors:**
 - E_PERM: Caller is not wizard
-- E_INVARG: Invalid handle
-
-**Note:** The interrupted operation will return an error. Safe to call even if no operation is in progress. The interrupt applies to the next operation if none is currently running.
+- E_INVARG: Invalid handle (message `"Invalid database handle"`, the handle as value)
 
 ---
 
 ## 5. SQL Injection Prevention
 
-**Critical Security Practice:** Always use parameterized queries with `sqlite_execute()` to prevent SQL injection vulnerabilities.
+`sqlite_query()` runs every statement in its text, including one that came from input. A parameter of `sqlite_execute()` is never parsed as SQL:
 
-### Vulnerable Code (NEVER DO THIS):
 ```moo
-// WRONG - SQL injection vulnerability
 user_input = "Alice'; DROP TABLE users; --";
-query = "SELECT * FROM users WHERE name = '" + user_input + "'";
-result = sqlite_query(db, query);
-// Attacker can execute arbitrary SQL!
-```
 
-### Safe Code (ALWAYS DO THIS):
-```moo
-// RIGHT - Use parameterized queries
-user_input = "Alice'; DROP TABLE users; --";
-result = sqlite_execute(db, "SELECT * FROM users WHERE name = ?", {user_input});
-// Parameter is safely escaped, no SQL injection possible
-```
+// WRONG: sqlite_query() runs every statement in the text, including the DROP TABLE
+sqlite_query(db, "SELECT * FROM users WHERE name = '" + user_input + "'");
 
-### Rules:
-1. **NEVER** concatenate user input into SQL strings
-2. **ALWAYS** use `?` placeholders with `sqlite_execute()`
-3. **NEVER** trust user input, even from logged-in players
-4. **ALWAYS** validate and sanitize input before using in any context
+// RIGHT: the value is bound and never parsed as SQL
+sqlite_execute(db, "SELECT * FROM users WHERE name = ?", {user_input});
+```
 
 ---
 
 ## 6. Data Type Mapping
 
-SQLite has a flexible type system. Values are converted between MOO and SQLite types:
+### Parameters of sqlite_execute
 
-| SQLite Type | MOO Type | Notes |
-|-------------|----------|-------|
-| INTEGER     | INT      | 64-bit signed integer |
-| REAL        | FLOAT    | Double precision float |
-| TEXT        | STR      | String |
-| BLOB        | STR      | Binary data as string |
-| NULL        | STR      | Converted to string "NULL" |
+| MOO type | Bound as |
+|---|---|
+| INT | INTEGER, all 64 bits |
+| FLOAT | REAL |
+| STR | TEXT |
+| OBJ | TEXT such as `"#123"` |
+| any other type (LIST, MAP, ERR, BOOL, ...) | nothing: the parameter is NULL |
 
-**Type Coercion:** SQLite performs automatic type conversion. MOO lists are converted to strings when stored. Parse strings back to MOO values with `eval()` or custom parsing if needed.
+A list or map converted to a string, for example with `toliteral()` or `generate_json()`, is stored and comes back as that string.
+
+### Results
+
+Every column is converted from its text, whatever its SQLite type. With `SQLITE_PARSE_TYPES` set the first rule that fits applies:
+
+| Column text | MOO value |
+|---|---|
+| NULL | the string `"NULL"` |
+| `#` and then a decimal integer, with `SQLITE_PARSE_OBJECTS` set | OBJ |
+| a decimal integer, with or without a sign | INT; a number beyond 64 bits becomes the nearest INT |
+| any other number, such as `1.5`, `-.5`, `1e3`, `0x10` (16.0), `inf` and `nan` | FLOAT |
+| anything else, including the empty string | STR |
+
+Spaces around a number are allowed, so `" 42 "` is 42; text before the `#` of an object is not.
+
+Without `SQLITE_PARSE_TYPES` every value is the column's text as a STR, and NULL is `""`.
+
+As a result:
+
+- The type stored does not decide the type returned: the TEXT `'42'` comes back as the INT 42, and the string `"#5"` as the object `#5`. Open the database with options 0 to get the text itself.
+- A NULL cannot be told from the TEXT `'NULL'`; `x IS NULL` or `typeof(x)` in the query tells them apart.
+- SQLite writes a REAL as text with 15 significant digits, so a FLOAT can lose its last digits: `0.1 + 0.2` comes back as `0.3`. The stored value is exact.
+- Text and BLOBs end at the first NUL byte. Other bytes are returned as they are, with no `~XX` encoding.
 
 ---
 
 ## 7. PCRE Regular Expressions in SQL
 
-If Toast is compiled with PCRE support, SQLite queries can use the `REGEXP` operator:
+SQLite's `REGEXP` operator works on every connection. `text REGEXP pattern` is 1 if the Perl-compatible pattern matches anywhere in the text, else 0. Matching is case-sensitive; a pattern that starts with `(?i)` ignores case.
 
 ```moo
-db = sqlite_open("data.db");
-sqlite_execute(db, "CREATE TABLE users (name TEXT)", {});
-sqlite_execute(db, "INSERT INTO users VALUES (?)", {"Alice"});
-sqlite_execute(db, "INSERT INTO users VALUES (?)", {"Bob"});
-sqlite_execute(db, "INSERT INTO users VALUES (?)", {"Carol"});
-
-// Use REGEXP operator (requires PCRE)
-results = sqlite_query(db, "SELECT * FROM users WHERE name REGEXP '^[AC]'");
+sqlite_query(db, "SELECT name FROM users WHERE name REGEXP '^[AC]'");
 // => {{"Alice"}, {"Carol"}}
-
-sqlite_close(db);
 ```
 
-**Availability:** Requires Toast compiled with both `SQLITE3_FOUND` and `PCRE_FOUND` flags.
+A NULL operand or an invalid pattern is an SQL error: `"SQLite REGEXP called with invalid string."` (the text is NULL), `"SQLite REGEXP called with invalid pattern."` (the pattern is NULL), or a message such as `"PCRE2 compile error at offset 1: missing closing parenthesis"`.
 
 ---
 
 ## 8. Transaction Management
 
-SQLite supports transactions through raw SQL commands. There are no dedicated transaction built-ins in Toast.
+Transactions are controlled with the SQL statements `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT name`, `RELEASE name` and `ROLLBACK TO name`, sent with `sqlite_query()` or `sqlite_execute()`.
 
-Use `sqlite_query()` or `sqlite_execute()` with transaction SQL:
+SQL errors are returned, not raised, so `try` does not catch them. This example checks each result:
 
 ```moo
-db = sqlite_open("data.db");
-sqlite_execute(db, "CREATE TABLE accounts (id INT, balance INT)", {});
-sqlite_execute(db, "INSERT INTO accounts VALUES (?, ?)", {1, 1000});
-sqlite_execute(db, "INSERT INTO accounts VALUES (?, ?)", {2, 500});
-
-// Begin transaction
-sqlite_query(db, "BEGIN TRANSACTION");
-
-try
-    // Transfer 100 from account 1 to account 2
-    sqlite_execute(db, "UPDATE accounts SET balance = balance - ? WHERE id = ?", {100, 1});
-    sqlite_execute(db, "UPDATE accounts SET balance = balance + ? WHERE id = ?", {100, 2});
-
-    // Commit on success
-    sqlite_query(db, "COMMIT");
-except e (ANY)
-    // Rollback on error
-    sqlite_query(db, "ROLLBACK");
-    player:tell("Transaction failed: ", toliteral(e));
-endtry
-
-sqlite_close(db);
+sqlite_query(db, "BEGIN");
+ok = 1;
+for step in ({{"UPDATE accounts SET balance = balance - ? WHERE id = ?", {100, 1}},
+              {"UPDATE accounts SET balance = balance + ? WHERE id = ?", {100, 2}}})
+    result = sqlite_execute(db, step[1], step[2]);
+    if (typeof(result) != LIST)
+        ok = 0;
+        player:tell("Transaction failed: ", result);
+        break;
+    endif
+endfor
+sqlite_query(db, ok ? "COMMIT" | "ROLLBACK");
 ```
 
-**Transaction Commands:**
-- `BEGIN TRANSACTION` or `BEGIN` - Start transaction
-- `COMMIT` - Save changes
-- `ROLLBACK` - Discard changes
-- `SAVEPOINT name` - Create savepoint
-- `RELEASE name` - Remove savepoint
-- `ROLLBACK TO name` - Rollback to savepoint
+A transaction belongs to the connection, not to the task. When threading is on, each call suspends the task, and statements that other tasks run on the same handle meanwhile become part of the transaction.
 
 ---
 
 ## 9. Error Handling
 
-All SQLite functions that can fail return errors or error strings:
-
 ```moo
-db = sqlite_open("data.db");
-
-// sql_query returns error strings on failure
 result = sqlite_query(db, "INVALID SQL HERE");
 if (typeof(result) == STR)
-    // result is error message
     player:tell("SQL error: ", result);
-    return;
+elseif (typeof(result) == ERR)
+    player:tell("Invalid handle.");
+else
+    for row in (result)
+        // ... handle row ...
+    endfor
 endif
-
-// Type check results
-if (typeof(result) != LIST)
-    player:tell("Unexpected result type");
-    return;
-endif
-
-// Process results
-for row in (result)
-    // ... handle row ...
-endfor
-
-sqlite_close(db);
 ```
 
-**Common Errors:**
-| Error | Condition |
+| Result | Condition |
 |-------|-----------|
-| E_PERM | Caller is not wizard |
-| E_INVARG | Invalid handle, rejected path, or database already open |
-| E_QUOTA | Too many open handles |
-| E_NONE | `sqlite3_open` failed (message is the SQLite error text) |
-| STR | SQL prepare/step error (returned, not raised: the `sqlite3_errmsg()` text) |
+| E_ARGS, E_TYPE raised | Wrong number or type of arguments, checked before the caller |
+| E_PERM raised | Caller is not wizard, or `sqlite_close()` on a handle in use |
+| E_INVARG raised | Invalid handle, rejected path, database already open, or unknown limit category |
+| E_INVARG returned | Invalid handle in `sqlite_query()` or `sqlite_execute()` |
+| E_QUOTA raised | Too many open handles, or too many threads or queued tasks (section 11) |
+| E_NONE raised | `sqlite_open()` could not open the file (the message is SQLite's) |
+| STR returned | SQL error (SQLite's message) |
 
 ---
 
-## 10. Resource Management
+## 10. File Access from SQL
 
-### Connection Limits
-
-The server enforces a maximum number of open SQLite connections:
-
-```moo
-// Check limit
-max_handles = $server_options.sqlite_max_handles;
-
-// List current connections
-handles = sqlite_handles();
-if (length(handles) >= max_handles)
-    player:tell("Too many open connections");
-    return;
-endif
-```
-
-### Best Practices
-
-1. **Close connections** when done to free resources
-2. **Use transactions** for multiple related operations
-3. **Set query limits** with `sqlite_limit()` to prevent abuse
-4. **Use `sqlite_interrupt()`** to cancel long-running queries
-5. **Monitor open handles** with `sqlite_handles()`
-6. **Handle errors** properly - check return values
-7. **Use parameterized queries** to prevent SQL injection
+Only the path given to `sqlite_open()` is checked. SQL that names a file, such as `ATTACH DATABASE 'other.db' AS other` or `VACUUM INTO 'copy.db'`, can reach any file the server process can. A relative path there starts at the server's working directory, not at the files directory.
 
 ---
 
-## 11. Performance Considerations
+## 11. Threading
 
-### Threading
+`sqlite_query()` and `sqlite_execute()` suspend the task until the result is ready, and other tasks run meanwhile. The other SQLite functions do not suspend.
 
-`sqlite_query()` and `sqlite_execute()` run in background threads automatically and suspend the calling task; the server doesn't block during query execution. With `set_thread_mode(0)` in the running activation they run inline instead and do not suspend the task.
+- After `set_thread_mode(0)` in the running verb they do not suspend the task, and the whole server waits for the statement. Verbs it calls are not affected.
+- 2 calls run at the same time (`TOTAL_BACKGROUND_THREADS`; `thread_pool("INIT", "MAIN", n)` changes the number), and further calls wait until one is done. When `$server_options.max_background_threads` calls (default 20) of all threaded builtins are unfinished, the next one raises `E_QUOTA`. So does a call that would exceed the programmer's `queued_task_limit`. Neither limit applies after `set_thread_mode(0)`.
+- Several tasks can use one handle at the same time. A call on a handle that is running an `sqlite_query()` waits until that query is done. An `sqlite_execute()` lets other calls on the handle in between its rows.
+- `kill_task()` ends the waiting task, not the statement. The statement runs to its end and keeps the handle in use; `sqlite_interrupt()` stops it.
+- `resume()` raises `E_INVARG` for a waiting task, and `queued_tasks()` shows it as `"waiting on thread N"` in place of its start time.
+- A checkpoint saves a waiting task as interrupted: after a restart from it, the call raises `E_INTRPT`.
 
-### Locking
-
-SQLite connections are locked during query execution to prevent race conditions. Don't share handles between tasks without explicit synchronization.
-
-### Optimization Tips
-
-1. **Use indexes** on frequently queried columns
-2. **Use transactions** for bulk inserts (much faster)
-3. **Use `PRAGMA`** statements to tune performance
-4. **Analyze query plans** with `EXPLAIN QUERY PLAN`
-5. **Set appropriate limits** with `sqlite_limit()`
-
-Example bulk insert with transaction:
-```moo
-db = sqlite_open("data.db");
-sqlite_execute(db, "CREATE TABLE items (id INT, name TEXT)", {});
-
-// Slow: individual inserts
-for i in [1..1000]
-    sqlite_execute(db, "INSERT INTO items VALUES (?, ?)", {i, "Item " + tostr(i)});
-endfor
-
-// Fast: transaction batch
-sqlite_query(db, "BEGIN TRANSACTION");
-for i in [1..1000]
-    sqlite_execute(db, "INSERT INTO items VALUES (?, ?)", {i, "Item " + tostr(i)});
-endfor
-sqlite_query(db, "COMMIT");
-
-sqlite_close(db);
-```
-
----
-
-## 12. Limitations
-
-1. **Wizard-only:** All SQLite functions require wizard permissions
-2. **Optional feature:** Not available unless compiled with `SQLITE3_FOUND`
-3. **File system access:** Database paths may be restricted by server configuration
-4. **Connection limit:** Maximum handles controlled by `$server_options.sqlite_max_handles`
-5. **No connection pooling:** Each handle is independent
-6. **Thread-safe only:** Requires SQLite compiled with thread safety
-7. **Single process:** SQLite handles are not shared across server restarts
-
----
-
-## 13. Go Implementation Notes
-
-```go
-import "database/sql"
-import _ "github.com/mattn/go-sqlite3"
-
-type SQLiteHandle struct {
-    ID    int
-    Path  string
-    DB    *sql.DB
-    Locks int
-}
-
-var sqliteHandles = make(map[int]*SQLiteHandle)
-var nextSQLiteHandle = 1
-var maxSQLiteHandles = 10 // from $server_options
-
-func builtinSqliteOpen(args []Value) (Value, error) {
-    // Check wizard permission
-    if !isWizard(taskPerms) {
-        return nil, E_PERM
-    }
-
-    path := toString(args[0])
-
-    // Check connection limit
-    if len(sqliteHandles) >= maxSQLiteHandles {
-        return nil, E_QUOTA
-    }
-
-    // Security: validate path
-    if !isAllowedPath(path) {
-        return nil, E_PERM
-    }
-
-    db, err := sql.Open("sqlite3", path)
-    if err != nil {
-        return nil, E_FILE
-    }
-
-    // Test connection
-    if err := db.Ping(); err != nil {
-        db.Close()
-        return nil, E_FILE
-    }
-
-    handle := nextSQLiteHandle
-    nextSQLiteHandle++
-    sqliteHandles[handle] = &SQLiteHandle{
-        ID:    handle,
-        Path:  path,
-        DB:    db,
-        Locks: 0,
-    }
-
-    return NewInt(handle), nil
-}
-
-func builtinSqliteClose(args []Value) (Value, error) {
-    if !isWizard(taskPerms) {
-        return nil, E_PERM
-    }
-
-    handleID := toInt(args[0])
-    h, ok := sqliteHandles[handleID]
-    if !ok {
-        return nil, E_INVARG
-    }
-
-    // Wait for any pending operations
-    for h.Locks > 0 {
-        time.Sleep(10 * time.Millisecond)
-    }
-
-    h.DB.Close()
-    delete(sqliteHandles, handleID)
-
-    return None, nil
-}
-
-func builtinSqliteExecute(args []Value) (Value, error) {
-    if !isWizard(taskPerms) {
-        return nil, E_PERM
-    }
-
-    handleID := toInt(args[0])
-    h, ok := sqliteHandles[handleID]
-    if !ok {
-        return nil, E_INVARG
-    }
-
-    sqlStr := toString(args[1])
-    params := toList(args[2])
-
-    // Convert MOO values to interface{} for database/sql
-    sqlParams := make([]interface{}, len(params))
-    for i, p := range params {
-        sqlParams[i] = mooToGo(p)
-    }
-
-    // Lock connection
-    h.Locks++
-    defer func() { h.Locks-- }()
-
-    // Execute query in goroutine
-    rows, err := h.DB.Query(sqlStr, sqlParams...)
-    if err != nil {
-        // Return error message as string (Toast behavior)
-        return NewString(err.Error()), nil
-    }
-    defer rows.Close()
-
-    // Get column info
-    cols, _ := rows.Columns()
-    result := NewList()
-
-    // Read all rows
-    for rows.Next() {
-        values := make([]interface{}, len(cols))
-        valuePtrs := make([]interface{}, len(cols))
-        for i := range values {
-            valuePtrs[i] = &values[i]
-        }
-
-        if err := rows.Scan(valuePtrs...); err != nil {
-            return NewString(err.Error()), nil
-        }
-
-        row := NewList()
-        for _, v := range values {
-            row.Append(goToMoo(v))
-        }
-        result.Append(row)
-    }
-
-    return result, nil
-}
-
-func goToMoo(v interface{}) Value {
-    switch val := v.(type) {
-    case int64:
-        return NewInt(int(val))
-    case float64:
-        return NewFloat(val)
-    case string:
-        return NewString(val)
-    case []byte:
-        return NewString(string(val))
-    case nil:
-        return NewString("NULL")
-    default:
-        return NewString("NULL")
-    }
-}
-
-func mooToGo(v Value) interface{} {
-    switch v.Type() {
-    case TYPE_INT:
-        return int64(v.ToInt())
-    case TYPE_FLOAT:
-        return v.ToFloat()
-    case TYPE_STR:
-        return v.ToString()
-    case TYPE_OBJ:
-        return int64(v.ToObj())
-    default:
-        return nil
-    }
-}
-```
-
-**Key Implementation Details:**
-- All functions check `isWizard()` first
-- Connections have lock counters to prevent closing during queries
-- Queries run in goroutines (background threads)
-- Errors return as strings, not error values
-- NULL converts to string "NULL" in MOO
-- Connection limit enforced in `sqlite_open()`
-- Path validation prevents directory traversal attacks
+Each statement outside a transaction commits by itself. Many inserts between `BEGIN` and `COMMIT` are much faster than the same inserts alone.

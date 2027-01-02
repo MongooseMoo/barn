@@ -37,8 +37,8 @@ explicit execution milestone.
 For ordinary Toast behavior, use:
 
 - `/root/src/toaststunt/build-release/moo`
-- stock Toast commit `03af4fa2b53b418999f03566b646ee42bc7ea647` (ToastStunt
-  2.8.0_7, the first with `+` on lists bounded by max_list_value_bytes)
+- stock Toast commit `2a091d09da407699cccfeeac72b1126e8979d6ad` of
+  lisdude/toaststunt (ToastStunt 2.8.1)
 
 For Mongoose `PROMOTE_NUMBERS` behavior, use the pinned WSL Mongoose build:
 

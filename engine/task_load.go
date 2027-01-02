@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MongooseMoo/barn/compiler"
 	dbformat "github.com/MongooseMoo/barn/db/format"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -143,6 +144,12 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	t.Context.Programmer = top.Programmer
 	t.Context.Verb = top.Verb
 
+	for _, frame := range saved.VM.Frames {
+		if frame.Native != nil {
+			_, warnings := s.registry.Compiler().LowerUnknownBuiltinCalls(frame.Program.Source)
+			logSavedProgramWarnings("suspended task", warnings)
+		}
+	}
 	machine, err := vm.RestoreVMSnapshot(saved.VM, s.store, s.session, t.Context)
 	if err != nil {
 		return err
@@ -157,6 +164,9 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	for index, activation := range saved.CallStack {
 		if index < len(machine.Frames) {
 			frame := machine.Frames[index]
+			// The database reader only had a placeholder program. The
+			// restored frame has the translated IP and executable line table.
+			activation.LineNumber = frame.SourceLine()
 			activation.BuiltinCaller, activation.BuiltinPC = frame.BuiltinCaller, frame.BuiltinPC
 			activation.IsEvalFrame = frame.IsEvalFrame
 		}
@@ -208,8 +218,26 @@ func (s *Runtime) loadSuspendedTask(saved task.Snapshot) error {
 	return nil
 }
 
+// logSavedProgramWarnings logs the calls to builtins this server lacks in a
+// saved task's program.
+func logSavedProgramWarnings(program string, warnings []compiler.Diagnostic) {
+	if len(warnings) == 0 {
+		return
+	}
+	lines := make([]string, len(warnings))
+	for i, warning := range warnings {
+		lines[i] = warning.Error()
+	}
+	dbformat.LogParserWarnings(program, lines)
+}
+
 func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
-	prog, diagnostics := s.registry.Compiler().CompileMOO(saved.Code)
+	code := saved.Code
+	if lowered, warnings := s.registry.Compiler().LowerUnknownBuiltinCalls(code); lowered != nil {
+		logSavedProgramWarnings("forked task", warnings)
+		code = lowered
+	}
+	prog, diagnostics := s.registry.Compiler().CompileMOO(code)
 	if len(diagnostics) > 0 {
 		return fmt.Errorf("%s", diagnostics[0].Error())
 	}
@@ -243,7 +271,7 @@ func (s *Runtime) loadQueuedTask(saved *dbformat.QueuedTask) error {
 		thisValue = types.None
 	}
 	t.ForkInfo = &types.ForkInfo{
-		SourceLines: append([]string(nil), saved.Code...),
+		SourceLines: append([]string(nil), code...),
 		FirstLine:   saved.FirstLine,
 		ThisObj:     saved.This,
 		ThisValue:   thisValue,

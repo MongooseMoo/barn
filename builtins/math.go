@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"strings"
 
+	"github.com/MongooseMoo/barn/internal/floattext"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -151,16 +152,26 @@ func builtinRandom(ctx *Execution, args []types.Value) types.Result {
 	}
 }
 
-// mathFuncResult maps a math result to what Toast's MATH_FUNC macro
-// (src/numbers.cc) returns: E_INVARG when the C library reports a domain
-// error (EDOM), E_FLOAT on a range error or a non-finite result. MOO floats
-// are always finite, so a NaN result is exactly a domain error and an
-// infinite result exactly an overflow or pole.
-func mathFuncResult(result float64) types.Result {
-	if math.IsNaN(result) {
+// mathFuncResult maps f(x) to what Toast's MATH_FUNC macro (src/numbers.cc)
+// returns: E_INVARG when the C library reports a domain error (EDOM), E_FLOAT
+// on a range error or any other non-finite result. A NaN result is a domain
+// error except for a NaN argument, which no C library function reports.
+func mathFuncResult(x float64, f func(float64) float64) types.Result {
+	result := f(x)
+	if math.IsNaN(result) && !math.IsNaN(x) {
 		return types.Err(types.E_INVARG)
 	}
-	if math.IsInf(result, 0) {
+	return finiteResult(result)
+}
+
+// trigResult is mathFuncResult for sin, cos and tan, whose NaN result for an
+// infinite argument reaches Toast without EDOM.
+func trigResult(x float64, f func(float64) float64) types.Result {
+	return finiteResult(f(x))
+}
+
+func finiteResult(result float64) types.Result {
+	if !floatIsReal(result) {
 		return types.Err(types.E_FLOAT)
 	}
 	return types.Ok(types.NewFloat(result))
@@ -169,37 +180,37 @@ func mathFuncResult(result float64) types.Result {
 // builtinSqrt returns square root
 // sqrt(value) -> float
 func builtinSqrt(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Sqrt(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Sqrt)
 }
 
 // builtinSin returns sine of angle (radians)
 // sin(angle) -> float
 func builtinSin(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathSin(numberFloat(args[0])))
+	return trigResult(numberFloat(args[0]), mathSin)
 }
 
 // builtinCos returns cosine of angle (radians)
 // cos(angle) -> float
 func builtinCos(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathCos(numberFloat(args[0])))
+	return trigResult(numberFloat(args[0]), mathCos)
 }
 
 // builtinTan returns tangent of angle (radians)
 // tan(angle) -> float
 func builtinTan(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathTan(numberFloat(args[0])))
+	return trigResult(numberFloat(args[0]), mathTan)
 }
 
 // builtinAsin returns arc sine
 // asin(value) -> float
 func builtinAsin(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathAsin(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathAsin)
 }
 
 // builtinAcos returns arc cosine
 // acos(value) -> float
 func builtinAcos(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathAcos(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathAcos)
 }
 
 // builtinAtan returns arc tangent
@@ -207,7 +218,7 @@ func builtinAcos(ctx *Execution, args []types.Value) types.Result {
 // atan(y, x) -> float (two-argument form)
 func builtinAtan(ctx *Execution, args []types.Value) types.Result {
 	if len(args) == 1 {
-		return types.Ok(types.NewFloat(math.Atan(numberFloat(args[0]))))
+		return finiteResult(math.Atan(numberFloat(args[0])))
 	}
 	y, x := numberFloat(args[0]), numberFloat(args[1])
 	result := math.Atan2(y, x)
@@ -217,68 +228,66 @@ func builtinAtan(ctx *Execution, args []types.Value) types.Result {
 		// E_FLOAT on any errno. The atan2() builtin ignores errno.
 		return types.Err(types.E_FLOAT)
 	}
-	return types.Ok(types.NewFloat(result))
+	return finiteResult(result)
 }
 
 // builtinSinh returns hyperbolic sine
 // sinh(value) -> float
 func builtinSinh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathSinh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathSinh)
 }
 
 // builtinCosh returns hyperbolic cosine
 // cosh(value) -> float
 func builtinCosh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathCosh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathCosh)
 }
 
 // builtinTanh returns hyperbolic tangent
 // tanh(value) -> float
 func builtinTanh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Tanh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Tanh)
 }
 
 // builtinExp returns e raised to power
 // exp(value) -> float
 func builtinExp(ctx *Execution, args []types.Value) types.Result {
-	result := mathExp(numberFloat(args[0]))
-	if result == 0 {
+	x := numberFloat(args[0])
+	if !math.IsInf(x, -1) && mathExp(x) == 0 {
 		// The C library sets ERANGE when exp underflows to zero.
 		return types.Err(types.E_FLOAT)
 	}
-	return mathFuncResult(result)
+	return mathFuncResult(x, mathExp)
 }
 
 // builtinLog returns natural logarithm
 // log(value) -> float
 func builtinLog(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathLog(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathLog)
 }
 
 // builtinLog10 returns base-10 logarithm
 // log10(value) -> float
 func builtinLog10(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(mathLog10(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), mathLog10)
 }
 
 // builtinCeil rounds up to nearest integer
 // ceil(float) -> float
 func builtinCeil(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Ceil(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Ceil)
 }
 
 // builtinFloor rounds down to nearest integer
 // floor(float) -> float
 func builtinFloor(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Floor(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Floor)
 }
 
 // builtinTrunc truncates towards zero
 // trunc(float) -> float
 func builtinTrunc(ctx *Execution, args []types.Value) types.Result {
-	f := numberFloat(args[0])
-
-	return types.Ok(types.NewFloat(math.Trunc(f)))
+	return finiteResult(math.Trunc(numberFloat(args[0])))
 }
 
 // builtinFloatstr formats a float as a string
@@ -303,7 +312,10 @@ func builtinFloatstr(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	var result string
-	if scientific {
+	if !floatIsReal(f) {
+		// printf writes "inf" and "nan" with a minus sign but no plus sign.
+		result = strings.TrimSuffix(floattext.Format(f), ".0")
+	} else if scientific {
 		result = fmt.Sprintf("%.*e", precision, f)
 	} else {
 		result = fmt.Sprintf("%.*f", precision, f)
@@ -319,23 +331,30 @@ func builtinFloatstr(ctx *Execution, args []types.Value) types.Result {
 // toNumericFloat converts a value to float64 for math operations
 // Returns NaN if not numeric
 func builtinAcosh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Acosh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Acosh)
 }
 
 func builtinAsinh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Asinh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Asinh)
 }
 
 func builtinAtanh(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Atanh(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Atanh)
 }
 
 func builtinAtan2(ctx *Execution, args []types.Value) types.Result {
-	return types.Ok(types.NewFloat(math.Atan2(numberFloat(args[0]), numberFloat(args[1]))))
+	y, x := numberFloat(args[0]), numberFloat(args[1])
+	if math.IsNaN(x) {
+		return types.Ok(types.NewFloat(x)) // the C library keeps the NaN's sign
+	}
+	if math.IsNaN(y) {
+		return types.Ok(types.NewFloat(y))
+	}
+	return types.Ok(types.NewFloat(math.Atan2(y, x)))
 }
 
 func builtinCbrt(ctx *Execution, args []types.Value) types.Result {
-	return mathFuncResult(math.Cbrt(numberFloat(args[0])))
+	return mathFuncResult(numberFloat(args[0]), math.Cbrt)
 }
 
 func builtinRound(ctx *Execution, args []types.Value) types.Result {
@@ -352,6 +371,9 @@ func numberFloat(v types.Value) float64 {
 	return v.Float()
 }
 
+// builtinFrandom returns a random float between its bounds
+// frandom([min, ] max) -> float
+// frandom(min, max, precision) -> float rounded to precision decimal places
 func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 	var min float64
 	var max float64
@@ -371,12 +393,39 @@ func builtinFrandom(ctx *Execution, args []types.Value) types.Result {
 		min = args[0].Float()
 		max = args[1].Float()
 	}
-	f := rand.Float64()
-	span := max - min
-	if math.IsInf(span, 0) {
-		return mathFuncResult(min*(1-f) + max*f)
+	if len(args) == 3 {
+		precision := args[2].Int()
+		if precision < 0 || precision > 15 {
+			return types.Err(types.E_INVARG)
+		}
+		// Rounding can step outside the bounds; Toast clamps the result.
+		scale := math.Pow(10, float64(precision))
+		f := math.Round(floatBetween(min, max, rand.Float64())*scale) / scale
+		if !math.IsNaN(f) {
+			f = math.Min(math.Max(f, math.Min(min, max)), math.Max(min, max))
+		}
+		return types.Ok(types.NewFloat(f))
 	}
-	return mathFuncResult(min + f*span)
+	f := rand.Float64()
+	if math.IsInf(max-min, 0) && !math.IsInf(min, 0) && !math.IsInf(max, 0) {
+		return types.Ok(types.NewFloat(min*(1-f) + max*f))
+	}
+	return types.Ok(types.NewFloat(floatBetween(min, max, f)))
+}
+
+// floatBetween is Toast's min + f * (max - min) with the sign x86-64 gives a
+// NaN result: that of a NaN operand, and a minus sign when there is none.
+func floatBetween(min, max, f float64) float64 {
+	switch result := min + float64(f*(max-min)); {
+	case math.IsNaN(max):
+		return max
+	case math.IsNaN(min):
+		return min
+	case math.IsNaN(result):
+		return math.Copysign(result, -1)
+	default:
+		return result
+	}
 }
 
 func builtinReseedRandom(ctx *Execution, args []types.Value) types.Result {
@@ -491,11 +540,9 @@ func builtinDistance(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	// The first endpoint determines the dimensions; extra coordinates in
-	// the second are ignored, but every required coordinate must be present.
 	dimensions := a.Len()
-	if b.Len() < dimensions {
-		return types.Err(types.E_TYPE)
+	if b.Len() != dimensions {
+		return types.Err(types.E_INVARG)
 	}
 	// Toast sums the squared deltas in coordinate order and returns the
 	// square root unchecked: a sum that overflows is inf.0, and one that
@@ -534,8 +581,9 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_TYPE)
 	}
 	b := args[1]
-	if a.Len() != 3 || b.Len() != 3 {
-		return types.Err(types.E_TYPE)
+	// Coordinates past the third are ignored.
+	if a.Len() < 3 || b.Len() < 3 {
+		return types.Err(types.E_INVARG)
 	}
 	if a.Get(1).Type() != types.TYPE_FLOAT {
 		return types.Err(types.E_TYPE)
@@ -586,9 +634,21 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 		horizontal = math.Hypot(dx*0.5, dy*0.5)
 		dz *= 0.5
 	}
+	if math.IsNaN(dx) || math.IsNaN(dy) {
+		horizontal = math.NaN() // math.Hypot ignores a NaN beside an infinity
+	}
 	z := math.Atan2(dz, horizontal) * 57.2957795130823
 
-	return types.Ok(types.NewList2(types.NewInt(int64(xy)), types.NewInt(int64(z))))
+	return types.Ok(types.NewList2(types.NewInt(int64(cInt(xy))), types.NewInt(int64(cInt(z)))))
+}
+
+// cInt is C's (int)f on x86-64: truncation, and the smallest int for NaN and
+// for every value an int cannot hold.
+func cInt(f float64) int32 {
+	if f > math.MinInt32-1 && f < math.MaxInt32+1 {
+		return int32(f)
+	}
+	return math.MinInt32
 }
 
 func builtinSimplexNoise(ctx *Execution, args []types.Value) types.Result {
@@ -622,7 +682,7 @@ func mathDescriptors() []Descriptor {
 		function("min", Pure, builtinMin, 1, -1, -2).frameless(),
 		function("max", Pure, builtinMax, 1, -1, -2).frameless(),
 		function("random", Ambient, builtinRandom, 0, 2, 0, 0).repeatable(),
-		function("frandom", Ambient, builtinFrandom, 1, 2, 9, 9).repeatable(),
+		function("frandom", Ambient, builtinFrandom, 1, 3, 9, 9, 0).repeatable(),
 		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible),
 		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat().memoized(),
 		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat().memoized(),

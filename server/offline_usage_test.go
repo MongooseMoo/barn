@@ -48,14 +48,14 @@ func TestQueueUsageWhileAnotherPlayersQueueIsTouched(t *testing.T) {
 	processor.restoreLines(0, []waitingLine{{Player: 4, Line: "held"}}, nil)
 	processor.FreezeInput(2, 0, &task.State{})
 	for range 2 {
-		info, ok := processor.OfflineInputInfo(4)
+		info, ok := processor.OfflineInputInfo(4, 0)
 		if !ok || info.Bytes != 4 || info.Usage != -1 {
 			t.Errorf("queue of #4 is %+v, %v, want 4 bytes and usage -1", info, ok)
 		}
 		// Now a line of #2's waits there as well.
 		processor.restoreLines(0, []waitingLine{{Player: 2, Line: "x"}}, nil)
 	}
-	if info, ok := processor.OfflineInputInfo(2); !ok || info.Usage != 0 {
+	if info, ok := processor.OfflineInputInfo(2, 0); !ok || info.Usage != 0 {
 		t.Errorf("queue of #2 is %+v, %v, want usage 0", info, ok)
 	}
 }

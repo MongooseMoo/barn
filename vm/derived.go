@@ -600,7 +600,7 @@ func (e *localEdit) begin(base types.Value, kind byte, count int) bool {
 				return false
 			}
 			e.size = base.ByteSize()
-			e.items = append([]types.Value(nil), base.Elements()...)
+			e.items = base.CopyElements()
 			return true
 		}
 		var ok bool

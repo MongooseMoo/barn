@@ -148,8 +148,19 @@ func builtinToint(ctx *Execution, args []types.Value) types.Result {
 	if value, ok := tointValue(args[0]); ok {
 		return types.Ok(value)
 	}
-	return types.Err(types.E_TYPE)
+	return types.Err(integerConversionError(args[0]))
 }
+
+// integerConversionError is why toint() or toobj() refused val. Toast's
+// become_integer (numbers.cc) raises E_FLOAT for a NaN or infinite float.
+func integerConversionError(val types.Value) types.ErrorCode {
+	if val.Type() == types.TYPE_FLOAT {
+		return types.E_FLOAT
+	}
+	return types.E_TYPE
+}
+
+func floatIsReal(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 func tointValue(val types.Value) (types.Value, bool) {
 	switch val.Type() {
@@ -159,7 +170,7 @@ func tointValue(val types.Value) (types.Value, bool) {
 
 	case types.TYPE_FLOAT:
 		// Truncate float to int
-		return types.NewInt(int64(val.Float())), true
+		return types.NewInt(int64(val.Float())), floatIsReal(val.Float())
 
 	case types.TYPE_OBJ:
 		// Object ID as int
@@ -296,7 +307,7 @@ func PublicLiteral(value types.Value) string {
 func builtinToobj(ctx *Execution, args []types.Value) types.Result {
 	value, ok := toobjValue(args[0])
 	if !ok {
-		return types.Err(types.E_TYPE)
+		return types.Err(integerConversionError(args[0]))
 	}
 	return types.Ok(value)
 }
@@ -310,7 +321,7 @@ func toobjValue(val types.Value) (types.Value, bool) {
 		return types.NewObj(types.ObjID(val.Int())), true
 
 	case types.TYPE_FLOAT:
-		return types.NewObj(types.ObjID(int64(val.Float()))), true
+		return types.NewObj(types.ObjID(int64(val.Float()))), floatIsReal(val.Float())
 
 	case types.TYPE_ERR:
 		return types.NewObj(types.ObjID(val.Code())), true

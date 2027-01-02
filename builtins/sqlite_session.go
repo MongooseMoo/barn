@@ -10,7 +10,7 @@ type sqliteSession struct {
 	mu      sync.Mutex
 	nextID  int64
 	handles map[int64]*sqliteHandle
-	order   sqliteHandleOrder
+	order   handleOrder
 }
 
 func (s *sqliteSession) init() {

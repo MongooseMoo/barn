@@ -87,7 +87,7 @@ func BenchmarkTxnPropertyWriteCommit(b *testing.B) {
 
 func BenchmarkLocalPropertyEdit(b *testing.B) {
 	for _, size := range []int{500, 4000} {
-		for _, kind := range []string{"list", "map"} {
+		for _, kind := range []string{"list", "last", "map"} {
 			b.Run(fmt.Sprintf("%s/%d", kind, size), func(b *testing.B) {
 				s := buildBenchStore(b)
 				v := types.NewList(make([]types.Value, size))
@@ -107,6 +107,9 @@ func BenchmarkLocalPropertyEdit(b *testing.B) {
 				for b.Loop() {
 					i++
 					pos := 1 + i%50
+					if kind == "last" {
+						pos = size
+					}
 					value := types.NewInt(-int64(i))
 					if kind == "map" {
 						v = v.MapSet(types.NewInt(int64(pos)), value)

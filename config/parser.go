@@ -121,10 +121,12 @@ func Parse(r io.Reader, source string) (Options, error) {
 			booleanOption = &options.ValidIncarnation
 		case "PROTECT_WAIF_SLOTS":
 			booleanOption = &options.ProtectWaifSlots
-		case "SQLITE_INT64":
-			booleanOption = &options.SQLiteInt64
 		case "RESPOND_TO_WAIFS":
 			booleanOption = &options.RespondToWaifs
+		case "JSON_DIAGNOSTICS":
+			booleanOption = &options.JSONDiagnostics
+		case "OFFLINE_URL_CODING":
+			booleanOption = &options.OfflineURLCoding
 		case "CONFLICT_CENSUS":
 			booleanOption = &options.ConflictCensus
 		case "COMMIT_LOG":

@@ -395,8 +395,8 @@ func pcreReplaceSpec(ctx *Execution, subject, spec string, deadline time.Time) t
 	}
 	re, err := cachedPCREPatternWithOptions(pattern, !caseInsensitive, options)
 	if err != nil {
-		code := err.(*pcreCompileError).code
-		return pcreInvalid(fmt.Sprintf("Compile error:  %s (%d)", pcre2.GetErrorMessage(code), code))
+		failed := err.(*pcreCompileError)
+		return pcreInvalid(fmt.Sprintf("Compile error:  %s (%d)", failed.text(), failed.code))
 	}
 	if len(replacement) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
@@ -489,12 +489,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 			growPcreOutput(&out, len(source), limit)
 		}
 		out.WriteString(source[last : search+loc[0]])
-		for _, part := range parts {
-			out.WriteString(part.text)
-			if i := part.group * 2; i >= 0 && i+1 < len(loc) && loc[i] >= 0 {
-				out.WriteString(source[search+loc[i] : search+loc[i+1]])
-			}
-		}
+		writePcrsParts(&out, parts, source, loc, search)
 		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}
@@ -533,12 +528,7 @@ func pcreReplacePCRE2(ctx *Execution, re *pcrePattern, source string, parts []pc
 			growPcreOutput(&out, len(source), limit)
 		}
 		out.WriteString(source[last:loc[0]])
-		for _, part := range parts {
-			out.WriteString(part.text)
-			if i := part.group * 2; i >= 0 && i+1 < len(loc) && loc[i] >= 0 {
-				out.WriteString(source[loc[i]:loc[i+1]])
-			}
-		}
+		writePcrsParts(&out, parts, source, loc, 0)
 		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}
@@ -601,12 +591,35 @@ type pcrsPart struct {
 // Toast's pcre_replace runs pcrs (src/dependencies/pcrs.c). Its template
 // compiler (pcrs_compile_replacement, pcrs.c:309-371) recognises $N (all the
 // digits, an error when N exceeds the pattern's capture count), $& (group 0),
-// $+ (the highest-numbered group) and $` / $'; any other '$' is a plain
-// character, so "$_", "$$" and "${name}" are literal text. A template may
-// reference at most PCRS_MAX_SUBMATCHES-1 (32) groups. pcrs_execute
-// (pcrs.c:900-916) copies $` and $' only when their slot number (33, 34) is
-// below the match's submatch count, which it never is, so they insert nothing.
-const pcrsMaxSubmatches = 33
+// $+ (the highest-numbered group), $` (the subject before the match) and $'
+// (the subject after it); any other '$' is a plain character, so "$_", "$$"
+// and "${name}" are literal text. A template may hold at most
+// PCRS_MAX_SUBMATCHES-1 (32) references. pcrs keeps $` and $' in the slots
+// after the last group it has room for, so they also answer for groups 33 and
+// 34, and a reference to a higher group is an error.
+const (
+	pcrsMaxSubmatches = 33
+	pcrsBeforeMatch   = pcrsMaxSubmatches
+	pcrsAfterMatch    = pcrsMaxSubmatches + 1
+)
+
+// writePcrsParts writes the replacement for the match at loc, whose offsets
+// count from base in source.
+func writePcrsParts(out *strings.Builder, parts []pcrsPart, source string, loc []int, base int) {
+	for _, part := range parts {
+		out.WriteString(part.text)
+		switch part.group {
+		case pcrsBeforeMatch:
+			out.WriteString(source[:base+loc[0]])
+		case pcrsAfterMatch:
+			out.WriteString(source[base+loc[1]:])
+		default:
+			if i := part.group * 2; i >= 0 && i+1 < len(loc) && loc[i] >= 0 {
+				out.WriteString(source[base+loc[i] : base+loc[i+1]])
+			}
+		}
+	}
+}
 
 func parsePcrsReplacement(replacement string, captureCount int) ([]pcrsPart, bool) {
 	var parts []pcrsPart
@@ -660,7 +673,7 @@ func parsePcrsReplacement(replacement string, captureCount int) ([]pcrsPart, boo
 					n = n*10 + int(replacement[j]-'0')
 				}
 			}
-			if n > captureCount || n >= pcrsMaxSubmatches+2 {
+			if n > captureCount {
 				return nil, false
 			}
 			group, i = n, j
@@ -668,18 +681,17 @@ func parsePcrsReplacement(replacement string, captureCount int) ([]pcrsPart, boo
 			group, i = 0, i+2
 		case next == '+':
 			group, i = captureCount, i+2
-		case next == '`' || next == '\'':
-			group, i = pcrsMaxSubmatches, i+2
+		case next == '`':
+			group, i = pcrsBeforeMatch, i+2
+		case next == '\'':
+			group, i = pcrsAfterMatch, i+2
 		default:
 			lit.WriteByte('$')
 			i++
 			continue
 		}
-		if len(parts) >= pcrsMaxSubmatches-1 {
+		if len(parts) >= pcrsMaxSubmatches-1 || group > pcrsAfterMatch {
 			return nil, false
-		}
-		if group >= pcrsMaxSubmatches {
-			group = -1 // pcrs copies nothing for these slots
 		}
 		parts = append(parts, pcrsPart{text: lit.String(), group: group})
 		lit.Reset()

@@ -173,25 +173,56 @@ func (m *TaskManager) registerTask(t *Task, withRow bool) {
 	t.Mu.Unlock()
 }
 
+// giveUpNumber takes t out of the catalog under its number and keeps it among
+// the unfinished under key, until its slice ends.
+func (m *TaskManager) giveUpNumber(t *Task, key int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if m.tasks[t.ID] == t {
+		delete(m.tasks, t.ID)
+	}
+	m.coverage.Finished(t.ID)
+	m.unfinishedMu.Lock()
+	defer m.unfinishedMu.Unlock()
+	listed, awake := m.unfinished[t.ID] == t, m.parked.awake[t.ID] == t
+	if listed {
+		delete(m.unfinished, t.ID)
+	}
+	if awake {
+		delete(m.parked.awake, t.ID)
+	}
+	t.lease = key
+	if listed {
+		m.unfinished[key] = t
+	}
+	if awake {
+		m.parked.awake[key] = t
+	}
+}
+
 // noteFinished records that scheduling is done with t, or that it is not. The
 // caller holds t's lock. A finished task's row goes: one whose last commit did
 // not remove it (a panic, a failed commit, a kill) must not be found by
 // kill_task() or resume().
 func (m *TaskManager) noteFinished(t *Task, finished bool) {
-	if finished && m.rows != nil && t.ID != 0 && !t.rowFinished.Load() {
+	// The row and the coverage of a task that gave up its number are its hook's.
+	ownsNumber := t.ID != 0 && t.lease == 0
+	if finished && m.rows != nil && ownsNumber && !t.rowFinished.Load() {
 		m.rows.RemoveTaskRow(t.ID)
 	}
-	if finished && t.ID != 0 {
+	if finished && ownsNumber {
 		m.coverage.Finished(t.ID)
 	}
 	m.unfinishedMu.Lock()
 	defer m.unfinishedMu.Unlock()
 	if !finished {
-		m.unfinished[t.ID] = t
+		m.unfinished[t.leaseKey()] = t
 		m.queued.place(t)
 		m.placeLocked(t)
-	} else if m.unfinished[t.ID] == t {
-		delete(m.unfinished, t.ID)
+	} else if m.unfinished[t.leaseKey()] == t {
+		delete(m.unfinished, t.leaseKey())
 		m.queued.remove(t)
 		m.parked.remove(t)
 	}

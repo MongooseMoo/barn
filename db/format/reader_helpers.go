@@ -3,8 +3,10 @@ package format
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,17 +39,57 @@ func (database *Database) readPlayers(r *bufio.Reader) error {
 	return nil
 }
 
-// readInt reads an integer from the next line
+// readNum reads a number as Toast's dbio_read_num does: of a damaged line it
+// takes the leading number, or 0, and logs it.
+func readNum(r *bufio.Reader) (int64, error) {
+	line, err := readLineBytes(r)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := leadingNumber(bytes.TrimSpace(line))
+	return n, nil
+}
+
+// readInt reads a count, or another number the rest of the file depends on. It
+// too takes a leading number, but a line without one is an error.
 func readInt(r *bufio.Reader) (int, error) {
 	line, err := readLineBytes(r)
 	if err != nil {
 		return 0, err
 	}
-	val, err := strconv.Atoi(string(bytes.TrimSpace(line)))
+	n, err := leadingNumber(bytes.TrimSpace(line))
 	if err != nil {
 		return 0, fmt.Errorf("parse int: %w", err)
 	}
-	return val, nil
+	return int(n), nil
+}
+
+// leadingNumber returns the number text starts with, as strtoll does, and logs
+// text that holds anything else. A number out of range becomes the nearest in
+// range. Without a number it returns 0 and Atoi's error.
+func leadingNumber(text []byte) (int64, error) {
+	n, err := strconv.Atoi(string(text))
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		return int64(n), nil
+	}
+	warnBadNumber("DBIO_READ_NUM", text)
+	end := 0
+	if len(text) > 0 && (text[0] == '-' || text[0] == '+') {
+		end++
+	}
+	for end < len(text) && '0' <= text[end] && text[end] <= '9' {
+		end++
+	}
+	leading, leadingErr := strconv.Atoi(string(text[:end]))
+	if leadingErr == nil || errors.Is(leadingErr, strconv.ErrRange) {
+		return int64(leading), nil
+	}
+	return 0, err
+}
+
+// warnBadNumber logs a line that is not a number, as Toast does.
+func warnBadNumber(reader string, line []byte) {
+	slog.Warn(fmt.Sprintf("%s: Bad number: %q", reader, line), slog.String("src", "startup_repair"))
 }
 
 // readObjID reads an object ID (#N format or just N)
@@ -56,16 +98,8 @@ func readObjID(r *bufio.Reader) (types.ObjID, error) {
 	if err != nil {
 		return 0, err
 	}
-	return parseObjID(line)
-}
-
-func parseObjID(line []byte) (types.ObjID, error) {
-	line = bytes.TrimPrefix(bytes.TrimSpace(line), []byte("#"))
-	val, err := strconv.ParseInt(string(line), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse objid: %w", err)
-	}
-	return types.ObjID(val), nil
+	n, _ := leadingNumber(bytes.TrimPrefix(bytes.TrimSpace(line), []byte("#")))
+	return types.ObjID(n), nil
 }
 
 // readLineBytes returns the next line, delimiter included, as ReadString does

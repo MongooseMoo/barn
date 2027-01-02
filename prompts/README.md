@@ -25,7 +25,7 @@ Specs written by someone who knows the system often have implicit knowledge bake
 │                     │
 │ Input: reports/     │
 │   audit-{feature}.md│
-│ Access: ALL code    │
+│ Access: Toast, run  │
 │ Output: reports/    │
 │   patch-{feature}.md│
 └──────────┬──────────┘
@@ -62,7 +62,7 @@ Subagent prompt: @prompts/spec-patcher.md
 Patch gaps in reports/audit-for-loop.md. Write to reports/patch-for-loop.md
 ```
 
-Agent reads audit file, researches, patches specs, writes resolution to file, returns summary.
+Agent reads the audit file, runs each question on ToastStunt, patches the spec, writes the runs to the file, returns a summary. Any other agent that edits `spec/` gets the same rule: every statement is run on ToastStunt or deleted.
 
 ### Step 3: Iterate
 
@@ -98,6 +98,7 @@ Suggested order (foundational → complex):
 ## Success Criteria
 
 A spec passes the blind implementor test when:
+- Every statement has been run on ToastStunt (`spec-patcher.md`, The Rule)
 - Zero gaps of type "guess" or "ask"
 - All "assume" gaps made explicit
 - All edge cases documented

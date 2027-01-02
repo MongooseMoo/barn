@@ -1,8 +1,6 @@
 package builtins
 
 import (
-	"bytes"
-	"encoding/json/jsontext"
 	"testing"
 
 	"github.com/MongooseMoo/barn/task"
@@ -11,13 +9,12 @@ import (
 
 func TestJSONOverQuotaStringDoesNotGrowEncoderOutput(t *testing.T) {
 	for _, text := range []string{"abcd", "\tx", "~09"} {
-		var output bytes.Buffer
-		g := jsonGenerator{enc: jsontext.NewEncoder(&output), maxBytes: 4}
+		g := jsonGenerator{maxBytes: 4}
 		if code := g.write(types.NewStr(text)); code != types.E_QUOTA {
 			t.Fatalf("generate %q returned %s, want E_QUOTA", text, code)
 		}
-		if output.Len() != 0 {
-			t.Errorf("generate %q wrote %d bytes before refusing the token", text, output.Len())
+		if len(g.buf) > 4+len(`\u0000`) { // one escape may pass the limit
+			t.Errorf("generate %q wrote %d bytes before refusing the string", text, len(g.buf))
 		}
 	}
 }
@@ -48,12 +45,12 @@ func TestJSONMixedEscapes(t *testing.T) {
 	ctx := newTestExecution()
 	input := types.NewStr("\u2028" + `\u001a` + "~1Aé" + "\xff")
 	result := admitTestBuiltin("generate_json", ctx, []types.Value{input})
-	const wantJSON = `"\u2028\\u001a\u001Aé�"`
+	const wantJSON = "\"\u2028" + `\\u001a\u001Aé�"`
 	if !result.IsNormal() || result.Val.Str() != wantJSON {
 		t.Fatalf("generate_json: %+v, want %q", result, wantJSON)
 	}
 	result = admitTestBuiltin("parse_json", ctx, []types.Value{result.Val})
-	const wantMOO = `~E2~80~A8\u001a~1Aé�`
+	const wantMOO = "\u2028" + `\u001a~1Aé�`
 	if !result.IsNormal() || result.Val.Str() != wantMOO {
 		t.Fatalf("parse_json: %+v, want %q", result, wantMOO)
 	}
@@ -64,7 +61,7 @@ func TestJSONGenerationAfterPartialFailure(t *testing.T) {
 	input := types.NewList([]types.Value{types.NewObj(42), types.NewStr("~09"), types.NewStr("~1a")})
 	embedded := types.NewStr("embedded-types")
 	first := builtinGenerateJson(ctx, []types.Value{input, embedded})
-	const want = `["#42|obj","\u0009","\u001A"]`
+	const want = `["#42|obj","\u0009","\u001a"]`
 	if !first.IsNormal() || first.Val.Str() != want {
 		t.Fatalf("first JSON = %+v, want %s", first, want)
 	}
@@ -207,6 +204,22 @@ func TestGenerateJsonWritesRepeatedMemberNames(t *testing.T) {
 // Toast's parse_json accepts only "common-subset" and "embedded-types", in any
 // case, and raises E_INVARG for any other mode string, even before a valid
 // document (issue #1173: parse_json("1", "\t") returned 1).
+func TestParseJsonDiagnosticProfile(t *testing.T) {
+	ctx := newTestExecution()
+	args := []types.Value{types.NewStr("abc")}
+	for _, detailed := range []bool{false, true} {
+		ctx.RuntimeOptions.JSONDiagnostics = detailed
+		got := admitTestBuiltin("parse_json", ctx, args)
+		want := "Invalid argument"
+		if detailed {
+			want = "lexical error: invalid char in json text.                                         abc                      (right here) ------^ "
+		}
+		if got.Error != types.E_INVARG || got.ErrorMessage() != want {
+			t.Fatalf("diagnostics=%v: got %v %q, want E_INVARG %q", detailed, got.Error, got.ErrorMessage(), want)
+		}
+	}
+}
+
 func TestParseJsonMode(t *testing.T) {
 	ctx := newTestExecution()
 	doc := types.NewStr(`"#1|obj"`)

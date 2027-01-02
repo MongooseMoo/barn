@@ -2,7 +2,11 @@
 
 ## Overview
 
-Type conversion functions transform values between MOO types.
+These functions report a value's type, convert values between types, compare
+values exactly, and measure them.
+
+`typeof`, `toliteral`, `toint`, `tofloat`, `toobj` and `value_bytes` take exactly
+one argument and `equal` takes two; any other number raises `E_ARGS`.
 
 ---
 
@@ -12,34 +16,40 @@ Type conversion functions transform values between MOO types.
 
 **Description:** Returns the type code of a value.
 
-**Type codes:**
+**Type codes:** The names in the last column are predefined variables ([types.md](../types.md)
+Section 6.2), so `typeof(x) == LIST` tests for a list.
 
-| Type | Code | Constant |
+| Type | Code | Variable |
 |------|------|----------|
-| INT | 0 | TYPE_INT |
-| OBJ | 1 | TYPE_OBJ |
-| STR | 2 | TYPE_STR |
-| ERR | 3 | TYPE_ERR |
-| LIST | 4 | TYPE_LIST |
-| FLOAT | 9 | TYPE_FLOAT |
-| MAP | 10 | TYPE_MAP |
-| WAIF | 13 | TYPE_WAIF |
-| BOOL | 14 | TYPE_BOOL |
+| INT | 0 | `INT` (also `NUM`) |
+| OBJ | 1 | `OBJ` |
+| STR | 2 | `STR` |
+| ERR | 3 | `ERR` |
+| LIST | 4 | `LIST` |
+| FLOAT | 9 | `FLOAT` |
+| MAP | 10 | `MAP` |
+| ANON | 12 | `ANON` |
+| WAIF | 13 | `WAIF` |
+| BOOL | 14 | `BOOL` |
 
 **Examples:**
 ```moo
-typeof(42)        => 0  (TYPE_INT)
-typeof(#0)        => 1  (TYPE_OBJ)
-typeof("hello")   => 2  (TYPE_STR)
-typeof(E_TYPE)    => 3  (TYPE_ERR)
-typeof({1,2,3})   => 4  (TYPE_LIST)
-typeof(3.14)      => 9  (TYPE_FLOAT)
-typeof(["a"->1])  => 10 (TYPE_MAP)
-typeof(waif)      => 13 (TYPE_WAIF)
-typeof(true)      => 14 (TYPE_BOOL)
+typeof(42)        => 0
+typeof(#0)        => 1
+typeof("hello")   => 2
+typeof(E_TYPE)    => 3
+typeof({1,2,3})   => 4
+typeof(3.14)      => 9
+typeof(["a"->1])  => 10
+typeof(create($nothing, 1))  => 12    /* anonymous object */
+typeof(some_waif)            => 13    /* a variable holding a WAIF */
+typeof(true)      => 14
 ```
 
-**Errors:** None
+An object reference has type OBJ whether or not the object exists. The result
+is 6 for `^` or `$` inside the brackets of an empty map ([types.md](../types.md) Section 5.3).
+
+**Errors:** None beyond `E_ARGS`
 
 ---
 
@@ -47,50 +57,93 @@ typeof(true)      => 14 (TYPE_BOOL)
 
 **Signature:** `tostr(value, ...) → STR`
 
-**Description:** Converts values to string representation and concatenates.
+**Description:** Converts each argument to a string and concatenates the
+results. With no arguments it returns `""`.
 
 **Conversion rules:**
 
 | Type | Conversion |
 |------|------------|
-| INT | Decimal representation |
-| FLOAT | Decimal with precision |
-| STR | Identity |
-| OBJ | "#N" format |
-| ERR | Error name (E_TYPE, etc.) |
-| LIST | "{...}" format |
-| MAP | "[...]" format |
-| WAIF | `"[[waif]]"` |
-| BOOL | "true" or "false" |
+| INT | Decimal digits |
+| FLOAT | 15 significant digits ([types.md](../types.md) Section 2.2) |
+| STR | The string itself, without quotes |
+| OBJ | `#N` |
+| ERR | The error's description, not its name (table in [types.md](../types.md) Section 2.5) |
+| LIST | `{list}`, whatever it contains |
+| MAP | `[map]`, whatever it contains |
+| ANON | `*anonymous*` |
+| WAIF | `[[waif]]` |
+| BOOL | `true` or `false` |
 
 **Examples:**
 ```moo
-tostr()                => ""  (empty string, not E_ARGS)
+tostr()                => ""
 tostr(42)              => "42"
 tostr(3.14159)         => "3.14159"
+tostr(1.0)             => "1.0"
+tostr(1.0 / 3.0)       => "0.333333333333333"
+tostr(1e14)            => "100000000000000.0"
+tostr(1e15)            => "1e+15"
 tostr(#0)              => "#0"
 tostr(E_TYPE)          => "Type mismatch"
-tostr({1, 2})          => "{list}"  (not expanded)
-tostr(["a" -> 1])      => "[map]"   (not expanded)
-tostr(waif)            => "[[waif]]"
+tostr({1, 2})          => "{list}"
+tostr(["a" -> 1])      => "[map]"
+tostr(some_waif)       => "[[waif]]"    /* a variable holding a WAIF */
 tostr(true)            => "true"
 tostr("a", 1, "b")     => "a1b"
 ```
 
-**Note:** Collections (lists, maps) are formatted as `"{list}"` and `"[map]"` rather than being fully expanded. Use `toliteral()` for expanded representation.
+Use `toliteral()` to see the contents of a list or map, or the name of an error.
 
-For a WAIF with class `#C` and owner `#O`, `toliteral(waif)` returns exactly
-`"[[class = #C, owner = #O]]"`.
-
-**Errors:** None
+**Errors:**
+- `E_QUOTA`: The result is longer than `$server_options.max_string_concat`.
+  Raised only when `$server_options.max_concat_catchable` is true; otherwise the
+  task is aborted ([types.md](../types.md) Section 2.6)
 
 ---
 
-## 3. toint
+## 3. toliteral
+
+**Signature:** `toliteral(value) → STR`
+
+**Description:** Returns the value written as MOO source. Evaluating the result
+gives back an equal value, except that a FLOAT is rounded to 15 significant
+digits, a string containing a newline gives a literal that does not compile
+(newlines are not escaped), and the forms for ANON and WAIF are not valid MOO
+expressions.
+
+**Conversion rules:**
+
+| Type | Conversion |
+|------|------------|
+| INT, FLOAT, OBJ, BOOL | Same as `tostr()` |
+| STR | In double quotes, with `\` before each `"` and `\` |
+| ERR | The error's name, such as `E_TYPE` |
+| LIST | `{a, b, ...}`, each element as a literal |
+| MAP | `[k -> v, ...]` in key order, keys and values as literals |
+| ANON | `*anonymous*` |
+| WAIF | `[[class = #C, owner = #O]]` |
+
+**Examples:**
+```moo
+toliteral(42)                => "42"
+toliteral("hi")              => "\"hi\""
+toliteral(E_TYPE)            => "E_TYPE"
+toliteral({1, "a"})          => "{1, \"a\"}"
+toliteral(["a" -> {1, #2}])  => "[\"a\" -> {1, #2}]"
+toliteral({})                => "{}"
+```
+
+**Errors:**
+- `E_QUOTA`: Same size limit as `tostr()`
+
+---
+
+## 4. toint
 
 **Signature:** `toint(value) → INT`
 
-**Description:** Converts value to integer.
+**Description:** Converts a value to an integer.
 
 **Conversion rules:**
 
@@ -98,219 +151,189 @@ For a WAIF with class `#C` and owner `#O`, `toliteral(waif)` returns exactly
 |------|------------|
 | INT | Identity |
 | FLOAT | Truncate toward zero |
-| STR | Parse as integer |
-| OBJ | Object ID number |
+| STR | Parse as a number; `0` if it does not parse |
+| OBJ | Object number |
 | ERR | Error code number |
-| BOOL | 1 or 0 |
+| BOOL | `1` or `0` |
+
+**String parsing:**
+- Leading whitespace and an optional sign are accepted. Only spaces may follow
+  the number; anything else makes the result `0`.
+- Decimal integers outside the 64-bit range give the nearest limit:
+  `toint("99999999999999999999")` is `9223372036854775807`.
+- If the digits are followed by `.`, `e` or `E`, or there are no leading digits,
+  the text is parsed as a float and truncated.
+- `#5` and `0x10` do not parse.
+
+A finite FLOAT, or a string parsed as a float (`"inf"` and `"nan"` included), whose
+value does not fit in 64 bits gives `-9223372036854775808`.
 
 **Examples:**
 ```moo
 toint(42)        => 42
 toint(3.7)       => 3
 toint(-3.7)      => -3
-toint("123")     => 123
 toint("-45")     => -45
+toint(" 12 ")    => 12
 toint("3.14")    => 3
+toint("1e3")     => 1000
+toint("12abc")   => 0
+toint("abc")     => 0
+toint("")        => 0
 toint(#5)        => 5
 toint(E_TYPE)    => 1
 toint(true)      => 1
-toint(false)     => 0
-toint("abc")     => 0  (non-numeric string)
 ```
 
 **Errors:**
-- E_TYPE: LIST, MAP, WAIF
+- `E_TYPE`: LIST, MAP, ANON, WAIF
+- `E_FLOAT`: The argument is an infinite or NaN FLOAT ([types.md](../types.md) Section 2.2)
+
+There is no `tonum()`.
 
 ---
 
-## 4. tofloat
+## 5. tofloat
 
 **Signature:** `tofloat(value) → FLOAT`
 
-**Description:** Converts value to floating point.
+**Description:** Converts a value to floating point.
 
 **Conversion rules:**
 
 | Type | Conversion |
 |------|------------|
-| INT | Exact conversion |
+| INT | Nearest double; magnitudes above 2^53 may be rounded |
 | FLOAT | Identity |
-| STR | Parse as float |
+| STR | Parse as a float; `E_INVARG` if it does not parse |
+| OBJ | Object number as a float |
+| ERR | Error code number as a float |
+
+**String parsing:** leading whitespace and one `-` are skipped, then a number with an
+optional sign of its own is read, so `"--5"` is `5.0`, and `"5"`, `".5"`, `"1e3"` and
+hexadecimal `"0x10"` are accepted. Only spaces may follow. Unlike `toint()`, a
+string that does not parse is an error.
 
 **Examples:**
 ```moo
 tofloat(42)       => 42.0
-tofloat(3.14)     => 3.14
 tofloat("3.14")   => 3.14
+tofloat(" 12 ")   => 12.0
 tofloat("-1e10")  => -10000000000.0
-tofloat("abc")    => 0.0  (non-numeric string)
+tofloat(#5)       => 5.0
+tofloat(E_TYPE)   => 1.0
+tofloat("abc")    => E_INVARG
+tofloat("")       => E_INVARG
+tofloat("12abc")  => E_INVARG
+tofloat("1e400")  => E_INVARG
 ```
 
 **Errors:**
-- E_TYPE: OBJ, ERR, LIST, MAP, WAIF, BOOL
+- `E_TYPE`: LIST, MAP, ANON, WAIF, BOOL
+- `E_INVARG`: String that does not parse, or whose value is not a finite double
 
 ---
 
-## 5. toobj
+## 6. toobj
 
 **Signature:** `toobj(value) → OBJ`
 
-**Description:** Converts value to object reference.
+**Description:** Converts a value to an object reference. The object need not
+exist.
 
 **Conversion rules:**
 
 | Type | Conversion |
 |------|------------|
-| INT | Object with that ID |
+| INT | Object with that number |
 | OBJ | Identity |
-| STR | Parse "#N" format |
+| FLOAT | Truncate toward zero |
+| ERR | Error code number |
+| BOOL | `#1` or `#0` |
+| STR | Parse as an integer with an optional leading `#`; `#0` if it does not parse |
+
+**String parsing:** leading spaces and one `#`
+are skipped, then a decimal integer is read as in `toint()`, but without the
+float forms.
 
 **Examples:**
 ```moo
-toobj(5)      => #5
-toobj("#5")   => #5
-toobj(#5)     => #5
-toobj(-1)     => #-1
+toobj(5)        => #5
+toobj("5")      => #5
+toobj("#5")     => #5
+toobj("  #12 ") => #12
+toobj("#-7")    => #-7
+toobj(-1)       => #-1
+toobj(3.7)      => #3
+toobj(E_TYPE)   => #1
+toobj("1.5")    => #0
+toobj("abc")    => #0
+toobj("")       => #0
 ```
 
 **Errors:**
-- E_TYPE: FLOAT, ERR, LIST, MAP, BOOL, WAIF
-
-**Note:** Spec says E_INVARG for invalid string format, but actual behavior returns `#0` for unparseable strings (e.g., `toobj("abc")` → `#0`, `toobj("")` → `#0`).
-
----
-
-## 6. toerr [Not Implemented]
-
-**Status:** This function is documented but **NOT IMPLEMENTED** in ToastStunt.
-
-**Original Signature:** `toerr(value) → ERR`
-
-**Note:** Testing confirms Toast returns "Unknown built-in function: toerr". This function should not be used.
+- `E_TYPE`: LIST, MAP, ANON, WAIF
+- `E_FLOAT`: The argument is an infinite or NaN FLOAT
 
 ---
 
-## 7. tonum [Not Implemented]
+## 7. equal
 
-**Status:** This function is documented as an alias for `toint()`, but **NOT IMPLEMENTED** in ToastStunt.
+**Signature:** `equal(value1, value2) → INT`
 
-**Note:** Testing confirms Toast returns "Unknown built-in function: tonum". Use `toint()` instead.
-
----
-
-## 8. value_hash
-
-**Signature:** `value_hash(value) → STR`
-
-**Description:** Returns a hash code for any value. Equal values produce equal hashes.
-
-**Implementation:**
-- Returns 64-character hexadecimal SHA-256 hash string
-
-**Properties:**
-- Consistent within session
-- May vary between server restarts
-- Suitable for hash table keys
+**Description:** Returns `1` if the values are equal and `0` if not, comparing
+strings case-sensitively. Otherwise it is the same comparison as `==`
+([operators.md](../operators.md) Section 9.1), including its recursion into lists and maps (map keys
+too) and its rule that `true` equals `1` and `false` equals `0`.
 
 **Examples:**
 ```moo
-value_hash("hello")      => "5AA762AE383FBB727AF3C7A36D4940A5B8C40A989452D2304FC958FF3F354E7A"
-value_hash(#0) == value_hash(#0)   => 1
+equal("a", "a")                => 1
+equal("a", "A")                => 0    /* "a" == "A" is 1 */
+equal({"a"}, {"A"})            => 0
+equal(["a" -> 1], ["A" -> 1])  => 0
+equal(1, 1.0)                  => 0
+equal(1, true)                 => 1
 ```
 
-**Errors:** None
+**Errors:** None beyond `E_ARGS`
 
 ---
 
-## 9. value_bytes
+`value_hash()` is described in [crypto.md](crypto.md) Section 1.3.
+
+---
+
+## 8. value_bytes
 
 **Signature:** `value_bytes(value) → INT`
 
-**Description:** Returns approximate memory size of a value in bytes.
+**Description:** Returns the number of bytes the server counts for a value. This
+is the size compared with `max_list_value_bytes` and `max_map_value_bytes`
+([types.md](../types.md) Section 2.6). Storage shared between values is counted each time it
+appears.
 
-**Behavior:**
-- Includes structural overhead
-- Recursive for lists/maps
-- Useful for quota management
+**Sizes** in a 64-bit build:
+
+| Type | Bytes |
+|------|-------|
+| INT, OBJ, ERR, BOOL, ANON | 16 |
+| FLOAT | 24 |
+| STR | 17 + length in bytes |
+| LIST | 32 + the size of each element |
+| MAP | 32 + for each entry, 24 + the sizes of the key and value |
+| WAIF | 72 + the size of each property value stored on the WAIF itself |
+
+An ANON counts only the reference; use `object_bytes()` for the object.
 
 **Examples:**
 ```moo
-value_bytes(0)           => 8    (approximate)
-value_bytes("hello")     => 13   (approximate)
-value_bytes({1, 2, 3})   => 40   (approximate)
+value_bytes(0)           => 16
+value_bytes(1.0)         => 24
+value_bytes("hello")     => 22
+value_bytes({})          => 32
+value_bytes({1, 2, 3})   => 80
+value_bytes([1 -> 2])    => 88
 ```
 
-**Errors:** None
-
----
-
-## 10. typename [Not Implemented]
-
-**Status:** This function is documented but **NOT IMPLEMENTED** in ToastStunt.
-
-**Original Signature:** `typename(value) → STR`
-
-**Note:** Testing confirms Toast returns "Unknown built-in function: typename". This function should not be used.
-
----
-
-## 11. is_type [Not Implemented]
-
-**Status:** This function is documented as a ToastStunt extension but **NOT IMPLEMENTED** in ToastStunt.
-
-**Original Signature:** `is_type(value, type_code) → BOOL`
-
-**Note:** Despite being labeled "ToastStunt extension", this function does not exist in the reference implementation. Use `typeof(value) == TYPE_CODE` instead.
-
----
-
-## Go Implementation Notes
-
-```go
-type TypeCode int
-
-const (
-    TYPE_INT   TypeCode = 0
-    TYPE_OBJ   TypeCode = 1
-    TYPE_STR   TypeCode = 2
-    TYPE_ERR   TypeCode = 3
-    TYPE_LIST  TypeCode = 4
-    TYPE_FLOAT TypeCode = 9
-    TYPE_MAP   TypeCode = 10
-    TYPE_WAIF  TypeCode = 13
-    TYPE_BOOL  TypeCode = 14
-)
-
-func Typeof(v Value) int64 {
-    return int64(v.Type())
-}
-
-func Tostr(args []Value) (string, error) {
-    var sb strings.Builder
-    for _, v := range args {
-        sb.WriteString(v.String())
-    }
-    return sb.String(), nil
-}
-
-func Toint(v Value) (int64, error) {
-    switch val := v.(type) {
-    case IntValue:
-        return int64(val), nil
-    case FloatValue:
-        return int64(val), nil  // Truncate
-    case StringValue:
-        n, _ := strconv.ParseInt(string(val), 10, 64)
-        return n, nil
-    case ObjValue:
-        return int64(val), nil
-    case ErrValue:
-        return int64(val), nil
-    case BoolValue:
-        if val { return 1, nil }
-        return 0, nil
-    default:
-        return 0, E_TYPE
-    }
-}
-```
+**Errors:** None beyond `E_ARGS`

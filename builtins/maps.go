@@ -84,11 +84,8 @@ func builtinMapdelete(ctx *Execution, args []types.Value) types.Result {
 		result = updated
 	}
 
-	// Check the map limit, independently of the list value byte limit.
-	if ctx.Session.CheckMapLimitForTask(ctx.Context, result) != types.E_NONE {
-		return ctx.spaceResult()
-	}
-
+	// Toast map.cc bf_mapdelete has no max_map_value_bytes check, so a map
+	// over the limit can still be made smaller.
 	return types.Ok(result)
 }
 

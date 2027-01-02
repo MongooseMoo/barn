@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MongooseMoo/barn/config"
+	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
@@ -300,5 +302,87 @@ func TestThreadsListsBackgroundHandlesOnly(t *testing.T) {
 		if got := builtinThreads(ctx, nil).Val.String(); got != "{}" {
 			t.Fatalf("round %d: threads() after background work = %s, want {}", round, got)
 		}
+	}
+}
+
+// Toast raises E_QUOTA while max_background_threads calls are unfinished
+// (background.cc can_create_thread): 20 by default, no limit when negative.
+func TestMaxBackgroundThreads(t *testing.T) {
+	for _, test := range []struct {
+		option types.Value
+		active int
+		want   bool
+	}{
+		{types.None, 19, true},
+		{types.None, 20, false},
+		{types.NewStr("1"), 19, true},
+		{types.NewInt(0), 0, false},
+		{types.NewInt(-1), 30, true},
+		{types.NewInt(1), 0, true},
+		{types.NewInt(1), 1, false},
+		{types.NewInt(1<<32 + 1), 1, false},
+	} {
+		ctx, tk := threadedCtx()
+		t.Cleanup(tk.Kill)
+		store := dbstore.NewStore()
+		root := dbstore.NewObjectBuilder(0)
+		root.SetProperty("server_options", dbstore.NewProperty(types.NewObj(1), 0, dbstore.PropRead, false, true))
+		options := dbstore.NewObjectBuilder(1)
+		if !test.option.IsNone() {
+			options.SetProperty("max_background_threads", dbstore.NewProperty(test.option, 0, dbstore.PropRead, false, true))
+		}
+		for _, object := range []*dbstore.Object{root.Build(), options.Build()} {
+			if err := store.Add(object); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx.Store, ctx.StoreTxn = store, store.DirectTxn()
+		background := &ctx.Session.runtime.background
+		for range test.active {
+			background.acquireBackgroundHandle()
+		}
+		if got := threadedCallAllowed(ctx); got != test.want {
+			t.Errorf("option %v with %d calls active: allowed = %v, want %v", test.option, test.active, got, test.want)
+		}
+		ctx.ThreadMode = false
+		if !threadedCallAllowed(ctx) {
+			t.Errorf("option %v limits a call outside thread mode", test.option)
+		}
+	}
+}
+
+func TestBackgroundHandlesAreListedNewestFirst(t *testing.T) {
+	ctx, tk := threadedCtx()
+	t.Cleanup(tk.Kill)
+	background := &ctx.Session.runtime.background
+	for range 3 {
+		background.acquireBackgroundHandle()
+	}
+	if got := background.activeBackgroundHandles(); !slices.Equal(got, []int64{3, 2, 1}) {
+		t.Errorf("handles = %v, want newest first", got)
+	}
+}
+
+// background_test() takes its text and its seconds as options (background.cc
+// background_test_callback).
+func TestBackgroundTestDefaults(t *testing.T) {
+	ctx, tk := threadedCtx()
+	t.Cleanup(tk.Kill)
+	ctx.ThreadMode = false
+	for _, args := range [][]types.Value{nil, {types.NewStr("text")}} {
+		want := "Hello, world."
+		if len(args) > 0 {
+			want = args[0].Str()
+		}
+		if result := admitTestBuiltin("background_test", ctx, args); !result.IsNormal() || result.Val.Str() != want {
+			t.Errorf("background_test(%v) = %+v, want %q", args, result, want)
+		}
+	}
+	ctx.ThreadMode = true
+	if result := admitTestBuiltin("background_test", ctx, nil); result.Flow != types.FlowSuspend {
+		t.Errorf("background_test() = %+v, want a five second wait", result)
+	}
+	if info := builtinFunctionInfo(ctx, []types.Value{types.NewStr("background_test")}); !info.IsNormal() || info.Val.String() != `{"background_test", 0, 2, {2, 0}}` {
+		t.Errorf("function_info(\"background_test\") = %v", info.Val)
 	}
 }

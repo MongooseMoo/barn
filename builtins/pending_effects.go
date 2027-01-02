@@ -1,6 +1,10 @@
 package builtins
 
 import (
+	"context"
+	"log/slog"
+	"slices"
+
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/trace"
 	"github.com/MongooseMoo/barn/types"
@@ -12,7 +16,7 @@ func enqueuePendingEffect(ctx *Execution, effect task.PendingEffect) {
 
 // publishOnCommit preserves call order with notify and other pending effects.
 // Standalone calls have no transaction owner to drain the queue.
-func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Result {
+func publishOnCommit(ctx *Execution, builtin string, input *task.PendingInput, publish func()) types.Result {
 	if ctx.Context == nil || ctx.StoreTxn == nil || ctx.StoreTxn.IsDirect() {
 		if !beginIrreversible(ctx, builtin) {
 			return abortedAttempt()
@@ -29,8 +33,33 @@ func publishOnCommit(ctx *Execution, builtin string, publish func()) types.Resul
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()
 	}
-	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish})
+	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectAsyncStart, Start: publish, Input: input})
 	return types.Ok(types.NewInt(0))
+}
+
+// LogOnCommit writes a server log record once the task's slice commits, in
+// order with its other output. A FlowAbortAttempt result means the attempt is
+// being abandoned. what names the caller for commit gate accounting.
+func LogOnCommit(ctx *Execution, what string, level slog.Level, message string, attrs ...slog.Attr) types.Result {
+	logger := ctx.Logger()
+	return publishOnCommit(ctx, what, nil, func() {
+		logger.LogAttrs(context.Background(), level, message, attrs...)
+	})
+}
+
+// closeRecycledConnection closes the connection of a player whose number is no
+// longer valid. Toast's main loop does that when the task's slice is over, so
+// what the task sends to the player still arrives.
+func closeRecycledConnection(ctx *Execution, player types.ObjID) {
+	cm := hostOf(ctx).ConnManager
+	if cm == nil {
+		return
+	}
+	if readTxn(ctx).IsDirect() {
+		_ = cm.RecyclePlayer(player)
+		return
+	}
+	enqueuePendingEffect(ctx, task.PendingEffect{Kind: task.PendingEffectCloseInvalidPlayer, BootPlayer: player})
 }
 
 // pendingServerOptions returns the task-local view of $server_options a task
@@ -54,18 +83,96 @@ func pendingServerOptions(ctx *task.Context) *task.PendingServerOptions {
 	return nil
 }
 
-// pendingBoot reports whether this task has called boot_player(player) in its
-// current transaction; the boot itself is applied when the task commits.
-func pendingBoot(ctx *Execution, player types.ObjID) bool {
+// pendingPlayer is what boot_player() and switch_player() calls of the current
+// transaction, which are applied when the task commits, make of a player.
+type pendingPlayer struct {
+	registered types.ObjID // the player whose registered connection this is
+	gone       bool        // switched to another player
+	switched   bool
+	booted     bool
+}
+
+func pendingPlayerView(ctx *Execution, player types.ObjID) pendingPlayer {
+	view := pendingPlayer{registered: player}
 	if ctx == nil || ctx.Context == nil {
-		return false
+		return view
 	}
-	for _, effect := range ctx.PendingEffects {
-		if effect.Kind == task.PendingEffectBootPlayer && effect.BootPlayer == player {
-			return true
+	for _, effect := range slices.Backward(ctx.PendingEffects) {
+		switch effect.Kind {
+		case task.PendingEffectBootPlayer:
+			if effect.BootPlayer == view.registered {
+				view.booted = true
+			}
+		case task.PendingEffectConnectionSwitch:
+			switch view.registered {
+			case effect.ConnectionSwitch.NewPlayer:
+				view.registered, view.switched = effect.ConnectionSwitch.OldPlayer, true
+			case effect.ConnectionSwitch.OldPlayer:
+				view.gone = true
+				return view
+			}
 		}
 	}
-	return false
+	return view
+}
+
+// holdBackBoots takes the boot_player() calls out of the pending effects. It
+// leaves them when a switch_player() is pending, because their order decides
+// which connection is booted.
+func holdBackBoots(ctx *Execution) (boots []task.PendingEffect) {
+	isBoot := func(effect task.PendingEffect) bool { return effect.Kind == task.PendingEffectBootPlayer }
+	if !slices.ContainsFunc(ctx.PendingEffects, isBoot) ||
+		slices.ContainsFunc(ctx.PendingEffects, func(effect task.PendingEffect) bool {
+			return effect.Kind == task.PendingEffectConnectionSwitch
+		}) {
+		return nil
+	}
+	var others []task.PendingEffect
+	for _, effect := range ctx.PendingEffects {
+		if isBoot(effect) {
+			boots = append(boots, effect)
+		} else {
+			others = append(others, effect)
+		}
+	}
+	ctx.PendingEffects = others
+	return boots
+}
+
+// connectedPlayers lists the connected players as this task sees them, with its
+// pending calls applied. A switched connection keeps its place in the list and
+// counts as logged in.
+func connectedPlayers(ctx *Execution, cm ConnectionManager, showAll bool) []types.ObjID {
+	if ctx == nil || ctx.Context == nil || len(ctx.PendingEffects) == 0 {
+		return cm.ConnectedPlayers(showAll)
+	}
+	players := cm.ConnectedPlayers(true)
+	loggedIn := cm.ConnectedPlayers(showAll)
+	kept := players[:0]
+	for _, player := range players {
+		listed := slices.Contains(loggedIn, player)
+		open := true
+		for _, effect := range ctx.PendingEffects {
+			switch effect.Kind {
+			case task.PendingEffectBootPlayer:
+				open = open && effect.BootPlayer != player
+			case task.PendingEffectConnectionSwitch:
+				switch player {
+				case effect.ConnectionSwitch.OldPlayer:
+					player, listed = effect.ConnectionSwitch.NewPlayer, true
+				case effect.ConnectionSwitch.NewPlayer:
+					open = false
+				}
+			}
+			if !open {
+				break
+			}
+		}
+		if open && listed {
+			kept = append(kept, player)
+		}
+	}
+	return kept
 }
 
 // deferServerOptions records snapshot as the task's view and queues it for
@@ -157,6 +264,11 @@ func FlushPendingEffects(ctx *Execution) {
 			if effect.Start != nil {
 				effect.Start()
 			}
+		}
+	}
+	for _, effect := range pending {
+		if cm := hostOf(ctx).ConnManager; cm != nil && effect.Kind == task.PendingEffectCloseInvalidPlayer {
+			_ = cm.RecyclePlayer(effect.BootPlayer)
 		}
 	}
 	if firstErr != types.E_NONE {

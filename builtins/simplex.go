@@ -1,7 +1,5 @@
 package builtins
 
-import "math"
-
 // This is the public-domain SimplexNoise1234 implementation used by
 // ToastStunt, translated directly to Go. The decimal skew constants are kept
 // at Toast's source precision because those rounded values are observable.
@@ -22,6 +20,17 @@ var simplexPermutation = [...]int{
 	81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157,
 	184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93,
 	222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180,
+}
+
+// simplexFloor is Toast's FASTFLOOR, whose cell numbers are 32-bit ints:
+// coordinates past their range land in cells far from the point, so the cell
+// numbers and the sums of them stay int32 here and wrap as they do there.
+func simplexFloor(x float64) int32 {
+	i := cInt(x)
+	if float64(i) <= x {
+		return i
+	}
+	return i - 1
 }
 
 func simplexPerm(i int) int { return simplexPermutation[i&255] }
@@ -100,19 +109,19 @@ func simplexGrad4(hash int, x, y, z, w float64) float64 {
 }
 
 func simplex1(x float64) float64 {
-	i0 := int(math.Floor(x))
+	i0 := simplexFloor(x)
 	x0, x1 := x-float64(i0), x-float64(i0)-1
 	t0 := 1 - x0*x0
 	t0 *= t0
 	t1 := 1 - x1*x1
 	t1 *= t1
-	return 0.25 * (t0*t0*simplexGrad1(simplexPerm(i0), x0) + t1*t1*simplexGrad1(simplexPerm(i0+1), x1))
+	return 0.25 * (t0*t0*simplexGrad1(simplexPerm(int(i0)), x0) + t1*t1*simplexGrad1(simplexPerm(int(i0)+1), x1))
 }
 
 func simplex2(x, y float64) float64 {
 	const f2, g2 = 0.366025403, 0.211324865
 	s := (x + y) * f2
-	i, j := int(math.Floor(x+s)), int(math.Floor(y+s))
+	i, j := simplexFloor(x+s), simplexFloor(y+s)
 	t := float64(i+j) * g2
 	x0, y0 := x-(float64(i)-t), y-(float64(j)-t)
 	i1, j1 := 0, 1
@@ -121,7 +130,7 @@ func simplex2(x, y float64) float64 {
 	}
 	x1, y1 := x0-float64(i1)+g2, y0-float64(j1)+g2
 	x2, y2 := x0-1+2*g2, y0-1+2*g2
-	ii, jj := i&255, j&255
+	ii, jj := int(i&255), int(j&255)
 	contribution := func(t, gx, gy float64, hash int) float64 {
 		if t < 0 {
 			return 0
@@ -138,7 +147,7 @@ func simplex2(x, y float64) float64 {
 func simplex3(x, y, z float64) float64 {
 	const f3, g3 = 0.333333333, 0.166666667
 	s := (x + y + z) * f3
-	i, j, k := int(math.Floor(x+s)), int(math.Floor(y+s)), int(math.Floor(z+s))
+	i, j, k := simplexFloor(x+s), simplexFloor(y+s), simplexFloor(z+s)
 	t := float64(i+j+k) * g3
 	x0, y0, z0 := x-(float64(i)-t), y-(float64(j)-t), z-(float64(k)-t)
 	i1, j1, k1, i2, j2, k2 := 0, 0, 0, 0, 0, 0
@@ -162,7 +171,7 @@ func simplex3(x, y, z float64) float64 {
 	x1, y1, z1 := x0-float64(i1)+g3, y0-float64(j1)+g3, z0-float64(k1)+g3
 	x2, y2, z2 := x0-float64(i2)+2*g3, y0-float64(j2)+2*g3, z0-float64(k2)+2*g3
 	x3, y3, z3 := x0-1+3*g3, y0-1+3*g3, z0-1+3*g3
-	ii, jj, kk := i&255, j&255, k&255
+	ii, jj, kk := int(i&255), int(j&255), int(k&255)
 	contribution := func(t, gx, gy, gz float64, hash int) float64 {
 		if t < 0 {
 			return 0
@@ -180,8 +189,8 @@ func simplex3(x, y, z float64) float64 {
 func simplex4(x, y, z, w float64) float64 {
 	const f4, g4 = 0.309016994, 0.138196601
 	s := (x + y + z + w) * f4
-	i, j := int(math.Floor(x+s)), int(math.Floor(y+s))
-	k, l := int(math.Floor(z+s)), int(math.Floor(w+s))
+	i, j := simplexFloor(x+s), simplexFloor(y+s)
+	k, l := simplexFloor(z+s), simplexFloor(w+s)
 	t := float64(i+j+k+l) * g4
 	x0, y0 := x-(float64(i)-t), y-(float64(j)-t)
 	z0, w0 := z-(float64(k)-t), w-(float64(l)-t)
@@ -212,7 +221,7 @@ func simplex4(x, y, z, w float64) float64 {
 	c0 := [4]float64{x0, y0, z0, w0}
 	c1, c2, c3 := corner(o1, 1), corner(o2, 2), corner(o3, 3)
 	c4 := [4]float64{x0 - 1 + 4*g4, y0 - 1 + 4*g4, z0 - 1 + 4*g4, w0 - 1 + 4*g4}
-	ii, jj, kk, ll := i&255, j&255, k&255, l&255
+	ii, jj, kk, ll := int(i&255), int(j&255), int(k&255), int(l&255)
 	hash := func(o [4]int) int {
 		return simplexPerm(ii + o[0] + simplexPerm(jj+o[1]+simplexPerm(kk+o[2]+simplexPerm(ll+o[3]))))
 	}

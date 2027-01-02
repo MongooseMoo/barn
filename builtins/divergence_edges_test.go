@@ -22,8 +22,8 @@ func TestDivergenceNumericAndUtilityEdges(t *testing.T) {
 		{name: "exp underflow", builtin: builtinExp, args: []types.Value{types.NewFloat(-1000)}, wantErr: types.E_FLOAT},
 		{name: "empty index", builtin: builtinIndex, args: []types.Value{types.NewStr(""), types.NewStr("")}, want: types.NewInt(1)},
 		{name: "empty distance", builtin: builtinDistance, args: []types.Value{types.NewEmptyList(), types.NewEmptyList()}, want: types.NewFloat(0)},
-		{name: "shorter distance", builtin: builtinDistance, args: []types.Value{types.NewList([]types.Value{types.NewInt(1), types.NewInt(2)}), types.NewList([]types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3)})}, want: types.NewFloat(0)},
-		{name: "relative heading dimensions", builtin: builtinRelativeHeading, args: []types.Value{types.NewList([]types.Value{types.NewInt(0), types.NewInt(0)}), types.NewList([]types.Value{types.NewInt(1), types.NewInt(1)})}, wantErr: types.E_TYPE},
+		{name: "mismatched distance", builtin: builtinDistance, args: []types.Value{types.NewList([]types.Value{types.NewInt(1), types.NewInt(2)}), types.NewList([]types.Value{types.NewInt(1), types.NewInt(2), types.NewInt(3)})}, wantErr: types.E_INVARG},
+		{name: "relative heading dimensions", builtin: builtinRelativeHeading, args: []types.Value{types.NewList([]types.Value{types.NewInt(0), types.NewInt(0)}), types.NewList([]types.Value{types.NewInt(1), types.NewInt(1)})}, wantErr: types.E_INVARG},
 		{name: "decode tab", builtin: builtinDecodeBinary, args: []types.Value{types.NewStr("~09")}, want: types.NewList([]types.Value{types.NewStr("\t")})},
 	}
 

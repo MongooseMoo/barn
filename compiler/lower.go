@@ -31,6 +31,7 @@ type lowerer struct {
 	variables             map[string]int       // Source variable name -> index mapping
 	internalVariables     map[string]int       // Compiler-only local name -> index mapping
 	loops                 []loopContext        // Loop context stack for break/continue
+	unknownCalls          bool                 // See loweringOptions.
 	handlerDepth          int                  // Active handlers in the current activation
 	tempCount             int                  // Counter for unique temporary variable names
 	legacyLoopResults     bool                 // Rebuild only: keep old persisted loop code and slots.
@@ -73,6 +74,9 @@ type loweringOptions struct {
 	// variables are declared before the program's own. A saved fork body is
 	// lowered alone, but its frame holds its whole verb's variables.
 	variables []string
+	// unknownCalls compiles a call to a builtin the server lacks as
+	// call_function("name", @args), as Toast does when it reads a saved task.
+	unknownCalls bool
 }
 
 // MatchLegacyLoopResults rebuilds the earlier loop layout and returns a
@@ -150,6 +154,7 @@ func lowerWithOptions(registry map[string]int, lines *statementLines, program *i
 	lower := newLowerer(registry)
 	lower.lines = lines
 	lower.wideLocals = wideLocals
+	lower.unknownCalls = opts.unknownCalls
 	lower.legacyLoopResults = opts.legacyLoopResults
 	lower.eagerStringLoops = opts.eagerStringLoops || opts.legacyLoopResults
 	if !opts.declaredSpellings {

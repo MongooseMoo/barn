@@ -44,7 +44,9 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// owns the boundary for synchronous kernel configuration.
 	// listen, read_http and sqlite_close own their I/O boundaries so refused
 	// operations do not prematurely publish a prefix.
-	const expected = "3580e923085730915f94a49abe84878273761eb9e0ef630f000c08cbb2575157"
+	// background_test takes 0 to 2 arguments, as Toast registers it, and has
+	// Toast's own message for a wrong count.
+	const expected = "daa42a4000ec665083cd2e856c1e0fffb7e702bade6501c23c299baa904c4965"
 	type contract struct {
 		Name       string
 		Signature  *Signature

@@ -235,8 +235,8 @@ func (w *Writer) writeNativeVMFrame(frame task.VMFrameSnapshot, activation types
 // call_function its line naming the inner builtin followed by that builtin's
 // own state. Other builtins wrote no state.
 func (w *Writer) writeNativeBuiltinData(saved *task.NativeBuiltinSnapshot, depth int) error {
-	if depth > maxCheckpointNesting {
-		return fmt.Errorf("checkpoint builtin nesting exceeds %d", maxCheckpointNesting)
+	if depth > maxBuiltinNesting {
+		return fmt.Errorf("checkpoint builtin nesting exceeds %d", maxBuiltinNesting)
 	}
 	switch saved.Name {
 	case "create", "recreate", "recycle":

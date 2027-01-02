@@ -57,6 +57,29 @@ func TestQueueInfoExcludesStagedKill(t *testing.T) {
 	}
 }
 
+func TestQueueInfoLeavesOutReaderWithStagedKill(t *testing.T) {
+	const player types.ObjID = 7
+	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: int64(player)}})
+	setProgrammerWizard(ctx.Context, true)
+	reader := suspendedHTTPWaiter(33).task
+	configureTestHost(ctx.Session, func(host *Host) { host.TaskManager = queuedTasksHost{} })
+	if _, complete := ctx.Session.prepareHTTPRead(player, int64(player), "request", reader); complete {
+		t.Fatal("HTTP read unexpectedly completed")
+	}
+	ctx.Store.PutTaskRow(reader.ID, dbstore.TaskRow{Owner: player, Status: dbstore.TaskRowSuspended})
+	ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+	defer ctx.StoreTxn.Release()
+	if result := builtinKillTask(ctx, []types.Value{types.NewInt(reader.ID)}); result.IsError() {
+		t.Fatalf("stage kill: %v", result.Error)
+	}
+	info := builtinQueueInfo(ctx, []types.Value{types.NewObj(player)}).Val
+	for key, want := range map[string]types.Value{"reading": types.NewBool(false), "parsing": types.NewBool(false), "reading_task_id": types.NewInt(0)} {
+		if got, _ := info.MapGet(types.NewStr(key)); !got.Equal(want) {
+			t.Errorf("queue_info %s = %v after the kill, want %v", key, got, want)
+		}
+	}
+}
+
 func TestQueueInfoReportsLastInputTaskID(t *testing.T) {
 	ctx := ctxWithConnManager(&stubConnManager{conn: &stubConn{id: 7, lastInputTaskID: 913}})
 	setProgrammerWizard(ctx.Context, true)

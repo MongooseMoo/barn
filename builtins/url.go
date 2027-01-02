@@ -7,14 +7,23 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+// curlEscapeLimit is the longest result, counting its NUL, that
+// curl_easy_escape returns in the libcurl 7.88 of the stock oracle.
+const curlEscapeLimit = 24_000_000
+
+// urlCodingAllowed is the outbound check of curl.cc, which Mongoose's fork lacks.
+func urlCodingAllowed(ctx *Execution) bool {
+	return ctx.RuntimeOptions.OutboundNetwork || ctx.RuntimeOptions.OfflineURLCoding
+}
+
 func builtinUrlEncode(ctx *Execution, args []types.Value) types.Result {
+	if !urlCodingAllowed(ctx) {
+		return outboundDisabled()
+	}
 	s := args[0].Str()
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
-	if limit > 0 && len(s) > limit/3 {
-		remaining := limit - len(s)
-		if remaining < 0 {
-			return ctx.spaceResult()
-		}
+	if len(s) >= curlEscapeLimit/3 || limit > 0 && len(s) > limit/3 {
+		size := len(s)
 		for i := 0; i < len(s); i++ {
 			c := s[i]
 			switch {
@@ -23,17 +32,23 @@ func builtinUrlEncode(ctx *Execution, args []types.Value) types.Result {
 			default:
 				// The final format uses three bytes for every escaped byte,
 				// including spaces, which QueryEscape first writes as '+'.
-				if remaining < 2 {
-					return ctx.spaceResult()
-				}
-				remaining -= 2
+				size += 2
 			}
+		}
+		if size >= curlEscapeLimit {
+			return types.Err(types.E_INVARG)
+		}
+		if limit > 0 && size > limit {
+			return ctx.spaceResult()
 		}
 	}
 	return types.Ok(types.NewStr(strings.ReplaceAll(url.QueryEscape(s), "+", "%20")))
 }
 
 func builtinUrlDecode(ctx *Execution, args []types.Value) types.Result {
+	if !urlCodingAllowed(ctx) {
+		return outboundDisabled()
+	}
 	return types.Ok(types.NewStr(toastURLDecode(args[0].Str())))
 }
 
@@ -76,6 +91,6 @@ func fromHex(b byte) (byte, bool) {
 func urlDescriptors() []Descriptor {
 	return []Descriptor{
 		function("url_encode", Ambient, builtinUrlEncode, 1, 1, 2).repeatable(),
-		function("url_decode", Pure, builtinUrlDecode, 1, 1, 2),
+		function("url_decode", Ambient, builtinUrlDecode, 1, 1, 2).repeatable(),
 	}
 }

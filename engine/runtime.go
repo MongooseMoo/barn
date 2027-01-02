@@ -366,18 +366,7 @@ func (s *Runtime) startTaskExecution(t *Task, standalone bool) (int64, bool) {
 	}
 	leaseID := t.ID
 	if standalone {
-		// Keep public task IDs unchanged. Negative lease keys belong to
-		// standalone executions, apart from the ambiguous-owner sentinel.
-		for {
-			s.lastStandaloneLeaseID--
-			if s.lastStandaloneLeaseID == ambiguousExecutionOwnerID {
-				s.lastStandaloneLeaseID = -1
-			}
-			leaseID = s.lastStandaloneLeaseID
-			if s.lifecycle.ExecutingTasks[leaseID] == 0 {
-				break
-			}
-		}
+		leaseID = s.standaloneLeaseLocked()
 	}
 	s.lifecycle.ExecutingTasks[leaseID]++
 	if s.leasedTasks == nil {
@@ -387,17 +376,60 @@ func (s *Runtime) startTaskExecution(t *Task, standalone bool) (int64, bool) {
 	return leaseID, true
 }
 
+// standaloneLeaseLocked returns an unused lease key that is no task's number.
+// Keep public task IDs unchanged. Negative lease keys belong to
+// standalone executions, apart from the ambiguous-owner sentinel.
+func (s *Runtime) standaloneLeaseLocked() int64 {
+	for {
+		s.lastStandaloneLeaseID--
+		if s.lastStandaloneLeaseID == ambiguousExecutionOwnerID {
+			s.lastStandaloneLeaseID = -1
+		}
+		if s.lifecycle.ExecutingTasks[s.lastStandaloneLeaseID] == 0 {
+			return s.lastStandaloneLeaseID
+		}
+	}
+}
+
+// leaseKey is the key t's execution lease is held under, and of t in the indexes
+// of unfinished tasks. It changes under State.Mu and the indexes' own lock.
+func (t *Task) leaseKey() int64 { return cmp.Or(t.lease, t.ID) }
+
+// giveUpTaskNumber frees the number of a task whose last slice has run and is
+// being reported, for the hook that reports it. The slice keeps its execution
+// lease, under a key of its own. It returns false, changing nothing, for a task
+// that goes on after the slice.
+func (s *Runtime) giveUpTaskNumber(t *Task) bool {
+	if state := t.GetState(); t.ID == 0 || state != task.TaskRunning && state != task.TaskKilled {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t.lease != 0 {
+		return true
+	}
+	if s.lifecycle.ExecutingTasks[t.ID] != 1 || s.leasedTasks[t.ID] != t {
+		return false
+	}
+	s.taskManager.giveUpNumber(t, s.standaloneLeaseLocked())
+	delete(s.lifecycle.ExecutingTasks, t.ID)
+	delete(s.leasedTasks, t.ID)
+	s.lifecycle.ExecutingTasks[t.lease] = 1
+	s.leasedTasks[t.lease] = t
+	return true
+}
+
 // A fresh task never exposed its VM to a readiness scan. If it completed
 // without any readier relationships, clearing its lease cannot make it or
 // another task ready. All other handoffs must happen between scans.
 func (s *Runtime) releaseSliceExecution(t *Task, fresh bool) {
 	if fresh && t.GetState() == task.TaskCompleted && !t.MayHoldReadier() && t.Readier() == nil {
 		s.mu.Lock()
-		s.releaseTaskExecutionLocked(t.ID)
+		s.releaseTaskExecutionLocked(t.leaseKey())
 		s.mu.Unlock()
 		return
 	}
-	s.releaseTaskExecution(t.ID)
+	s.releaseTaskExecution(t.leaseKey())
 }
 
 func (s *Runtime) releaseTaskExecution(taskID int64) {

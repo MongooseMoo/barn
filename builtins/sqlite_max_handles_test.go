@@ -18,6 +18,13 @@ import (
 
 func newSQLiteMaxHandlesExecution(t *testing.T, value types.Value) *Execution {
 	t.Helper()
+	return newServerOptionExecution(t, "sqlite_max_handles", value)
+}
+
+// newServerOptionExecution returns a wizard execution whose $server_options
+// has the named property, unless value is None.
+func newServerOptionExecution(t *testing.T, name string, value types.Value) *Execution {
+	t.Helper()
 	store := dbstore.NewStore()
 	root := dbstore.NewObjectBuilder(0)
 	root.SetProperty("server_options", dbstore.NewProperty(types.NewObj(1), 0, dbstore.PropRead, false, true))
@@ -26,7 +33,7 @@ func newSQLiteMaxHandlesExecution(t *testing.T, value types.Value) *Execution {
 	}
 	options := dbstore.NewObjectBuilder(1)
 	if !value.IsNone() {
-		options.SetProperty("sqlite_max_handles", dbstore.NewProperty(value, 0, dbstore.PropRead, false, true))
+		options.SetProperty(name, dbstore.NewProperty(value, 0, dbstore.PropRead, false, true))
 	}
 	if err := store.Add(options.Build()); err != nil {
 		t.Fatal(err)

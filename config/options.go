@@ -8,8 +8,9 @@ const (
 	FeaturePromoteNumbers        = "option.PROMOTE_NUMBERS"
 	FeatureValidIncarnation      = "option.VALID_INCARNATION"
 	FeatureProtectWaifSlots      = "option.PROTECT_WAIF_SLOTS"
-	FeatureSQLiteInt64           = "option.SQLITE_INT64"
 	FeatureRespondToWaifs        = "option.RESPOND_TO_WAIFS"
+	FeatureJSONDiagnostics       = "option.JSON_DIAGNOSTICS"
+	FeatureOfflineURLCoding      = "option.OFFLINE_URL_CODING"
 )
 
 // Options holds Barn runtime options that affect Toast-compatible semantics.
@@ -23,13 +24,15 @@ type Options struct {
 	ValidIncarnation bool
 	// Mongoose reserves numbers still referenced by a WAIF owner or class.
 	ProtectWaifSlots bool
-	// SQLiteInt64 binds an integer sqlite_execute() parameter with all its 64
-	// bits, as Mongoose's ToastStunt does. Stock Toast keeps the low 32.
-	SQLiteInt64 bool
 	// RespondToWaifs makes respond_to() look a waif's verb up on its class and
 	// always name the definer, as Mongoose's ToastStunt does. Stock Toast raises
 	// E_INVARG for a waif and answers 1 when the object is not readable.
 	RespondToWaifs bool
+	// JSONDiagnostics includes the Mongoose fork's parser detail in E_INVARG.
+	JSONDiagnostics bool
+	// OfflineURLCoding lets url_encode() and url_decode() run with outbound
+	// networking off, as the Mongoose fork does. Stock Toast raises E_PERM.
+	OfflineURLCoding bool
 	// Operator-owned directory of pure WIT components. Empty disables loading.
 	WASMDirectory string
 	// Zero selects the runtime default; these affect scheduling, not MOO semantics.
@@ -122,8 +125,9 @@ func (o Options) FeatureMap() map[string]any {
 		FeaturePromoteNumbers:   o.PromoteNumbers,
 		FeatureValidIncarnation: o.ValidIncarnation,
 		FeatureProtectWaifSlots: o.ProtectWaifSlots,
-		FeatureSQLiteInt64:      o.SQLiteInt64,
 		FeatureRespondToWaifs:   o.RespondToWaifs,
+		FeatureJSONDiagnostics:  o.JSONDiagnostics,
+		FeatureOfflineURLCoding: o.OfflineURLCoding,
 	}
 }
 

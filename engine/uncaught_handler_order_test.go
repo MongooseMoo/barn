@@ -44,13 +44,16 @@ func TestUncaughtHandlerBeforeYieldedParent(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("fork did not reach the uncaught-error handler")
 	}
+	// The handler has taken the fork's place in the catalog, number and all.
 	var child *Task
-	for _, candidate := range rt.taskManager.Snapshot() {
+	rt.mu.Lock()
+	for _, candidate := range rt.leasedTasks {
 		if candidate.IsForked {
 			child = candidate
 			break
 		}
 	}
+	rt.mu.Unlock()
 	if child == nil || child.GetState() != task.TaskKilled || child.Result.Error != types.E_TYPE {
 		t.Fatal("handler was not entered for a fork killed by E_TYPE")
 	}

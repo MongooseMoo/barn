@@ -12,7 +12,7 @@ import (
 // agent-notes/fix-sqlite-toast-parity.md). Three handles give {3, 2, 1}; with
 // a, b, c open, closing b and opening d gives {4, 3, 1}.
 func TestSqliteHandleOrderMatchesToastUnorderedMap(t *testing.T) {
-	var o sqliteHandleOrder
+	var o handleOrder
 	for h := int64(1); h <= 3; h++ {
 		o.insert(h)
 	}
@@ -21,13 +21,20 @@ func TestSqliteHandleOrderMatchesToastUnorderedMap(t *testing.T) {
 	o.insert(4)
 	assertOrder(t, o.list, []int64{4, 3, 1})
 
-	var fresh sqliteHandleOrder
+	var fresh handleOrder
 	for h := int64(1); h <= 15; h++ {
 		fresh.insert(h)
 	}
 	assertOrder(t, fresh.list, []int64{15, 14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 	if fresh.buckets != 29 {
 		t.Fatalf("buckets = %d, want 29", fresh.buckets)
+	}
+	// libstdc++ doubles through 59, 127, 257, 541, 1109, 2357 and 5087.
+	for h := int64(16); h <= 5088; h++ {
+		fresh.insert(h)
+	}
+	if fresh.buckets != 10273 {
+		t.Fatalf("buckets after 5088 handles = %d, want 10273", fresh.buckets)
 	}
 }
 
@@ -163,7 +170,7 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 		{sqliteRunText(t, ctx, h, "SELECT 'x' REGEXP 'x', 'ABC' REGEXP 'b'"), "{{1, 0}}"},
 		{sqliteRunText(t, ctx, h, "SELECT 'x' REGEXP NULL"), `"SQLite REGEXP called with invalid pattern."`},
 		{sqliteRunText(t, ctx, h, "SELECT 0.1 + 0.2, 1e300 * 1e10"), "{{0.3, inf.0}}"},
-		{sqliteExecText(t, ctx, h, "SELECT ?, ?, ?, ?", types.NewInt(2147483648), types.NewInt(-2147483649), types.NewInt(9223372036854775807), types.NewInt(4294967301)), "{{-2147483648, 2147483647, -1, 5}}"},
+		{sqliteExecText(t, ctx, h, "SELECT ?, ?, ?, ?", types.NewInt(2147483648), types.NewInt(-2147483649), types.NewInt(9223372036854775807), types.NewInt(4294967301)), "{{2147483648, -2147483649, 9223372036854775807, 4294967301}}"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %s, want %s", tc.got, tc.want)
@@ -204,11 +211,9 @@ func TestSqliteStatementsRunAsToastDoes(t *testing.T) {
 	}
 }
 
-// Expected values are Mongoose's ToastStunt's.
 func TestSqliteInt64KeepsWholeIntegers(t *testing.T) {
 	ctx := sqliteWizardCtx()
 	defer sqliteCloseAllHandles(ctx)
-	ctx.RuntimeOptions.SQLiteInt64 = true
 	h := sqliteMustInt(t, sqliteMustResult(t, builtinSqliteOpen(ctx, []types.Value{types.NewStr(":memory:")})))
 	got := sqliteExecText(t, ctx, h, "SELECT ?, typeof(?1), ?, ?", types.NewInt(2147483648), types.NewInt(-9223372036854775807), types.NewInt(5))
 	if want := `{{2147483648, "integer", -9223372036854775807, 5}}`; got != want {
