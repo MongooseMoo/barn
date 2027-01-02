@@ -1,23 +1,30 @@
 package builtins
 
 import (
+	"strings"
 	"testing"
 )
 
 func TestStockCaptureName(t *testing.T) {
-	for pattern, want := range map[string]string{
-		"(?<customer_shipping_address_zip_code>a)": "PCRE2 compile error at offset 37: subpattern name is too long (maximum 32 code units)",
-		"(?P<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>a)": "PCRE2 compile error at offset 37: subpattern name is too long (maximum 32 code units)",
-		"(?'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'a)":  "PCRE2 compile error at offset 36: subpattern name is too long (maximum 32 code units)",
-	} {
-		_, err := cachedPCREPattern(pattern, true)
-		if err == nil || err.Error() != want {
-			t.Errorf("%q: %v, want %q", pattern, err, want)
+	for open, closeName := range map[string]string{"(?<": ">", "(?P<": ">", "(?'": "'"} {
+		for _, name := range []string{strings.Repeat("a", 32), strings.Repeat("a", 33), "customer_shipping_address_zip_code"} {
+			pattern := open + name + closeName + "a)"
+			_, err := cachedPCREPattern(pattern, true)
+			if len(name) <= 32 {
+				if err != nil {
+					t.Errorf("%q: %v", pattern, err)
+				}
+				continue
+			}
+			e, ok := err.(*pcreCompileError)
+			if !ok || e.offset != uint64(len(open)+len(name)) || e.text() != "subpattern name is too long (maximum 32 code units)" {
+				t.Errorf("%q: expected a length error at the end of the name, got %v", pattern, err)
+			}
 		}
 	}
-	for _, p := range []string{"(?<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>a)", "(?<=a)b", "\\Q(?<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>a)\\E"} {
-		if _, err := cachedPCREPattern(p, true); err != nil {
-			t.Errorf("%q: %v", p, err)
+	for _, literal := range []string{"(?<=a)b", "\\Q(?<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>a)\\E", "[[:alpha:](?<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>a)]"} {
+		if _, err := cachedPCREPattern(literal, true); err != nil {
+			t.Errorf("%q: %v", literal, err)
 		}
 	}
 }
