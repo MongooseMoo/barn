@@ -36,6 +36,9 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 					t.Fatal(code)
 				}
 			}
+			if err := store.Add(dbstore.NewObject(2, 0)); err != nil {
+				t.Fatal(err)
+			}
 			rt := engine.NewRuntimeWithOptions(store, config.Options{AdmissionLimit: 1})
 			defer rt.Stop()
 			server := &Server{store: store, runtime: rt, connManager: NewConnectionManager(0), dbPath: filepath.Join(t.TempDir(), "walk.db")}
@@ -71,7 +74,7 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 			}
 			source := "#0.committed = 42; #1.committed = 42; return #1.committed;"
 			if writer == "coarse" {
-				source = `add_verb(#0, {#0, "rxd", "post_capture"}, {"this", "none", "this"}); ` + source
+				source = `chparent(#2, #1); ` + source
 			}
 			committed := make(chan engine.EvalOutcome, 1)
 			go func() { committed <- rt.Eval(0, []string{source}) }()
@@ -88,6 +91,9 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 				if code != types.E_NONE || value.Int() != 42 {
 					t.Fatalf("live object %d: %v, %v", id, value, code)
 				}
+			}
+			if parents, code := store.DirectTxn().Parents(2); writer == "coarse" && (code != types.E_NONE || len(parents) != 1) {
+				t.Fatalf("live parent: %v, %v", parents, code)
 			}
 			release()
 			err := <-done
@@ -109,8 +115,8 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 					t.Fatalf("captured object %d: %v, %v", id, value, code)
 				}
 			}
-			if restored.HasLocalVerb(0, "post_capture") {
-				t.Fatal("captured post-boundary coarse definition")
+			if parents, code := restored.DirectTxn().Parents(2); code != types.E_NONE || len(parents) != 0 {
+				t.Fatalf("captured the parent set after the boundary: %v, %v", parents, code)
 			}
 		})
 	}

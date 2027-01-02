@@ -318,6 +318,11 @@ func (s *sliceList) equal(other *sliceList) bool {
 		if TypeCode(a.tag) == TYPE_INT && TypeCode(b.tag) == TYPE_INT && a.n == b.n {
 			continue
 		}
+		// A shared string header or the same inline byte window proves
+		// equality. Keep the normal folded comparison for distinct strings.
+		if TypeCode(a.tag) == TYPE_STR && b.tag == a.tag && a.ref == b.ref && a.n == b.n {
+			continue
+		}
 		if !a.Equal(b) {
 			return false
 		}
@@ -413,6 +418,21 @@ func NewListOfRows(values []Value, width int, tail ...Value) Value {
 	outer.elements = append(elements, tail...)
 	outer.proveShortFinalizable()
 	return listValue(outer)
+}
+
+// NewByteList expands raw bytes into MOO integers. Each element has
+// a fixed size and cannot hold a finalizable reference.
+func NewByteList[S ~string | ~[]byte](data S) Value {
+	if len(data) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(data))
+	for i := 0; i < len(data); i++ {
+		elements[i] = NewInt(int64(data[i]))
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(data)*valueVarSize)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
 }
 
 // NewObjectList creates a list of numbered object values.

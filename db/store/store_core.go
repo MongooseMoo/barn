@@ -13,7 +13,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -482,6 +481,9 @@ type Store struct {
 	// owners holds every id an object, verb or property slot was ever given as
 	// its owner (ownerIDs).
 	owners ownerIDs
+	// A loaded definition can itself be CLEAR. In that case even a named
+	// inherited slot on a descendant need not have a value provider.
+	verifyInheritedSlots atomic.Bool
 
 	// recorder is told of every change to saved state (change_record.go). held
 	// is what the holder of mu.Lock has changed so far, nil without a recorder.
@@ -975,7 +977,7 @@ func (s *Store) Add(obj *Object) error {
 	s.noteWaifRootsChanged()
 	s.noteResolutionShapeChanged()
 	stampObjectAll(obj, ts)
-	s.owners.noteObject(obj)
+	s.noteImportedObject(obj)
 	s.insertObjectLocked(obj)
 	s.refreshDirectRefs(obj.id)
 	return nil
@@ -1005,7 +1007,7 @@ func (s *Store) AddLoaded(builders []*ObjectBuilder) error {
 		return func(i int) {
 			obj := cloneObjectForReadTxn(builders[i].Build())
 			stampObjectAll(obj, ts)
-			s.owners.noteObject(obj)
+			s.noteImportedObject(obj)
 			objects[i] = obj
 			holders[i] = newDirectRefHolder(obj.id, obj)
 		}
@@ -1039,7 +1041,7 @@ func (s *Store) AddAnonymous(obj *Object) error {
 	ts := s.bumpClockLocked()
 	s.noteWaifRootsChanged()
 	stampObjectAll(obj, ts)
-	s.owners.noteObject(obj)
+	s.noteImportedObject(obj)
 	s.anonObjects.insert(obj)
 	s.noteObjectChanged(obj.id)
 	casMaxID(&s.ids.anonHighWater, obj.id)
@@ -1070,49 +1072,7 @@ func (s *Store) insertObjectLocked(obj *Object) {
 }
 
 func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
-	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive, nil)
-}
-
-// CoarseObjectIDsByNameSubstring scans live topology. The caller holds the
-// coarse commit boundary and has applied staged creates and recycles. Names
-// written since that boundary remain private and override the live name.
-// The matches are appended to dst.
-func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool, dst []types.ObjID) []types.ObjID {
-	s := tx.store
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var scalars map[types.ObjID]objectScalarWrite
-	if tx.staged != nil {
-		scalars = tx.staged.scalarWrites
-	}
-	searchNeedle := needle
-	if !caseSensitive {
-		searchNeedle = strings.ToLower(searchNeedle)
-	}
-	asciiNeedle := isASCII(searchNeedle)
-
-	result := dst
-	s.dir.forEachLiveObject(func(obj *Object) {
-		name := obj.name
-		if write, ok := scalars[obj.id]; ok && write.nameSet {
-			name = write.name
-		}
-		var found bool
-		switch {
-		case caseSensitive:
-			found = strings.Contains(name, searchNeedle)
-		case asciiNeedle && isASCII(name):
-			// strings.ToLower changes only A-Z in ASCII text; skip its copy.
-			found = containsASCIIFold(name, searchNeedle)
-		default:
-			found = strings.Contains(strings.ToLower(name), searchNeedle)
-		}
-		if found {
-			result = append(result, obj.id)
-		}
-	})
-	return result
+	return s.DirectTxn().ObjectIDsByNameSubstring(needle, caseSensitive, nil)
 }
 
 func isASCII(s string) bool {
@@ -1148,33 +1108,7 @@ func containsASCIIFold(s, lowered string) bool {
 }
 
 func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
-	return s.DirectTxn().CoarseObjectsOwnedBy(owner, nil)
-}
-
-// CoarseObjectsOwnedBy scans live numbered objects in ascending order.
-// The caller holds the coarse boundary and has flushed staged topology.
-// Owner writes made since that boundary still override the live owners.
-// The matches are appended to dst.
-func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID, dst []types.ObjID) []types.ObjID {
-	s := tx.store
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var scalars map[types.ObjID]objectScalarWrite
-	if tx.staged != nil {
-		scalars = tx.staged.scalarWrites
-	}
-	result := dst
-	s.dir.forEachLiveObject(func(obj *Object) {
-		objectOwner := obj.owner
-		if write := scalars[obj.id]; write.ownerSet {
-			objectOwner = write.owner
-		}
-		if objectOwner == owner {
-			result = append(result, obj.id)
-		}
-	})
-	return result
+	return s.DirectTxn().ObjectsOwnedBy(owner, nil)
 }
 
 // VisitAliasStrings calls fn with each string element of objID's "aliases"

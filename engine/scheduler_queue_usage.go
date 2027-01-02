@@ -66,6 +66,15 @@ func (s *scheduler) refreshBackgroundQueueUsageLocked(ready []*Task) {
 			}
 		}
 	}
+	// Dispatch removes a task from the ready set before the worker
+	// enters beginBackgroundQueueSlice. A scan in that interval must
+	// still count the reservation, including a direct yield rollover.
+	// A flight blocked on input or a future wake is not ready work.
+	for _, t := range s.flights {
+		if t.GetState() == task.TaskQueued {
+			s.countDueLocked(t)
+		}
+	}
 	for owner, entry := range s.backgroundUsage {
 		if entry.waiting == 0 && entry.running == 0 {
 			delete(s.backgroundUsage, owner)

@@ -292,6 +292,16 @@ func compilePCRERE2(p *pcrePattern, pattern string, caseSensitive bool) {
 		if re, err := regexp.Compile(prefix + form.pattern); err == nil && re.NumSubexp() == len(p.groups) {
 			p.re2, p.re2Contextual, p.re2Dollar = re, form.contextual, form.dollar
 			p.re2Nullable = pcreRE2Nullable(parsed)
+			// A greedy class run has no choice of where to stop before
+			// the first nonmember. Derive membership from the parsed
+			// class, including case folding and negation.
+			if parsed.Op == syntax.OpPlus && parsed.Flags&syntax.NonGreedy == 0 && parsed.Sub[0].Op == syntax.OpCharClass {
+				inst := syntax.Inst{Op: syntax.InstRune, Rune: parsed.Sub[0].Rune}
+				p.re2Run = new([128]bool)
+				for b := range p.re2Run {
+					p.re2Run[b] = inst.MatchRune(rune(b))
+				}
+			}
 			if !form.contextual {
 				if lead, ok := pcreRE2LeadingLiteral(parsed); ok {
 					p.re2Prefix = lead

@@ -17,13 +17,16 @@ import (
 // Object from outside db/store is a compile error.
 type Object struct {
 	id types.ObjID
-	// Validity, owner and name share the first cache line: recycled_objects,
-	// owned_objects and locate_by_name scan every object for them.
+	// Validity, owner, name and their version share the first cache line:
+	// recycled_objects, owned_objects and locate_by_name scan every object for
+	// them.
 	flags     ObjectFlags
 	recycled  bool
 	anonymous bool
 	owner     types.ObjID // NOT *Object
 	name      string
+	// scalarVersion moves with the name, owner and flags.
+	scalarVersion uint64
 	// nameVal is name boxed as a TYPE_STR Value, built once per write by
 	// setName so `.name` reads hand out the same immutable box instead of
 	// allocating a strRep per read (Toast: str_ref on the object's name).
@@ -54,7 +57,6 @@ type Object struct {
 	// Used for invalidation when parent hierarchy changes
 	anonymousChildren anonymousChildSet
 
-	scalarVersion       uint64
 	relationshipVersion uint64
 	parentsVersion      uint64
 	childrenVersion     uint64

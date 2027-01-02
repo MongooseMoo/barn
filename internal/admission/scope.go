@@ -210,7 +210,11 @@ func (s *Scope) elapsed() time.Duration {
 	return max(time.Since(s.started), time.Nanosecond)
 }
 
-func (s *Scope) Waited(d time.Duration) { s.wait.Add(int64(d)) }
+func (s *Scope) Waited(d time.Duration) {
+	if s != nil {
+		s.wait.Add(int64(d))
+	}
+}
 func (s *Scope) Finish() {
 	if s == nil || s.reservation == nil || s.carried {
 		return

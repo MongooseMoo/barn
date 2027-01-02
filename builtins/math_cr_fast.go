@@ -20,13 +20,10 @@ func roundBits(v float64) (float64, int) {
 	return u - roundToInt, int(int64(math.Float64bits(u)) - int64(math.Float64bits(roundToInt)))
 }
 
-// expFast is e^x for -707.7 < x < 709.79 (normal results), else ok = false.
+// expFast is the first approximation for the finite range checked by mathExp.
 // x = k ln2/64 + r as in mathExp; e^r = 1 + rh + q2 + rl(1 + rh) with
 // q2 = rh^2/2 + ... + rh^7/5040 (the rest is below 2^-75) in float64.
 func expFast(x float64) (float64, bool) {
-	if !(x > -707.7 && x < 709.79) {
-		return 0, false
-	}
 	const invLn2N = expTableSize / math.Ln2
 	kf, k := roundBits(x * invLn2N)
 	j := k & (expTableSize - 1)
@@ -38,14 +35,9 @@ func expFast(x float64) (float64, bool) {
 	a, ae := twoProd(T[0], rh)
 	h, e := twoSum(T[0], a)
 	lo := (e + ae) + (T[0]*(q2+rl*(1+rh)) + T[1]*(1+rh))
-	r, ok := zivRound(h, lo, 0x1p-49*math.Abs(lo)+0x1p-100*h)
-	if !ok {
-		return 0, false
-	}
-	if m > 1023 {
-		return r * 2 * math.Float64frombits(uint64(m-1+1023)<<52), true
-	}
-	return r * math.Float64frombits(uint64(m+1023)<<52), true
+	// Even when rh is tiny, allow for rounding k*expLn2NLo
+	// (|k| < 2^17, |expLn2NLo| < 2^-61).
+	return roundExp(h, lo, 0x1p-49*math.Abs(lo)+0x1p-95*h, m)
 }
 
 // logFast returns ln x as hi + lo with an error bound for a finite x > 0,

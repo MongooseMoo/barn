@@ -2,9 +2,7 @@ package builtins
 
 import (
 	"math"
-	"math/big"
 	"math/bits"
-	"sync"
 )
 
 // Argument reduction for |x| >= 2^30, where pi/2 in four float64 terms is no
@@ -12,37 +10,29 @@ import (
 // x = m 2^e with m a 53-bit integer, and x (2/pi) mod 4 needs only the bits
 // of 2/pi from position e - 1 on, because earlier bits contribute multiples
 // of 4. Multiplying m by a 192-bit window of those bits gives the quadrant
-// and 192 fraction bits; the bits after the window change the result by less
-// than 2^53 2^-192 = 2^-139.
+// and 190 fraction bits. The omitted tail contributes less than
+// 2^53 2^-190 = 2^-137.
 
 // twoOverPiWords holds the bits of 2/pi after the binary point, most
 // significant first, behind one zero word (so a window may start before the
-// binary point for x < 2^54). Built on first use from math/big's pi/2.
-var (
-	twoOverPiOnce  sync.Once
-	twoOverPiWords []uint64
-)
-
-const twoOverPiWordCount = 22 // bit 64 + 971 + 192 < 22 * 64
-
-func buildTwoOverPi() {
-	const prec = twoOverPiWordCount*64 + 64
-	v := new(big.Float).SetPrec(prec).Quo(new(big.Float).SetPrec(prec).SetInt64(1), halfPiBig(prec))
-	v.SetMantExp(v, (twoOverPiWordCount-1)*64)
-	n, _ := v.Int(nil)
-	words := make([]uint64, twoOverPiWordCount)
-	for i := twoOverPiWordCount - 1; i >= 1; i-- {
-		words[i] = n.Uint64()
-		n.Rsh(n, 64)
-	}
-	twoOverPiWords = words
+// binary point for x < 2^54). TestTwoOverPiWords checks floor(2^1344 * 2/pi).
+// The last window ends before bit 64 + 971 + 192 for binary64.
+var twoOverPiWords = [...]uint64{
+	0,
+	0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041,
+	0xfe5163abdebbc561, 0xb7246e3a424dd2e0, 0x06492eea09d1921c,
+	0xfe1deb1cb129a73e, 0xe88235f52ebb4484, 0xe99c7026b45f7e41,
+	0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f,
+	0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d,
+	0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08,
+	0x56033046fc7b6bab, 0xf0cfbc209af4361d, 0xa9e391615ee61b08,
 }
 
 // twoOverPiWindow returns the 192 bits of the padded bit string from bit
 // index idx (bit 0 is the most significant bit of word 0).
 func twoOverPiWindow(idx int) (w0, w1, w2 uint64) {
 	q, s := idx/64, uint(idx%64)
-	w := twoOverPiWords
+	w := &twoOverPiWords
 	get := func(j int) uint64 {
 		v := w[q+j] << s
 		if s > 0 {
@@ -54,11 +44,9 @@ func twoOverPiWindow(idx int) (w0, w1, w2 uint64) {
 }
 
 // reduceLarge writes x = k pi/2 + (rh + rl) for 2^30 <= |x| < 2^1024 and
-// returns the reduction's absolute error bound; ok is false when r is too
-// close to 0 for the window's precision (|r| < 2^-37), and the caller then
-// uses math/big.
+// returns the reduction's absolute error bound. If the fractional part is
+// too close to zero, ok is false and the caller uses math/big.
 func reduceLarge(x float64) (k int, rh, rl, err float64, ok bool) {
-	twoOverPiOnce.Do(buildTwoOverPi)
 	ax := math.Abs(x)
 	fr, ex := math.Frexp(ax)
 	m := uint64(fr * (1 << 53)) // exact
@@ -83,12 +71,11 @@ func reduceLarge(x float64) (k int, rh, rl, err float64, ok bool) {
 		q++
 		neg = true
 		var b uint64
-		_, b = bits.Sub64(0, z0, 0) // only the borrow is needed below 2^-128
+		z0, b = bits.Sub64(0, z0, 0)
 		z1, b = bits.Sub64(0, z1, b)
 		z2, _ = bits.Sub64(0, z2, b)
 	}
-	// The window's error is 2^-139 in x (2/pi); below |f| = 2^-38 that would
-	// exceed 2^-100 of f, so such x go to math/big.
+	// Keep at least 99 bits of relative precision: |f| >= 2^-38.
 	if z2 == 0 {
 		return 0, 0, 0, 0, false
 	}
@@ -98,7 +85,7 @@ func reduceLarge(x float64) (k int, rh, rl, err float64, ok bool) {
 	}
 	if shift > 0 {
 		z2 = z2<<shift | z1>>(64-shift)
-		z1 <<= shift
+		z1 = z1<<shift | z0>>(64-shift)
 	}
 	// f = z2 2^-(64+shift) + z1 2^-(128+shift); split z2 = hi53 2^11 + r11.
 	fh := math.Ldexp(float64(z2>>11), 11-64-shift)
@@ -114,7 +101,7 @@ func reduceLarge(x float64) (k int, rh, rl, err float64, ok bool) {
 	if x < 0 {
 		q, rh, rl = -q, -rh, -rl
 	}
-	// The window's truncation (2^-139 in x 2/pi) and the fraction's float64
-	// split (2^-104 |f|) times pi/2.
-	return q, rh, rl, 0x1p-137 + 0x1p-102*math.Abs(rh), true
+	// The window's truncation times pi/2 is below 2^-136. The remaining
+	// error scales with the normalized fraction and its product with pi/2.
+	return q, rh, rl, 0x1p-136 + 0x1p-102*math.Abs(rh), true
 }
