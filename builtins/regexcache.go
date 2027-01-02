@@ -201,6 +201,7 @@ type regexpCacheEntry struct {
 type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
+	registers *mooRegisterProgram
 	rightmost bool
 	// Forward searches run directly on the first use. Only repeated
 	// patterns pay for parsing the program again to derive scan hints.
@@ -221,7 +222,21 @@ type mooRegexp struct {
 	anchored *mooRegexp
 }
 
+// Without backreferences RE2 can locate the match even when it would
+// discard a completed capture. Replay only the winning start position
+// to recover the MOO registers, keeping the full text for assertions.
+func (re *mooRegexp) findMatch(subject string) ([]int, error) {
+	loc, err := re.find(subject)
+	if err != nil || loc == nil || re.Regexp == nil || re.registers == nil {
+		return loc, err
+	}
+	return re.registers.find(subject, loc[0])
+}
+
 func (re *mooRegexp) find(subject string) ([]int, error) {
+	if re.registers != nil && re.Regexp == nil {
+		return re.registers.find(subject, -1)
+	}
 	if re.extended == nil {
 		if re.deferScan {
 			if !re.used.Load() && !re.used.Swap(true) {
@@ -423,6 +438,9 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 		pat = "\\A(?:" + pat + ")"
 	}
 	entry := compileMOORegexp(pat, extended, false)
+	if entry.err == nil && !anchored {
+		entry.moo.registers = compileMOORegisters(pat, !caseSensitive, false)
+	}
 	if !extended && entry.err == nil {
 		if anchored {
 			setScanFacts(entry.moo, pat, true)
@@ -443,6 +461,9 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 		pat = "(?i)" + pat
 	}
 
+	if regs := compileMOORegisters(pat, !caseSensitive, true); regs != nil {
+		return regexpCacheEntry{moo: &mooRegexp{registers: regs}}
+	}
 	if extended && !strings.Contains(pattern, "$") {
 		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
 	}

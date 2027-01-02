@@ -1003,7 +1003,7 @@ func builtinMatch(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_INVARG)
 	}
 
-	loc, err := re.find(subject)
+	loc, err := re.findMatch(subject)
 	if err != nil {
 		return types.Err(types.E_QUOTA)
 	}
@@ -1305,10 +1305,14 @@ func buildMatchResult(subject types.Value, cv types.CharView, loc []int) types.V
 var errMOOPatternMisplacedEOL = errors.New("misplaced $ in MOO pattern")
 
 const (
-	mooWord      = "[a-zA-Z0-9]"
-	mooNonWord   = "[^a-zA-Z0-9]"
-	mooWordStart = "(?<!" + mooWord + ")(?=" + mooWord + ")"
-	mooWordEnd   = "(?<=" + mooWord + ")(?!" + mooWord + ")"
+	mooWord           = "[a-zA-Z0-9]"
+	mooNonWord        = "[^a-zA-Z0-9]"
+	mooWordStart      = "(?<!" + mooWord + ")(?=" + mooWord + ")"
+	mooWordEnd        = "(?<=" + mooWord + ")(?!" + mooWord + ")"
+	mooAssertBoundary = "(?-i:\\A|\\z|" + mooWordStart + "|" + mooWordEnd + ")"
+	mooAssertInterior = "(?-i:(?<=" + mooNonWord + ")(?=" + mooWord + ")|(?<=" + mooWord + ")(?=" + mooNonWord + "))"
+	mooAssertStart    = "(?-i:" + mooWordStart + ")"
+	mooAssertEnd      = "(?-i:" + mooWordEnd + ")"
 )
 
 // translateMOOPattern returns a pattern for RE2, or for the extended engine
@@ -1512,16 +1516,16 @@ func translateMOOForSearch(pattern string, caseSensitive, firstBytesOnly, revers
 				result = append(result, "(?-i:"+mooNonWord+")"...)
 			case 'b': // buffer edge or word transition
 				extended = true
-				result = append(result, "(?-i:\\A|\\z|"+mooWordStart+"|"+mooWordEnd+")"...)
+				result = append(result, mooAssertBoundary...)
 			case 'B': // interior word transition
 				extended = true
-				result = append(result, "(?-i:(?<="+mooNonWord+")(?="+mooWord+")|(?<="+mooWord+")(?="+mooNonWord+"))"...)
+				result = append(result, mooAssertInterior...)
 			case '<': // beginning of a word
 				extended = true
-				result = append(result, "(?-i:"+mooWordStart+")"...)
+				result = append(result, mooAssertStart...)
 			case '>': // end of a word
 				extended = true
-				result = append(result, "(?-i:"+mooWordEnd+")"...)
+				result = append(result, mooAssertEnd...)
 			case '(': // start capture group
 				captures++
 				groupStarts = append(groupStarts, atomStart)
