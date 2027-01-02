@@ -2,6 +2,7 @@ package store
 
 import (
 	"hash/maphash"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -840,9 +841,18 @@ func (tx *StoreTxn) noteVerbMemoHit(key verbResolveKey) {
 // re-walked here, on the snapshot the memo hit was equivalent to, into the
 // ordinary per-ancestor scan marks that the coarse commit validates under the
 // store lock; the memo is then off for the rest of the txn.
+//
+// Whole-store reads go too: they name no object the mutation could adopt, so the
+// commit could not tell the task's own change from a concurrent one. A boundary
+// that took the gate has just validated them, and nothing else commits before
+// this task does.
 func (tx *StoreTxn) PrepareLiveMutation() {
 	if tx == nil || tx.direct {
 		return
+	}
+	if tx.meta != nil {
+		tx.meta.directoryScans = nil
+		tx.meta.recycledReads = slices.DeleteFunc(tx.meta.recycledReads, func(r recycledRead) bool { return r.listed })
 	}
 	tx.materializeMemoMarks()
 }

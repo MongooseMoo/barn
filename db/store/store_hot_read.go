@@ -303,7 +303,7 @@ func (tx *StoreTxn) onlyPropertyValuesStaged() bool {
 // values. tx is released. It returns nil, leaving tx as it was, when a carried
 // read is no longer current or the staging does not come out the same.
 func (tx *StoreTxn) renewAtCurrentClock(drop []propertyReadKey) *StoreTxn {
-	if tx.hasRecycledReads() {
+	if tx.hasRecycledReads() || tx.hasDirectoryScans() {
 		return nil
 	}
 	for _, st := range tx.mapKeys {

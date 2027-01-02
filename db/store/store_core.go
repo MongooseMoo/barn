@@ -13,7 +13,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1073,49 +1072,7 @@ func (s *Store) insertObjectLocked(obj *Object) {
 }
 
 func (s *Store) ObjectIDsByNameSubstring(needle string, caseSensitive bool) []types.ObjID {
-	return s.DirectTxn().CoarseObjectIDsByNameSubstring(needle, caseSensitive, nil)
-}
-
-// CoarseObjectIDsByNameSubstring scans live topology. The caller holds the
-// coarse commit boundary and has applied staged creates and recycles. Names
-// written since that boundary remain private and override the live name.
-// The matches are appended to dst.
-func (tx *StoreTxn) CoarseObjectIDsByNameSubstring(needle string, caseSensitive bool, dst []types.ObjID) []types.ObjID {
-	s := tx.store
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var scalars map[types.ObjID]objectScalarWrite
-	if tx.staged != nil {
-		scalars = tx.staged.scalarWrites
-	}
-	searchNeedle := needle
-	if !caseSensitive {
-		searchNeedle = strings.ToLower(searchNeedle)
-	}
-	asciiNeedle := isASCII(searchNeedle)
-
-	result := dst
-	s.dir.forEachLiveObject(func(obj *Object) {
-		name := obj.name
-		if write, ok := scalars[obj.id]; ok && write.nameSet {
-			name = write.name
-		}
-		var found bool
-		switch {
-		case caseSensitive:
-			found = strings.Contains(name, searchNeedle)
-		case asciiNeedle && isASCII(name):
-			// strings.ToLower changes only A-Z in ASCII text; skip its copy.
-			found = containsASCIIFold(name, searchNeedle)
-		default:
-			found = strings.Contains(strings.ToLower(name), searchNeedle)
-		}
-		if found {
-			result = append(result, obj.id)
-		}
-	})
-	return result
+	return s.DirectTxn().ObjectIDsByNameSubstring(needle, caseSensitive, nil)
 }
 
 func isASCII(s string) bool {
@@ -1151,33 +1108,7 @@ func containsASCIIFold(s, lowered string) bool {
 }
 
 func (s *Store) ObjectsOwnedBy(owner types.ObjID) []types.ObjID {
-	return s.DirectTxn().CoarseObjectsOwnedBy(owner, nil)
-}
-
-// CoarseObjectsOwnedBy scans live numbered objects in ascending order.
-// The caller holds the coarse boundary and has flushed staged topology.
-// Owner writes made since that boundary still override the live owners.
-// The matches are appended to dst.
-func (tx *StoreTxn) CoarseObjectsOwnedBy(owner types.ObjID, dst []types.ObjID) []types.ObjID {
-	s := tx.store
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var scalars map[types.ObjID]objectScalarWrite
-	if tx.staged != nil {
-		scalars = tx.staged.scalarWrites
-	}
-	result := dst
-	s.dir.forEachLiveObject(func(obj *Object) {
-		objectOwner := obj.owner
-		if write := scalars[obj.id]; write.ownerSet {
-			objectOwner = write.owner
-		}
-		if objectOwner == owner {
-			result = append(result, obj.id)
-		}
-	})
-	return result
+	return s.DirectTxn().ObjectsOwnedBy(owner, nil)
 }
 
 // VisitAliasStrings calls fn with each string element of objID's "aliases"

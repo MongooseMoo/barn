@@ -97,8 +97,7 @@ func TestTransactionalRecreateProtectsWaifSlots(t *testing.T) {
 	}
 }
 
-// A coarse read has already taken the exclusive gate here. A subsequent
-// reset changes the meaning of the earlier scan even without changing the
+// A subsequent reset changes the meaning of the earlier scan even without changing the
 // tombstone. That earlier answer must survive this same task's reset.
 func TestRecycledSlotReadBeforeOwnReset(t *testing.T) {
 	for _, protect := range []bool{false, true} {

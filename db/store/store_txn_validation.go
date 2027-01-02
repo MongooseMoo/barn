@@ -85,6 +85,9 @@ func (tx *StoreTxn) checkReadsLocked() types.ErrorCode {
 		tx.validateLocationReadsLocked(&errCode)
 		tx.validateObjectReadsLocked(&errCode, ConflictChildren, &tx.childrenReads)
 	}
+	if tx.hasDirectoryScans() {
+		tx.validateDirectoryScansLocked(&errCode)
+	}
 	tx.validatePropertyReadsLocked(&errCode)
 	tx.validateMapKeysLocked(&errCode)
 	if tx.usedPropMemo && !tx.liveMutated {
