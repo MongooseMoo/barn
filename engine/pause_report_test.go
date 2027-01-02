@@ -54,8 +54,14 @@ func TestPauseReportDescribesASweep(t *testing.T) {
 	rt.noteDeferredGCQueuedLocked()
 	rt.lifecycle.PendingSince = time.Now().Add(-time.Minute)
 	rt.lifecycle.LastGCCost = 0
+	// The maintenance worker would sweep a queue this old before the report of it.
+	rt.lifecycle.FinalizationHeld = true
 	rt.lifecycle.Mu.Unlock()
-	if queue := rt.PauseReport().Queue; queue.Waifs != 3 || queue.QueuedNS < int64(time.Minute) {
+	queue := rt.PauseReport().Queue
+	rt.lifecycle.Mu.Lock()
+	rt.lifecycle.FinalizationHeld = false
+	rt.lifecycle.Mu.Unlock()
+	if queue.Waifs != 3 || queue.QueuedNS < int64(time.Minute) {
 		t.Fatalf("queue = %+v, want 3 WAIF entries a minute old", queue)
 	}
 	rt.flushDeferredGCBarrier(time.Second, false)
