@@ -376,6 +376,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	}
 	// Toast (server.cc bf_listen) looks option keys up without regard to case.
 	useTLS := false
+	iface := types.None
 	if len(args) >= 3 {
 		if args[2].Type() != types.TYPE_MAP {
 			return types.Err(types.E_TYPE)
@@ -400,10 +401,7 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 					return types.Err(types.E_INVARG)
 				}
 			case "interface":
-				if pair[1].Type() != types.TYPE_STR {
-					return types.Err(types.E_TYPE)
-				}
-				spec.Interface = pair[1].Str()
+				iface = pair[1]
 			case "path":
 				if pair[1].Type() != types.TYPE_STR {
 					return types.Err(types.E_TYPE)
@@ -426,6 +424,14 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
+	if iface.Type() == types.TYPE_STR {
+		spec.Interface = iface.Str()
+		if spec.Interface == "" && (spec.Protocol == listener.ProtocolTCP || spec.Protocol == listener.ProtocolTLS) {
+			return types.Err(types.E_QUOTA)
+		}
+	} else if iface != types.None && (spec.Protocol == listener.ProtocolWebSocket || spec.Protocol == listener.ProtocolSecureWebSocket) {
+		return types.Err(types.E_TYPE)
+	}
 	if !validForRead(ctx, spec.Object) {
 		return types.Err(types.E_INVARG)
 	}
@@ -466,6 +472,15 @@ func builtinUnlisten(ctx *Execution, args []types.Value) types.Result {
 	}
 	if len(args) == 2 {
 		desc.IPv6 = args[1].Truthy()
+	}
+	if args[0].Type() == types.TYPE_INT {
+		// A numeric descriptor names either TCP transport in this family.
+		for _, info := range cm.ListenerInfos() {
+			if info.Port == desc.Port && info.IPv6 == desc.IPv6 && info.Protocol == listener.ProtocolTLS {
+				desc.Protocol = listener.ProtocolTLS
+				break
+			}
+		}
 	}
 	if err := cm.RemoveListener(desc); err != nil {
 		return types.Err(types.E_INVARG)

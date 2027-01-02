@@ -1481,7 +1481,7 @@ func parseRemoteAddress(remoteAddr string) (string, string) {
 
 func listenerDescriptorValue(desc listener.Descriptor) types.Value {
 	protocol := listener.NormalizeProtocol(desc.Protocol)
-	if protocol == listener.ProtocolTCP && desc.Path == "" && !desc.IPv6 {
+	if protocol == listener.ProtocolTCP || protocol == listener.ProtocolTLS {
 		return types.NewInt(desc.Port)
 	}
 
