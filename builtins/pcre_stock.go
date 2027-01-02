@@ -73,6 +73,28 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 				}
 				continue
 			}
+			// All three named capture spellings use the same limit
+			// in 8-bit code units, even with UTF mode enabled.
+			var start int
+			switch {
+			case strings.HasPrefix(pattern[i:], "(?P<"):
+				start = i + 4
+			case strings.HasPrefix(pattern[i:], "(?<"), strings.HasPrefix(pattern[i:], "(?'"):
+				start = i + 3
+			}
+			if start != 0 {
+				end := start
+				for end < len(pattern) {
+					c := pattern[end]
+					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128) {
+						break
+					}
+					end++
+				}
+				if end-start > 32 {
+					return "", nil, &pcreCompileError{pcre2.PCRE2_ERROR_SUBPATTERN_NAME_TOO_LONG, uint64(end)}
+				}
+			}
 			old := extended
 			if strings.HasPrefix(pattern[i:], "(?") {
 				enable := true
