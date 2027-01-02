@@ -313,20 +313,24 @@ func builtinDecodeBinary(ctx *Execution, args []types.Value) types.Result {
 
 	fullyNumeric := len(args) == 2 && args[1].Truthy()
 
-	// Decode the binary string
 	var scratch [64]byte
-	bytes, hasErr := appendDecodedBinary(scratch[:0], str.Str())
-	if hasErr {
-		return types.Err(types.E_INVARG)
+	var bytes []byte
+	raw := str.Str()
+	if !fullyNumeric || strings.IndexByte(raw, '~') >= 0 {
+		var hasErr bool
+		bytes, hasErr = appendDecodedBinary(scratch[:0], raw)
+		if hasErr {
+			return types.Err(types.E_INVARG)
+		}
 	}
 
 	if fullyNumeric {
-		// Return all bytes as individual integers
-		elements := make([]types.Value, len(bytes))
-		for i, b := range bytes {
-			elements[i] = types.NewInt(int64(b))
+		var result types.Value
+		if bytes == nil {
+			result = types.NewByteList(raw)
+		} else {
+			result = types.NewByteList(bytes)
 		}
-		result := types.NewList(elements)
 		// Check size limit
 		if ctx.Session.CheckListLimitForTask(ctx.Context, result) != types.E_NONE {
 			return ctx.spaceResult()
