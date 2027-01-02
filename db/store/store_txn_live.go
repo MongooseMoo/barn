@@ -1,6 +1,8 @@
 package store
 
 import (
+	"slices"
+
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -105,8 +107,10 @@ func (tx *StoreTxn) AdoptLiveVerbs(objID types.ObjID) types.ErrorCode {
 			}
 			tx.ownFacets(objID, obj, facetVerbs)
 			verb := ownVerbAt(obj, index)
-			verb.setCodeCopy(write.code)
-			verb.install = write.install
+			write.apply(verb)
+			if write.info != nil {
+				obj.rebuildVerbIndex()
+			}
 		}
 	}
 	obj.verbVersion = live.verbVersion
@@ -252,13 +256,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 				delete(st.verbWrites, key)
 			}
 		}
-		keptDeletes := st.verbDeletes[:0]
-		for _, deletion := range st.verbDeletes {
-			if deletion.objID != objID {
-				keptDeletes = append(keptDeletes, deletion)
-			}
-		}
-		st.verbDeletes = keptDeletes
+		st.verbEdits = slices.DeleteFunc(st.verbEdits, func(edit verbListEdit) bool { return edit.objID == objID })
 	}
 }
 
@@ -525,7 +523,7 @@ func (tx *StoreTxn) replayTailWrites(obj *Object, w *objectWrites) {
 // immediate-mutation semantics. WAIF dependencies survive with own writes rebased.
 // The complete operation
 // footprint is still preflighted before any publication, including allocated-id
-// occupancy. Exact verb deletion is rejected because it must cross a validating
+// occupancy. A verb edit other than code is rejected because it must cross a validating
 // CommitAndRenew boundary. No-op if nothing is staged.
 func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	if tx.RequireReadTracking() {
@@ -540,8 +538,8 @@ func (tx *StoreTxn) FlushStagedToLive() types.ErrorCode {
 	if !tx.hasStagedWrites() {
 		return types.E_NONE
 	}
-	if tx.staged != nil && len(tx.staged.verbDeletes) > 0 {
-		// Exact verb deletion depends on scalar and ordered-list generations.
+	if tx.staged != nil && tx.staged.verbShape {
+		// An edit to the verb list depends on scalar and ordered-list generations.
 		// Its coarse boundary must use CommitAndRenew so the ordinary commit path
 		// validates the complete read set before publishing anything.
 		return tx.markTerminal(types.E_INVARG)

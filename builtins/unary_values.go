@@ -49,12 +49,7 @@ var unaryValues = []struct {
 	{builtinFloor, int64(types.TYPE_FLOAT), floatValue(math.Floor)},
 	{builtinRound, int64(types.TYPE_FLOAT), floatValue(math.Round)},
 	{builtinTrunc, int64(types.TYPE_FLOAT), floatValue(math.Trunc)},
-	{builtinExp, int64(types.TYPE_FLOAT), floatValue(func(x float64) float64 {
-		if result := mathExp(x); result != 0 {
-			return result
-		}
-		return math.NaN() // builtinExp raises for an underflow to zero
-	})},
+	{builtinExp, int64(types.TYPE_FLOAT), floatValue(expValue)},
 }
 
 // floatValue adapts a float function: a FLOAT argument with a finite result.

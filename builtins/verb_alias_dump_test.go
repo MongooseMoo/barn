@@ -33,6 +33,10 @@ func TestVerbAliasesSurviveDump(t *testing.T) {
 		t.Fatalf("set_verb_info failed: %v", renamed.Error)
 	}
 
+	if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
+		t.Fatalf("Commit failed: %v", errCode)
+	}
+
 	tmpFile, err := os.CreateTemp(t.TempDir(), "verb-alias-*.db")
 	if err != nil {
 		t.Fatalf("CreateTemp failed: %v", err)

@@ -399,19 +399,6 @@ func cloneObjectForReadTxn(obj *Object) *Object {
 	return clone
 }
 
-// cloneObjectSharingVerbs is cloneObjectForReadTxn without copying the verb
-// nodes: the clone has its own verb list holding the same nodes, except that a
-// node over borrowed input is copied. A node is never written while the clone
-// shares it; the code that changes one replaces it first (ownVerbAt).
-func cloneObjectSharingVerbs(obj *Object) *Object {
-	clone := cloneObjectNonVerbState(obj)
-	if clone == nil {
-		return nil
-	}
-	clone.verbList = sharedVerbList(obj.verbList)
-	return clone
-}
-
 // sharedVerbList returns a new verb list holding list's nodes, except that a
 // node over borrowed input is copied.
 func sharedVerbList(list []*Verb) []*Verb {

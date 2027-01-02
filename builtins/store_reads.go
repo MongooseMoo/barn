@@ -97,7 +97,7 @@ func beforeCoarse(ctx *Execution, builtin string) (res types.Result, ok bool) {
 
 // flushStagedBeforeCoarse ensures the live store reflects this task's staged
 // decentralized writes (a prior create/move/recycle) before a COARSE builtin
-// (renumber/chparent/add_verb/...) reads or mutates the live store mid-task, so the
+// (renumber/chparent/recreate/...) reads or mutates the live store mid-task, so the
 // coarse builtin never observes stale live state. After it the task is treated as
 // having mutated the live store directly (non-retryable, coarse commit). A flush
 // failure is returned without marking the task live-mutated. Read-set validation
@@ -112,7 +112,7 @@ func flushStagedBeforeCoarse(ctx *Execution) types.ErrorCode {
 	if !tx.HasStagedTopology() {
 		return types.E_NONE
 	}
-	if tx.HasStagedVerbDeletes() {
+	if tx.HasStagedVerbShape() {
 		next, published, errCode := tx.CommitAndRenew()
 		if errCode != types.E_NONE {
 			return errCode

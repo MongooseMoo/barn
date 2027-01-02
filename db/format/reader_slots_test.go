@@ -96,3 +96,41 @@ func TestResolvePropertyNamesNamesSlotsFromTheAncestry(t *testing.T) {
 	requireSlots(t, database.Objects[8], map[string]int64{"_inherited_0": 0})
 	requireSlots(t, database.AnonymousObjs[0], map[string]int64{"c": 0, "a": 1, "b": 2})
 }
+
+func TestMetadataAfterReload(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		root := loadedObject(0, nil, []string{"p", "_inherited_0"}, 2)
+		child := loadedObject(1, []types.ObjID{0}, nil, 3)
+		root.SetChildren([]types.ObjID{1})
+		db := &Database{Objects: map[types.ObjID]*store.ObjectBuilder{0: root, 1: child}}
+		db.resolvePropertyNames()
+		if !valid {
+			root.SetProperty("p", store.NewProperty(types.None, 0, store.PropRead, true, true))
+		}
+		for _, name := range []string{"p", "_inherited_0", "_inherited_2"} {
+			child.SetProperty(name, store.NewProperty(types.None, 1, store.PropWrite, true, false))
+		}
+		s, err := db.NewStoreFromDatabase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err = dumpAndReload(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := s.BeginSnapshot(0)
+		for _, name := range []string{"p", "_inherited_0", "_inherited_2"} {
+			want := types.E_NONE
+			if name == "_inherited_2" || name == "p" && !valid {
+				want = types.E_PROPNF
+			}
+			for range 2 {
+				info, clear, ec := tx.FindLivePropertyWithClearState(1, name)
+				if ec != want || ec == types.E_NONE && (!clear || info.Owner != 1 || info.Perms != store.PropWrite || !info.Value.IsNone()) {
+					t.Fatalf("valid=%t %s: %+v clear=%v error=%v, want %v", valid, name, info, clear, ec, want)
+				}
+			}
+		}
+		tx.Release()
+	}
+}

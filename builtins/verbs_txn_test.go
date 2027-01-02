@@ -520,24 +520,24 @@ func stagedDeleteFlushConflictContext(t *testing.T) (*Execution, *dbstore.Store)
 	return ctx, store
 }
 
-func TestVerbCoarseBuiltinPropagatesStagedDeleteFlushConflict(t *testing.T) {
+func TestAddVerbAfterConflictedStagedDeleteLosesCommit(t *testing.T) {
 	ctx, store := stagedDeleteFlushConflictContext(t)
 	result := builtinAddVerb(ctx, []types.Value{
 		types.NewObj(0),
 		types.NewList([]types.Value{types.NewObj(0), types.NewStr("rxd"), types.NewStr("added")}),
 		types.NewList([]types.Value{types.NewStr("none"), types.NewStr("none"), types.NewStr("none")}),
 	})
-	if !result.IsError() || result.Error != types.E_INVARG {
-		t.Fatalf("add_verb after conflicted staged delete = %+v, want E_INVARG", result)
+	if result.IsError() || ctx.LiveStoreMutated {
+		t.Fatalf("add_verb = %+v, live mutated = %v, want a staged edit", result, ctx.LiveStoreMutated)
 	}
-	if ctx.LiveStoreMutated {
-		t.Fatal("failed staged-delete flush marked task live-mutated")
+	if errCode := ctx.StoreTxn.Commit(); errCode != types.E_INVARG || !ctx.StoreTxn.ValidationFailed() {
+		t.Fatalf("commit after a conflict = %v, want a validation loss", errCode)
 	}
 	if _, err := store.DirectTxn().FindVerbOnObject(0, "look"); err != nil {
-		t.Fatalf("failed flush deleted staged target: %v", err)
+		t.Fatalf("lost commit deleted staged target: %v", err)
 	}
 	if _, err := store.DirectTxn().FindVerbOnObject(0, "added"); err == nil {
-		t.Fatal("add_verb mutated live store after failed flush")
+		t.Fatal("lost commit published the added verb")
 	}
 }
 

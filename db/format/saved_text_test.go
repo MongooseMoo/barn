@@ -153,10 +153,10 @@ func (w *changingWorld) change() {
 			return code
 		}},
 		{"verb info", func(*store.StoreTxn) types.ErrorCode {
-			return w.s.SetVerbInfoByIndex(id%20, 0, other, 0, []string{name, "other"})
+			return w.s.DirectTxn().SetVerbInfo(id%20, 0, other, 0, name+" other")
 		}},
 		{"verb args", func(*store.StoreTxn) types.ErrorCode {
-			return w.s.SetVerbArgsByIndex(id%20, 0, store.VerbArgs{This: "this", Prep: "none", That: "this"})
+			return w.s.DirectTxn().SetVerbArgs(id%20, 0, store.VerbArgs{This: "this", Prep: "none", That: "this"})
 		}},
 		{"delete verb", func(*store.StoreTxn) types.ErrorCode { return w.s.DeleteVerb(id%20, name) }},
 		{"renumber", func(*store.StoreTxn) types.ErrorCode {

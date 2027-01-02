@@ -223,12 +223,9 @@ func (s *Runtime) runTaskSliceAdmitted(t *Task, scope *admission.Scope, ownsScop
 	slice := taskSlicePool.Get().(*taskSliceExecution)
 	gate := &slice.gate
 	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: t.This, Verb: t.VerbName}, tracked: tl != nil}
-	defer func() {
-		// Later defers release the grant and transaction, detach VM callbacks,
-		// and finish diagnostics before these methods are reused.
-		*slice = taskSliceExecution{beforeEffect: slice.beforeEffect, preempt: slice.preempt, observeSharedWait: slice.observeSharedWait}
-		taskSlicePool.Put(slice)
-	}()
+	// Later defers release the grant and transaction, detach VM callbacks,
+	// and finish diagnostics before the slice is reused.
+	defer slice.reset()
 	// The attempt's shared gate waits, for the timeline; nil (no allocation)
 	// without one.
 	var waits *attemptWaits
