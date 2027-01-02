@@ -164,8 +164,14 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 	if !caseSensitive {
 		options |= pcre2.PCRE2_CASELESS
 	}
+	pattern, inserted := stockPCRE(pattern, options)
 	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
 	if code == nil {
+		for j := len(inserted) - 1; j >= 0; j-- {
+			if uint64(inserted[j]) < offset {
+				offset--
+			}
+		}
 		if rc == pcreLookbehindBranchLen {
 			rc = pcreLookbehindNotFixed
 		}
