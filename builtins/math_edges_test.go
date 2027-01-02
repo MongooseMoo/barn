@@ -146,9 +146,9 @@ func TestMathExpFiniteToTrueOverflow(t *testing.T) {
 	}
 }
 
-// TestAtanUnderflowMatchesToast pins two-argument atan() rows observed on the
-// stock WSL Toast oracle (issue #1210): a nonzero y whose quotient underflows to
-// zero raises E_FLOAT, while subnormal results, a zero y and atan2() do not.
+// On stock WSL Toast only two-argument atan raises E_FLOAT when a nonzero
+// y gives a zero angle (#1210). For negative x an underflowing quotient
+// gives an angle of pi with the sign of y in both builtins (#2733).
 func TestAtanUnderflowMatchesToast(t *testing.T) {
 	ctx := newTestExecution()
 	tests := []struct {
@@ -164,6 +164,10 @@ func TestAtanUnderflowMatchesToast(t *testing.T) {
 		{name: "subnormal result", builtin: builtinAtan, y: 1e-300, x: 1e10, want: "9.99999999999997e-311"},
 		{name: "zero y", builtin: builtinAtan, y: 0, x: 5, want: "0"},
 		{name: "negative x is pi", builtin: builtinAtan, y: 1e-310, x: -1e300, want: "3.14159265358979"},
+		{name: "atan below negative axis", builtin: builtinAtan, y: -1e-300, x: -1e300, want: "-3.14159265358979"},
+		{name: "atan2 below negative axis", builtin: builtinAtan2, y: -1e-300, x: -1e300, want: "-3.14159265358979"},
+		{name: "atan2 above negative axis", builtin: builtinAtan2, y: 1e-300, x: -1e300, want: "3.14159265358979"},
+		{name: "atan2 negative zero y", builtin: builtinAtan2, y: math.Copysign(0, -1), x: -1, want: "-3.14159265358979"},
 		{name: "atan2 ignores underflow", builtin: builtinAtan2, y: 1e-300, x: 1e300, want: "0"},
 	}
 	for _, test := range tests {
