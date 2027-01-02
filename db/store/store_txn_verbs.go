@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -15,18 +16,157 @@ type verbKey struct {
 	id    uint64
 }
 
+// verbWrite is what the transaction changes in one verb. Each part is set only
+// if the transaction wrote it.
 type verbWrite struct {
+	added   bool // the transaction added the verb, so no published image has it
+	hasCode bool
 	code    []string
 	install *types.CodeInstall
+	info    *verbInfo
+	args    *VerbArgs
 }
 
-// verbDelete records the index selected from the transaction's successively
-// mutated private verb list. Commit replays entries in order after validating
-// the original verb-list generation, so two deletes at the same shifted index
+// verbInfo is what set_verb_info sets.
+type verbInfo struct {
+	owner             types.ObjID
+	perms             VerbPerms
+	names, lowerNames []string
+	namesString       string
+}
+
+// apply writes w into verb, which the caller owns. The caller rebuilds the
+// object's verb index when w.info is set.
+func (w *verbWrite) apply(verb *Verb) {
+	if w.hasCode {
+		verb.setCodeCopy(w.code)
+		verb.install = w.install
+	}
+	if w.info != nil {
+		verb.owner, verb.perms = w.info.owner, w.info.perms
+		verb.names, verb.lowerNames, verb.namesString = w.info.names, w.info.lowerNames, w.info.namesString
+	}
+	if w.args != nil {
+		verb.argSpec = *w.args
+	}
+}
+
+// verbListEdit appends added to an object's verb list or, when added is nil,
+// removes the verb at index, selected from the transaction's successively
+// mutated private list. Commit replays the edits in order after validating the
+// original verb-list generation, so two deletes at the same shifted index
 // remove the same definitions the transaction observed without retargeting.
-type verbDelete struct {
+// The transaction's view and the published image hold the added node itself: a
+// later change to it goes to a copy (ownVerbAt).
+type verbListEdit struct {
 	objID types.ObjID
+	added *Verb
 	index int
+}
+
+// apply edits the list; the caller then brings the object's verb index up to
+// date.
+func (e verbListEdit) apply(obj *Object) {
+	if e.added == nil {
+		obj.verbList = slices.Delete(obj.verbList, e.index, e.index+1)
+		return
+	}
+	obj.verbList = append(obj.verbList, e.added)
+}
+
+// editVerbs returns the transaction's private copy of objID for a change that
+// other tasks see as a new generation of its verb list.
+func (tx *StoreTxn) editVerbs(objID types.ObjID) *Object {
+	tx.invalidateResolveCaches()
+	tx.privateVerbShape = true
+	obj := tx.mutableFacets(objID, facetVerbs)
+	obj.verbVersion++ // private generation: invalidates handles resolved before this edit
+	tx.ensureStage().verbShape = true
+	if tx.diag != nil {
+		tx.resourceAccess(ConflictVerbScan, objID, "", true)
+	}
+	return obj
+}
+
+// AddVerb stages verb at the end of objID's own verb list and returns its
+// 1-based position.
+func (tx *StoreTxn) AddVerb(objID types.ObjID, verb Verb) (position int, errCode types.ErrorCode) {
+	if tx.direct {
+		errCode = tx.store.writeNow(func(w *StoreTxn) types.ErrorCode {
+			position, errCode = w.AddVerb(objID, verb)
+			return errCode
+		})
+		return position, errCode
+	}
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return 0, types.E_INVIND
+	}
+	tx.markVerbScan(objID, obj)
+	tx.store.owners.note(verb.owner)
+	added := cloneVerbForReadTxn(&verb)
+	added.id = nextVerbID.Add(1)
+	obj = tx.editVerbs(objID)
+	edit := verbListEdit{objID: objID, added: added}
+	edit.apply(obj)
+	obj.extendVerbIndex()
+	tx.staged.verbEdits = append(tx.staged.verbEdits, edit)
+	lazySet(&tx.staged.verbWrites, verbKey{objID: objID, id: added.id}, verbWrite{added: true})
+	return len(obj.verbList), types.E_NONE
+}
+
+// SetVerbInfo stages the owner, permissions and names of the verb at 0-based
+// index in objID's own verb list. names keeps its spacing.
+func (tx *StoreTxn) SetVerbInfo(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names string) types.ErrorCode {
+	names = strings.Clone(names)
+	return tx.setVerbInfo(objID, index, owner, perms, verbAliases(names), names)
+}
+
+func (tx *StoreTxn) setVerbInfo(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names []string, namesString string) types.ErrorCode {
+	tx.store.owners.note(owner)
+	return tx.stageVerbShape(objID, index, verbWrite{info: &verbInfo{
+		owner: owner, perms: perms, names: names, lowerNames: loweredNames(names), namesString: namesString,
+	}})
+}
+
+// SetVerbArgs stages the argument specification of the verb at 0-based index
+// in objID's own verb list.
+func (tx *StoreTxn) SetVerbArgs(objID types.ObjID, index int, argSpec VerbArgs) types.ErrorCode {
+	return tx.stageVerbShape(objID, index, verbWrite{args: &argSpec})
+}
+
+func (tx *StoreTxn) stageVerbShape(objID types.ObjID, index int, change verbWrite) types.ErrorCode {
+	if tx.direct {
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.stageVerbShape(objID, index, change) })
+	}
+	obj := tx.object(objID)
+	if !validLiveObject(obj) {
+		return types.E_INVIND
+	}
+	tx.markVerbScan(objID, obj)
+	if index < 0 || index >= len(obj.verbList) {
+		return types.E_VERBNF
+	}
+	tx.markVerbRead(objID, obj.verbList[index])
+	obj = tx.editVerbs(objID)
+	verb := ownVerbAt(obj, index)
+	change.apply(verb)
+	if change.info != nil {
+		obj.rebuildVerbIndex()
+	}
+	key := verbKey{objID: objID, id: verb.id}
+	write := tx.staged.verbWrites[key]
+	if change.info != nil {
+		write.info = change.info
+	}
+	if change.args != nil {
+		write.args = change.args
+	}
+	lazySet(&tx.staged.verbWrites, key, write)
+	if tx.diag != nil && len(verb.names) > 0 {
+		tx.resourceAccess(ConflictVerb, objID, verb.names[0], true)
+	}
+	return types.E_NONE
 }
 
 // DeleteResolvedVerb stages deletion of the exact verb selected from this
@@ -40,18 +180,12 @@ func (tx *StoreTxn) DeleteResolvedVerb(resolved ResolvedVerb) types.ErrorCode {
 	if _, errCode := tx.resolvedVerbObject(resolved); errCode != types.E_NONE {
 		return errCode
 	}
-	tx.invalidateResolveCaches()
-	tx.privateVerbShape = true
-	obj := tx.mutableFacets(resolved.objID, facetVerbs)
-	if !validLiveObject(obj) || obj.verbVersion != resolved.listVersion || resolved.index < 0 || resolved.index >= len(obj.verbList) {
-		return types.E_VERBNF
-	}
-	target := obj.verbList[resolved.index]
-	st := tx.ensureStage()
-	delete(st.verbWrites, verbKey{objID: resolved.objID, id: target.id})
-	deleteVerbAtIndex(obj, resolved.index)
-	st.verbDeletes = append(st.verbDeletes, verbDelete{objID: resolved.objID, index: resolved.index})
-	obj.verbVersion++ // private generation: invalidates resolved handles minted before this staged delete
+	obj := tx.editVerbs(resolved.objID)
+	delete(tx.staged.verbWrites, verbKey{objID: resolved.objID, id: obj.verbList[resolved.index].id})
+	edit := verbListEdit{objID: resolved.objID, index: resolved.index}
+	edit.apply(obj)
+	obj.rebuildVerbIndex()
+	tx.staged.verbEdits = append(tx.staged.verbEdits, edit)
 	return types.E_NONE
 }
 
@@ -153,10 +287,10 @@ func (tx *StoreTxn) stageVerbCode(objID types.ObjID, obj *Object, index int, lin
 		tx.resourceAccess(ConflictVerb, objID, verb.names[0], true)
 		tx.resourceAccess(ConflictVerbScan, objID, "", true)
 	}
-	lazySet(&tx.ensureStage().verbWrites, verbKey{objID: objID, id: verb.id}, verbWrite{
-		code:    append([]string(nil), lines...),
-		install: verb.install,
-	})
+	key := verbKey{objID: objID, id: verb.id}
+	write := tx.ensureStage().verbWrites[key]
+	write.hasCode, write.code, write.install = true, append([]string(nil), lines...), verb.install
+	lazySet(&tx.staged.verbWrites, key, write)
 }
 
 func (tx *StoreTxn) FindVerb(objID types.ObjID, verbName string) (VerbView, types.ObjID, error) {

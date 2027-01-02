@@ -49,7 +49,8 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// Builtins that can take the commit gate became Gated, resume and
 	// reset_max_object among them, and every effect outside the store now names
 	// its Boundary.
-	const expected = "0bb510d56d1fab7386ec7bcc070389eb8e53272d33a1d44376d885e9cda564dc"
+	// add_verb, set_verb_info and set_verb_args became Transactional.
+	const expected = "bfe05b28f37a577ad384f5160996f9a98940c7038e934435eea364a4dc7e68bc"
 	type contract struct {
 		Name       string
 		Signature  *Signature

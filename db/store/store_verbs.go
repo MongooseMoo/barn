@@ -122,29 +122,9 @@ func (s *Store) findVerbOnObjectLocked(objID types.ObjID, verbName string) (*Ver
 	return nil, fmt.Errorf("verb not found: %s", verbName)
 }
 
+// AddVerb adds verb to objID at once, for code that runs outside a task.
 func (s *Store) AddVerb(objID types.ObjID, verb Verb) (int, types.ErrorCode) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	obj := s.liveObjectLocked(objID)
-	if obj == nil {
-		return 0, types.E_INVIND
-	}
-	ts := s.bumpClockLocked()
-	// The new image shares the old one's verb list and appends to it. The write
-	// lands past the end of every older image's list, and past the end of a live
-	// list nothing else writes: each other edit of a list first takes a copy.
-	obj = s.republishImageForMutation(obj, cloneObjectNonVerbState(obj), ts)
-	s.pruneObjectHistory(objID, s.historyFloor())
-	s.owners.note(verb.owner)
-	verbPtr := cloneVerbForReadTxn(&verb)
-	verbPtr.id = nextVerbID.Add(1)
-	stampVerb(verbPtr, ts)
-	obj.verbList = append(obj.verbList, verbPtr)
-	obj.extendVerbIndex()
-	stampObjectVerbs(obj, ts)
-	s.noteVerbShapeChanged()
-	return len(obj.verbList), types.E_NONE
+	return s.DirectTxn().AddVerb(objID, verb)
 }
 
 func (s *Store) DeleteVerb(objID types.ObjID, name string) types.ErrorCode {
@@ -214,111 +194,30 @@ func deleteVerbAtIndex(obj *Object, index int) {
 	obj.rebuildVerbIndex()
 }
 
-// definedVerbLocked returns the verb defined on objID itself that name matches,
-// or nil.
-func (s *Store) definedVerbLocked(objID types.ObjID, name string) *Verb {
-	verb, err := s.findVerbOnObjectLocked(objID, name)
-	if err != nil {
-		return nil
-	}
-	return verb
-}
-
-// indexedVerbLocked returns the verb at 0-based index in objID's own verb list,
-// or nil (Toast db_find_indexed_verb, src/db_verbs.cc:701-721).
-func (s *Store) indexedVerbLocked(objID types.ObjID, index int) *Verb {
-	obj := s.liveObjectLocked(objID)
-	if obj == nil || index < 0 || index >= len(obj.verbList) {
-		return nil
-	}
-	return obj.verbList[index]
-}
-
+// SetVerbInfo changes the verb name defines on objID itself at once, for code
+// that runs outside a task.
 func (s *Store) SetVerbInfo(objID types.ObjID, name string, owner types.ObjID, perms VerbPerms, names []string) types.ErrorCode {
-	return s.setVerbInfo(objID, func() *Verb { return s.definedVerbLocked(objID, name) }, owner, perms, names, strings.Join(names, " "))
+	return s.editDefinedVerb(objID, name, func(w *StoreTxn, index int) types.ErrorCode {
+		return w.setVerbInfo(objID, index, owner, perms, slices.Clone(names), strings.Join(names, " "))
+	})
 }
 
-// SetVerbInfoByIndex is SetVerbInfo for the verb at 0-based index in objID's
-// own verb list (an INT verb descriptor).
-func (s *Store) SetVerbInfoByIndex(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names []string) types.ErrorCode {
-	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, names, strings.Join(names, " "))
-}
-
-// SetVerbInfoByIndexWithNamesString preserves spacing for an indexed verb.
-func (s *Store) SetVerbInfoByIndexWithNamesString(objID types.ObjID, index int, owner types.ObjID, perms VerbPerms, names string) types.ErrorCode {
-	names = strings.Clone(names)
-	return s.setVerbInfo(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, owner, perms, verbAliases(names), names)
-}
-
-func (s *Store) setVerbInfo(objID types.ObjID, find func() *Verb, owner types.ObjID, perms VerbPerms, names []string, namesString string) types.ErrorCode {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	obj := s.liveObjectLocked(objID)
-	if obj == nil {
-		return types.E_INVIND
-	}
-	// set_verb_info operates only on a verb DEFINED ON THIS OBJECT, never on an
-	// inherited one (Toast bf_set_verb_info -> find_described_verb ->
-	// db_find_defined_verb; src/verbs.cc:346, src/db_verbs.cc:670). An inherited
-	// verb -> E_VERBNF, leaving the ancestor's verb unchanged.
-	if find() == nil {
-		return types.E_VERBNF
-	}
-
-	ts := s.bumpClockLocked()
-	obj = s.republishForMutation(obj, ts)
-	// Re-resolve verb from the fresh image so we edit the republished node, not the
-	// old (now-immutable) one.
-	verb := find()
-	if verb == nil {
-		return types.E_VERBNF
-	}
-	s.owners.note(owner)
-	verb.owner = owner
-	verb.perms = perms
-	verb.names = append([]string(nil), names...)
-	verb.lowerNames = loweredNames(verb.names)
-	verb.namesString = namesString
-	obj.rebuildVerbIndex()
-	stampVerb(verb, ts)
-	stampObjectVerbs(obj, ts)
-	s.noteVerbShapeChanged()
-	return types.E_NONE
-}
-
+// SetVerbArgs is SetVerbInfo for the argument specification.
 func (s *Store) SetVerbArgs(objID types.ObjID, name string, argSpec VerbArgs) types.ErrorCode {
-	return s.setVerbArgs(objID, func() *Verb { return s.definedVerbLocked(objID, name) }, argSpec)
+	return s.editDefinedVerb(objID, name, func(w *StoreTxn, index int) types.ErrorCode {
+		return w.SetVerbArgs(objID, index, argSpec)
+	})
 }
 
-// SetVerbArgsByIndex is SetVerbArgs for the verb at 0-based index in objID's
-// own verb list (an INT verb descriptor).
-func (s *Store) SetVerbArgsByIndex(objID types.ObjID, index int, argSpec VerbArgs) types.ErrorCode {
-	return s.setVerbArgs(objID, func() *Verb { return s.indexedVerbLocked(objID, index) }, argSpec)
-}
-
-func (s *Store) setVerbArgs(objID types.ObjID, find func() *Verb, argSpec VerbArgs) types.ErrorCode {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.liveObjectLocked(objID) == nil {
-		return types.E_INVIND
-	}
-	// set_verb_args operates only on a verb DEFINED ON THIS OBJECT (Toast
-	// bf_set_verb_args -> find_described_verb -> db_find_defined_verb;
-	// src/verbs.cc:444). Inherited verb -> E_VERBNF, ancestor untouched.
-	verb := find()
-	if verb == nil {
-		return types.E_VERBNF
-	}
-	old := s.liveObjectLocked(objID)
-	ts := s.bumpClockLocked()
-	fresh, selected := buildImageForVerbArgs(old, verb)
-	selected.argSpec = argSpec
-	stampVerb(selected, ts)
-	stampObjectVerbs(fresh, ts)
-	s.republishImageForMutation(old, fresh, ts)
-	s.pruneObjectHistory(old.id, s.historyFloor())
-	s.noteVerbShapeChanged()
-	return types.E_NONE
+func (s *Store) editDefinedVerb(objID types.ObjID, name string, edit func(w *StoreTxn, index int) types.ErrorCode) types.ErrorCode {
+	return s.writeNow(func(w *StoreTxn) types.ErrorCode {
+		if !validLiveObject(w.object(objID)) {
+			return types.E_INVIND
+		}
+		_, index, err := w.findVerbOnObject(objID, name, -1)
+		if err != nil {
+			return types.E_VERBNF
+		}
+		return edit(w, index)
+	})
 }

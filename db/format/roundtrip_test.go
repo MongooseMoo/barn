@@ -170,11 +170,11 @@ func TestVerbNamesStringSurvivesCheckpoint(t *testing.T) {
 		t.Fatalf("replace NaN fixture before checkpoint: %v", errCode)
 	}
 	const names = "first   se*cond  "
-	if errCode := original.SetVerbInfoByIndexWithNamesString(0, 0, 0, store.VerbExecute, names); errCode != types.E_NONE {
+	if errCode := original.DirectTxn().SetVerbInfo(0, 0, 0, store.VerbExecute, names); errCode != types.E_NONE {
 		t.Fatalf("rename verb: %v", errCode)
 	}
 	const trailingCR = "scan\r"
-	if errCode := original.SetVerbInfoByIndexWithNamesString(0, 1, 0, store.VerbRead, trailingCR); errCode != types.E_NONE {
+	if errCode := original.DirectTxn().SetVerbInfo(0, 1, 0, store.VerbRead, trailingCR); errCode != types.E_NONE {
 		t.Fatalf("rename second verb: %v", errCode)
 	}
 	reloaded, err := dumpAndReload(original)
