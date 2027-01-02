@@ -158,24 +158,11 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 		return entry.pcre, entry.err
 	}
 
-	cc := pcre2.NewCompileContext()
-	// The stock oracle uses PCRE2 10.42, before variable lookbehind.
-	cc.SetMaxVarlookbehind(0)
 	if !caseSensitive {
 		options |= pcre2.PCRE2_CASELESS
 	}
-	pattern, inserted := stockPCRE(pattern, options)
-	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
-	if code == nil {
-		for j := len(inserted) - 1; j >= 0; j-- {
-			if uint64(inserted[j]) < offset {
-				offset--
-			}
-		}
-		if rc == pcreLookbehindBranchLen {
-			rc = pcreLookbehindNotFixed
-		}
-		err := &pcreCompileError{rc, offset}
+	pattern, code, err := compileStockPCRE(pattern, options)
+	if err != nil {
 		storeRegexpCacheEntry(key, regexpCacheEntry{err: err})
 		return nil, err
 	}

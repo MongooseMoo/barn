@@ -1,10 +1,6 @@
 package builtins
 
-import (
-	"testing"
-
-	"github.com/MongooseMoo/barn/types"
-)
+import "testing"
 
 func TestStockRepeatGrammar(t *testing.T) {
 	for _, tc := range []struct{ pattern, subject, want string }{
@@ -14,8 +10,7 @@ func TestStockRepeatGrammar(t *testing.T) {
 		{`\Qa{,2}\E`, "a{,2}", "a{,2}"}, {`a\{,2}`, "a{,2}", "a{,2}"},
 		{"[{,2}]", "\\", ""}, {`\x{61}{1,2}`, "aa", "aa"},
 	} {
-		var got types.Value
-		got = pcreMatchList(t, tc.subject, tc.pattern, 0, 0)
+		got := pcreMatchList(t, tc.subject, tc.pattern, 0, 0)
 		if tc.want == "" {
 			if got.Len() != 0 {
 				t.Errorf("%q matched", tc.pattern)

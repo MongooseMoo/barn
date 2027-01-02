@@ -6,12 +6,11 @@ import (
 	"github.com/go-regexp/pcre2"
 )
 
-// stockPCRE translates only syntax whose interpretation changed after
-// PCRE2 10.42. Positions in inserted are offsets in the compiled spelling.
-// The caller keeps the original pattern as the cache key.
-func stockPCRE(pattern string, options uint32) (string, []int) {
-	if !strings.Contains(pattern, "{") {
-		return pattern, nil
+// compileStockPCRE keeps the original spelling for cache keys and errors
+// and returns the compiled spelling for derived search plans.
+func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcreCompileError) {
+	if !strings.ContainsAny(pattern, "{(") {
+		return compilePCRESource(pattern, options, nil)
 	}
 	var out strings.Builder
 	var inserted []int
@@ -109,11 +108,32 @@ func stockPCRE(pattern string, options uint32) (string, []int) {
 			last = i
 		}
 	}
-	if last == 0 {
-		return pattern, nil
+	if last != 0 {
+		out.WriteString(pattern[last:])
+		pattern = out.String()
 	}
-	out.WriteString(pattern[last:])
-	return out.String(), inserted
+	return compilePCRESource(pattern, options, inserted)
+}
+
+// inserted contains positions in the compiled spelling. Map failures
+// back to the caller's byte offsets before caching the diagnostic.
+func compilePCRESource(pattern string, options uint32, inserted []int) (string, *pcre2.Code, *pcreCompileError) {
+	cc := pcre2.NewCompileContext()
+	// Stock PCRE2 10.42 predates variable lookbehind.
+	cc.SetMaxVarlookbehind(0)
+	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
+	if code != nil {
+		return pattern, code, nil
+	}
+	for j := len(inserted) - 1; j >= 0; j-- {
+		if uint64(inserted[j]) < offset {
+			offset--
+		}
+	}
+	if rc == pcreLookbehindBranchLen {
+		rc = pcreLookbehindNotFixed
+	}
+	return "", nil, &pcreCompileError{rc, offset}
 }
 
 // Later versions admit spaces and tabs around counts, or a missing
