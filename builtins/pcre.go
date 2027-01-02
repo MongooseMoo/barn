@@ -463,6 +463,7 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 	var out strings.Builder
 	limit := ctx.Session.maxStringConcatFor(ctx.Context)
 	last := 0
+	literal := len(parts) == 1 && parts[0].group < 0
 	for {
 		if time.Until(deadline) <= 0 {
 			return types.Err(types.E_INVARG)
@@ -478,7 +479,31 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 				return types.Err(types.E_INVARG)
 			}
 		}
-		loc := re.re2.FindStringSubmatchIndex(source[search:])
+		var loc []int
+		var span [2]int
+		switch {
+		case literal && re.re2Run != nil:
+			// This path is admitted only for ASCII subjects. Each
+			// iteration consumes a maximal nonempty run, retaining
+			// the loop's deadline and output checks.
+			run := re.re2Run
+			start := search
+			for start < len(source) && !run[source[start]] {
+				start++
+			}
+			if start < len(source) {
+				end := start + 1
+				for end < len(source) && run[source[end]] {
+					end++
+				}
+				span = [2]int{start - search, end - search}
+				loc = span[:]
+			}
+		case literal:
+			loc = re.re2.FindStringIndex(source[search:])
+		default:
+			loc = re.re2.FindStringSubmatchIndex(source[search:])
+		}
 		if loc == nil {
 			break
 		}
@@ -489,7 +514,11 @@ func pcreReplaceRE2(ctx *Execution, re *pcrePattern, source string, parts []pcrs
 			growPcreOutput(&out, len(source), limit)
 		}
 		out.WriteString(source[last : search+loc[0]])
-		writePcrsParts(&out, parts, source, loc, search)
+		if literal {
+			out.WriteString(parts[0].text)
+		} else {
+			writePcrsParts(&out, parts, source, loc, search)
+		}
 		if limit > 0 && out.Len() > limit {
 			return ctx.spaceResult()
 		}

@@ -87,6 +87,7 @@ type pcrePattern struct {
 	re2Contextual   bool
 	re2Dollar       bool
 	re2Nullable     bool
+	re2Run          *[128]bool // greedy runs of one class, on ASCII subjects
 	re2Prefix       pcreLiteral
 	re2Literals     []pcreLiteral
 	prefilter       *regexp.Regexp
