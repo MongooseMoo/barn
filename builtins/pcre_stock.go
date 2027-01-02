@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"regexp/syntax"
 	"strings"
 
 	"github.com/go-regexp/pcre2"
@@ -132,7 +133,7 @@ func stockReferenceError(pattern string, start int, kind byte) *pcreCompileError
 	if start == len(pattern) {
 		return nil
 	}
-	numeric := kind == 'g' && (pattern[start] >= '0' && pattern[start] <= '9' || pattern[start] == '+' || pattern[start] == '-')
+	numeric := kind == 'g' && (isDigitByte(pattern[start]) || pattern[start] == '+' || pattern[start] == '-')
 	for i := start; i < len(pattern); i++ {
 		c := pattern[i]
 		if c == ' ' || c == '\t' {
@@ -147,10 +148,7 @@ func stockReferenceError(pattern string, start int, kind byte) *pcreCompileError
 		if i == start && numeric && (c == '-' || c == '+') {
 			continue
 		}
-		if c >= '0' && c <= '9' {
-			continue
-		}
-		if numeric || !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 128) {
+		if numeric && !isDigitByte(c) || c < 128 && !syntax.IsWordChar(rune(c)) {
 			break
 		}
 	}
