@@ -1317,6 +1317,11 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 // and a reachable backreference admits the terminating zero byte. Project
 // these extended constructs to RE2 only for that analysis.
 func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (string, bool, error) {
+	return translateMOOForSearch(pattern, caseSensitive, firstBytesOnly, false)
+}
+
+func translateMOOForSearch(pattern string, caseSensitive, firstBytesOnly, reverse bool) (string, bool, error) {
+	topAlternative := false
 	result := make([]byte, 0, len(pattern))
 	extended := false
 	beginning := true // start of pattern, group, or alternative
@@ -1476,6 +1481,9 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 				result = append(result, ')')
 			case '|': // alternation
 				result = append(result, '|')
+				if len(groupStarts) == 0 {
+					topAlternative = true
+				}
 			case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 				extended = true
 				maxReference = max(maxReference, int(c-'0'))
@@ -1512,6 +1520,13 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 		}
 	}
 	translated := string(result)
+	// A leading buffer assertion constrains the initial search offset,
+	// which is the end in reverse. A top-level branch or repetition
+	// puts a jump before that assertion in the stock program.
+	if reverse && !topAlternative && strings.HasPrefix(translated, `\A`) &&
+		(len(translated) == 2 || !strings.ContainsRune("*+?", rune(translated[2]))) {
+		translated = `\z` + translated
+	}
 	if maxReference > captures {
 		// Toast compiles references to undefined registers successfully.
 		// Define them in an unreachable branch so the engine does likewise

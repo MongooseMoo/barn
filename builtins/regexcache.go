@@ -440,7 +440,7 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 }
 
 func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheEntry {
-	pat, extended, err := translateMOOPattern(pattern, caseSensitive)
+	pat, extended, err := translateMOOForSearch(pattern, caseSensitive, false, true)
 	if err != nil {
 		return regexpCacheEntry{err: err}
 	}
