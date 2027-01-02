@@ -46,12 +46,16 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// operations do not prematurely publish a prefix.
 	// background_test takes 0 to 2 arguments, as Toast registers it, and has
 	// Toast's own message for a wrong count.
-	const expected = "daa42a4000ec665083cd2e856c1e0fffb7e702bade6501c23c299baa904c4965"
+	// Builtins that can take the commit gate became Gated, resume and
+	// reset_max_object among them, and every effect outside the store now names
+	// its Boundary.
+	const expected = "0bb510d56d1fab7386ec7bcc070389eb8e53272d33a1d44376d885e9cda564dc"
 	type contract struct {
 		Name       string
 		Signature  *Signature
 		Visibility Visibility
 		Effect     EffectPolicy
+		Boundary   Boundary
 		LineSync   bool
 		Capability uint64
 	}
@@ -64,7 +68,7 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 		if len(sig.Alternatives) == 0 {
 			sig.Alternatives = nil
 		}
-		contracts = append(contracts, contract{d.Name, &sig, d.Visibility, d.Effect, d.LineSync, uint64(d.Capability)})
+		contracts = append(contracts, contract{d.Name, &sig, d.Visibility, d.Effect, d.Boundary, d.LineSync, uint64(d.Capability)})
 	}
 	data, err := json.Marshal(contracts)
 	if err != nil {

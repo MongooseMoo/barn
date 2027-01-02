@@ -23,14 +23,34 @@ func markLiveStoreMutated(ctx *Execution) {
 	readTxn(ctx).MarkLiveMutated()
 }
 
-// beginIrreversible must precede a builtin's first act that a whole-task re-run
-// could not undo: an irreversible external effect or a direct live-store
-// mutation. It reports whether the act may proceed. False means the runtime is
-// abandoning this attempt at its irreversible-effect boundary (see
-// task.Context.BeforeIrreversibleEffect) and the builtin returns
-// abortedAttempt() having done nothing. builtin names the builtin crossing the
-// boundary, for the runtime's commit gate accounting.
+// markIrreversible records an effect outside the store that a re-run would repeat.
+func markIrreversible(ctx *Execution) {
+	if ctx != nil && ctx.Context != nil {
+		ctx.IrreversibleSideEffect = true
+	}
+}
+
+// beginIrreversible must precede a builtin's first effect outside the store
+// that a whole-task re-run could not undo. It crosses the boundary as the
+// builtin's descriptor declares (Descriptor.Boundary), marks the attempt and
+// reports whether the act may proceed. False means the runtime is abandoning
+// this attempt (see task.Context.BeforeIrreversibleEffect) and the builtin
+// returns abortedAttempt() having done nothing. builtin names the builtin
+// crossing the boundary, for that lookup and the commit gate accounting.
 func beginIrreversible(ctx *Execution, builtin string) bool {
+	if !crossBoundary(ctx, builtin) {
+		return false
+	}
+	markIrreversible(ctx)
+	return true
+}
+
+// enterGate takes the commit gate for a builtin that acts on the store only but
+// cannot stage its work. It reports whether the act may proceed, as
+// beginIrreversible does.
+func enterGate(ctx *Execution, builtin string) bool { return crossBoundary(ctx, builtin) }
+
+func crossBoundary(ctx *Execution, builtin string) bool {
 	if ctx == nil || ctx.Context == nil {
 		return true
 	}
@@ -43,16 +63,9 @@ func beginIrreversible(ctx *Execution, builtin string) bool {
 	if tc.IrreversibleSideEffect || tc.LiveStoreMutated || tc.BeforeIrreversibleEffect == nil {
 		return true // the boundary is behind us, or this context has no retry to protect
 	}
-	if ctx.ExternalIO != nil && ctx.CanSuspend {
-		switch builtin {
-		case "sqlite_query", "sqlite_execute", "sqlite_open", "sqlite_close", "sqlite_limit", "sqlite_interrupt",
-			"file_open", "file_close", "file_read", "file_readline", "file_readlines", "file_write", "file_writeline",
-			"file_writelines", "file_flush", "file_seek", "file_remove", "file_rename", "file_mkdir", "file_rmdir",
-			"file_chmod", "file_count_lines", "file_grep", "exec", "curl", "read", "read_http", "open_network_connection",
-			"listen", "unlisten", "connection_name_lookup", "wasm_load", "wasm_unload":
-			ctx.SplitIO = ctx.ExternalIO.BeginExternalIO(builtin)
-			return ctx.SplitIO
-		}
+	if ctx.ExternalIO != nil && ctx.CanSuspend && ctx.Registry.splitsSlice(builtin) {
+		ctx.SplitIO = ctx.ExternalIO.BeginExternalIO(builtin)
+		return ctx.SplitIO
 	}
 	return !tc.BeforeIrreversibleEffect(builtin)
 }
@@ -67,7 +80,7 @@ func abortedAttempt() types.Result {
 // irreversible-effect boundary, then flush staged topology to live. When ok is
 // false the builtin returns res as is. builtin names the calling builtin.
 func beforeCoarse(ctx *Execution, builtin string) (res types.Result, ok bool) {
-	if !beginIrreversible(ctx, builtin) {
+	if !enterGate(ctx, builtin) {
 		return abortedAttempt(), false
 	}
 	// Standalone hooks and tasks that cannot retry keep their transaction

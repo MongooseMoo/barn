@@ -188,7 +188,7 @@ func nativeProgramBytes(source []string, loadedVersion int) int {
 
 func objectsMiscDescriptors() []Descriptor {
 	return []Descriptor{
-		function("renumber", Ambient, builtinRenumber, 1, 1, 1),
+		function("renumber", Ambient, builtinRenumber, 1, 1, 1).gated(),
 		function("new_waif", Ambient, builtinNewWaif, 0, 0),
 		function("object_bytes", Ambient, builtinObjectBytes, 1, 1, -1).repeatable(),
 	}

@@ -683,7 +683,7 @@ func mathDescriptors() []Descriptor {
 		function("max", Pure, builtinMax, 1, -1, -2).frameless(),
 		function("random", Ambient, builtinRandom, 0, 2, 0, 0).repeatable(),
 		function("frandom", Ambient, builtinFrandom, 1, 3, 9, 9, 0).repeatable(),
-		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible),
+		function("reseed_random", Ambient, builtinReseedRandom, 0, 0).withEffect(Irreversible, HoldGate),
 		function("sqrt", Ambient, builtinSqrt, 1, 1, 9).promotedFloat().memoized(),
 		function("sin", Ambient, builtinSin, 1, 1, 9).promotedFloat().memoized(),
 		function("cos", Ambient, builtinCos, 1, 1, 9).promotedFloat().memoized(),

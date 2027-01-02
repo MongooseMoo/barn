@@ -90,7 +90,7 @@ func TestElleRecorderDiscardsRetryAndSplitsIrreversiblePublication(t *testing.T)
 	bump, calls := bumpReadValueLiveOnce(t, store)
 	var effect builtins.BuiltinFunc = func(*builtins.Execution, []types.Value) types.Result { return types.Ok(types.None) }
 	slot := testBuiltinSlot("elle_effect", 0, 0, nil, &effect)
-	slot.Effect = builtins.Irreversible
+	slot.Effect, slot.Boundary = builtins.Irreversible, builtins.HoldGate
 	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.Options{}, 2,
 		testBuiltinSlot("elle_observe", 3, 3, []int64{2, 2, -1}, &observe), bump, slot)
 	defer rt.Stop()

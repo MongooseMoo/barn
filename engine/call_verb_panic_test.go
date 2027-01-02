@@ -50,7 +50,7 @@ func TestStandaloneHookPanicDiscardsSpeculativeForksAndEffects(t *testing.T) {
 				return types.Ok(types.NewInt(0))
 			})
 			renewal := testBuiltinSlot("renew_hook_transaction", 0, 0, nil, &boundary)
-			renewal.Effect = builtins.Irreversible
+			renewal.Effect, renewal.Boundary = builtins.Irreversible, builtins.HoldGate
 			var panicked bool
 			abort := builtins.BuiltinFunc(func(*builtins.Execution, []types.Value) types.Result {
 				panicked = true

@@ -69,7 +69,7 @@ func TestLagCountsTimeBlockedInBuiltin(t *testing.T) {
 		return types.Ok(types.NewInt(0))
 	}
 	slot := testBuiltinSlot("file_close", 1, 1, []int64{0}, &block)
-	slot.Effect = builtins.Irreversible
+	slot.Effect, slot.Boundary = builtins.Irreversible, builtins.HoldGate
 	rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.DefaultOptions(), 2, slot)
 	defer rt.Stop()
 	admissionVerb(t, store, "handle_lagging_task", `#0.log = {@#0.log, args[2] >= 0.1};`)

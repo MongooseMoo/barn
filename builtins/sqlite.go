@@ -217,7 +217,6 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 		if !beginIrreversible(ctx, builtin) {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 	}
 	operation := func() types.Result {
 		result, _, _ := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, false, writer)
@@ -774,7 +773,6 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 		if !beginIrreversible(ctx, "sqlite_close") {
 			return abortedAttempt()
 		}
-		ctx.IrreversibleSideEffect = true
 	}
 	return closeHandle()
 }

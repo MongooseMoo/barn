@@ -61,7 +61,7 @@ func TestSplitIO(t *testing.T) {
 				return types.Ok(types.NewInt(42))
 			}
 			slot := testBuiltinSlot("file_close", 1, 1, []int64{0}, &effect)
-			slot.Effect = builtins.Irreversible
+			slot.Effect, slot.Boundary = builtins.Irreversible, builtins.SplitSlice
 			bump, calls := bumpReadValueLiveOnce(t, store)
 			rt := newTestRuntimeWithWorkersAndBuiltins(t, store, config.DefaultOptions(), 4, slot, bump, testBuiltinSlot("defer_event", 1, 1, []int64{2}, &deferEvent))
 			rtask := NewTaskFull(96100, 0, compileTestProgram(t, rt.registry, `

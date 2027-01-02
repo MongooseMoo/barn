@@ -24,7 +24,6 @@ func builtinRunGC(ctx *Execution, args []types.Value) types.Result {
 				aborted = true
 				return false
 			}
-			ctx.IrreversibleSideEffect = true
 			return true
 		})
 		if aborted {
@@ -66,7 +65,7 @@ func builtinGCStats(ctx *Execution, args []types.Value) types.Result {
 
 func gcDescriptors() []Descriptor {
 	return []Descriptor{
-		function("run_gc", Ambient, builtinRunGC, 0, 0).withEffect(ImplementationOwned),
+		function("run_gc", Ambient, builtinRunGC, 0, 0).withEffect(ImplementationOwned, HoldGate),
 		function("gc_stats", Ambient, builtinGCStats, 0, 0),
 	}
 }

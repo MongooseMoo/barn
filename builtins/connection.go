@@ -59,7 +59,6 @@ func beginReading(ctx *Execution, builtin string) bool {
 		return false
 	}
 	if ctx.Context != nil {
-		ctx.IrreversibleSideEffect = true
 		// The reader observes force_input, flush_input and option writes that
 		// precede it in the same slice. A connection that the slice boots stays
 		// its until it ends: Toast's main loop closes it after that.
@@ -438,7 +437,6 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	if !beginIrreversible(ctx, "listen") {
 		return abortedAttempt()
 	}
-	ctx.IrreversibleSideEffect = true
 	desc, err := cm.AddListener(spec)
 	if err != nil {
 		var socketError *net.OpError
@@ -649,13 +647,13 @@ func outboundConnectTimeout(ctx *Execution) time.Duration {
 
 func connectionDescriptors() []Descriptor {
 	return []Descriptor{
-		function("listen", Ambient, builtinListen, 2, 3, 1, -1, 10).withEffect(ImplementationOwned).withCapability(config.Network),
-		function("unlisten", Ambient, builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible).withCapability(config.Network),
+		function("listen", Ambient, builtinListen, 2, 3, 1, -1, 10).withEffect(ImplementationOwned, SplitSlice).withCapability(config.Network),
+		function("unlisten", Ambient, builtinUnlisten, 1, 2, -1, -1).withEffect(Irreversible, SplitSlice).withCapability(config.Network),
 		function("connection_options", Ambient, builtinConnectionOptions, 1, 2, 1, 2),
-		function("open_network_connection", Ambient, builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible).withCapability(config.Network),
-		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1).withEffect(Transactional),
-		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1).withEffect(Transactional),
-		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned),
+		function("open_network_connection", Ambient, builtinOpenNetworkConnection, 2, 3, 2, 0, 10).withEffect(Irreversible, SplitSlice).withCapability(config.Network),
+		function("flush_input", Ambient, builtinFlushInput, 1, 2, 1, -1),
+		function("force_input", Ambient, builtinForceInput, 2, 3, 1, 2, -1),
+		function("read", Ambient, builtinRead, 0, 2, 1, -1).withEffect(ImplementationOwned, SplitSlice),
 		function("buffered_output_length", Ambient, builtinBufferedOutputLength, 0, 1, 1).repeatable(),
 		function("output_delimiters", Ambient, builtinOutputDelimiters, 1, 1, 1),
 	}

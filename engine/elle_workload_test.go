@@ -364,7 +364,7 @@ func TestElleIsolationHistories(t *testing.T) {
 		var observe builtins.BuiltinFunc = recorder.observe
 		var effect builtins.BuiltinFunc = func(*builtins.Execution, []types.Value) types.Result { return types.Ok(types.NewInt(0)) }
 		effectSlot := testBuiltinSlot("elle_effect", 0, 0, nil, &effect)
-		effectSlot.Effect = builtins.Irreversible
+		effectSlot.Effect, effectSlot.Boundary = builtins.Irreversible, builtins.HoldGate
 		hotReady, hotCommitted := make(chan struct{}), make(chan struct{})
 		var hotWait builtins.BuiltinFunc = func(_ *builtins.Execution, _ []types.Value) types.Result {
 			close(hotReady)

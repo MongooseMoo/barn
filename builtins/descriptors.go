@@ -17,15 +17,44 @@ const (
 	Hidden
 )
 
-// EffectPolicy describes who owns the irreversible-effect boundary.
+// EffectPolicy says whether a builtin can cross the irreversible-effect
+// boundary, and who crosses it.
 type EffectPolicy uint8
 
 const (
+	// Transactional calls do all their work in the task's transaction or after
+	// its commit, so a lost attempt can always run again.
 	Transactional EffectPolicy = iota + 1
+	// Irreversible calls cross the boundary in dispatch, before the
+	// implementation runs.
 	Irreversible
-	CommitGateReentrant
+	// Gated calls act on the database only, but some of them cannot stage
+	// that work: they take the commit gate (beforeCoarse, enterGate) and keep
+	// it until the slice commits.
+	Gated
+	// ImplementationOwned calls cross the boundary themselves, after the
+	// checks that can refuse the call.
 	ImplementationOwned
 )
+
+// Boundary says what crossing the irreversible-effect boundary does to the
+// task's slice. Every Irreversible and ImplementationOwned descriptor names
+// one, and no other descriptor has one.
+type Boundary uint8
+
+const (
+	// SplitSlice commits the slice's work so far, runs the operation with no
+	// snapshot or gate held, and continues in a new slice. Where the VM cannot
+	// be checkpointed the call holds the gate instead.
+	SplitSlice Boundary = iota + 1
+	// HoldGate takes the exclusive commit gate until the slice commits, so no
+	// other task can commit meanwhile. It is for operations that belong to
+	// the slice, or that end at once.
+	HoldGate
+)
+
+// external reports whether the builtin acts on something outside the store.
+func (e EffectPolicy) external() bool { return e == Irreversible || e == ImplementationOwned }
 
 // Determinism describes the inputs needed to reproduce a builtin's result.
 type Determinism uint8
@@ -91,6 +120,7 @@ type Descriptor struct {
 	Signature      *Signature
 	Visibility     Visibility
 	Effect         EffectPolicy
+	Boundary       Boundary
 	Determinism    Determinism
 	LineSync       bool
 	// Repeatable marks a call that only reads: making it again, or making it
@@ -120,7 +150,11 @@ func function(name string, determinism Determinism, fn BuiltinFunc, minArgs, max
 		Visibility: Public, Effect: Transactional, Determinism: determinism, Capability: config.Core}
 }
 
-func (d Descriptor) withEffect(effect EffectPolicy) Descriptor { d.Effect = effect; return d }
+func (d Descriptor) gated() Descriptor { d.Effect = Gated; return d }
+func (d Descriptor) withEffect(effect EffectPolicy, boundary Boundary) Descriptor {
+	d.Effect, d.Boundary = effect, boundary
+	return d
+}
 func (d Descriptor) withCapability(capability config.Capabilities) Descriptor {
 	d.Capability = capability
 	return d
@@ -174,6 +208,9 @@ func (d Descriptor) validate() error {
 	}
 	if d.Effect < Transactional || d.Effect > ImplementationOwned {
 		return bad("invalid effect policy")
+	}
+	if d.Effect.external() != (d.Boundary == SplitSlice || d.Boundary == HoldGate) {
+		return bad("an effect outside the store, and only that, names its boundary")
 	}
 	if d.Determinism < Pure || d.Determinism > Ambient {
 		return bad("invalid determinism")
