@@ -44,6 +44,7 @@ type replayBundle struct {
 	ProtectWaifSlots                 bool
 	RespondToWaifs                   bool
 	JSONDiagnostics                  bool
+	OfflineURLCoding                 bool
 	Capabilities                     config.Capabilities
 	Options                          task.PendingServerOptions
 	Images                           []dbstore.ReplayImage
@@ -152,8 +153,8 @@ func (s *Runtime) captureReplay(t *Task, ctx *task.Context, capture *replayAttem
 			Version: replayVersion, Revision: info.Revision, GoVersion: info.GoVersion, Start: *t.replayStart,
 			PromoteNumbers: s.options.PromoteNumbers, ValidIncarnation: s.options.ValidIncarnation,
 			ProtectWaifSlots: s.options.ProtectWaifSlots, RespondToWaifs: s.options.RespondToWaifs,
-			JSONDiagnostics: s.options.JSONDiagnostics,
-			Capabilities:    s.options.Capabilities(), Options: capture.options.Snapshot(),
+			JSONDiagnostics: s.options.JSONDiagnostics, OfflineURLCoding: s.options.OfflineURLCoding,
+			Capabilities: s.options.Capabilities(), Options: capture.options.Snapshot(),
 			Images: images, Ambient: capture.tape.Calls, Error: result.Error,
 			Traceback: replayTraceback(result), Ticks: ticks,
 			Frames: replayFrames(result.CallStack),
@@ -283,6 +284,7 @@ func Replay(input io.Reader) error {
 		ProtectWaifSlots:    bundle.ProtectWaifSlots,
 		RespondToWaifs:      bundle.RespondToWaifs,
 		JSONDiagnostics:     bundle.JSONDiagnostics,
+		OfflineURLCoding:    bundle.OfflineURLCoding,
 		BuiltinCapabilities: &bundle.Capabilities,
 	}
 	runtime := NewRuntimeWithOptions(world, options)

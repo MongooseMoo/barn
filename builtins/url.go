@@ -11,8 +11,13 @@ import (
 // curl_easy_escape returns in the libcurl 7.88 of the stock oracle.
 const curlEscapeLimit = 24_000_000
 
+// urlCodingAllowed is the outbound check of curl.cc, which Mongoose's fork lacks.
+func urlCodingAllowed(ctx *Execution) bool {
+	return ctx.RuntimeOptions.OutboundNetwork || ctx.RuntimeOptions.OfflineURLCoding
+}
+
 func builtinUrlEncode(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.RuntimeOptions.OutboundNetwork {
+	if !urlCodingAllowed(ctx) {
 		return outboundDisabled()
 	}
 	s := args[0].Str()
@@ -41,7 +46,7 @@ func builtinUrlEncode(ctx *Execution, args []types.Value) types.Result {
 }
 
 func builtinUrlDecode(ctx *Execution, args []types.Value) types.Result {
-	if !ctx.RuntimeOptions.OutboundNetwork {
+	if !urlCodingAllowed(ctx) {
 		return outboundDisabled()
 	}
 	return types.Ok(types.NewStr(toastURLDecode(args[0].Str())))

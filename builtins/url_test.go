@@ -8,7 +8,7 @@ import (
 )
 
 // Toast's url_encode() and url_decode() call libcurl, so curl.cc refuses them
-// while outbound networking is off.
+// while outbound networking is off. Mongoose's fork has no such check.
 func TestURLBuiltinsNeedOutboundNetwork(t *testing.T) {
 	for builtin, want := range map[string]string{"url_encode": "a%2520b", "url_decode": "a b"} {
 		ctx := newTestExecution()
@@ -18,9 +18,12 @@ func TestURLBuiltinsNeedOutboundNetwork(t *testing.T) {
 		if result.Error != types.E_PERM || result.Val.String() != `{E_PERM, "Outbound network connections are disabled.", 0}` {
 			t.Errorf("%s with networking off = %+v, want E_PERM", builtin, result)
 		}
-		ctx.RuntimeOptions.OutboundNetwork = true
-		if result := admitTestBuiltin(builtin, ctx, args); !result.IsNormal() || result.Val.Str() != want {
-			t.Errorf("%s = %+v, want %q", builtin, result, want)
+		for _, allow := range []*bool{&ctx.RuntimeOptions.OutboundNetwork, &ctx.RuntimeOptions.OfflineURLCoding} {
+			*allow = true
+			if result := admitTestBuiltin(builtin, ctx, args); !result.IsNormal() || result.Val.Str() != want {
+				t.Errorf("%s = %+v, want %q", builtin, result, want)
+			}
+			*allow = false
 		}
 	}
 }
