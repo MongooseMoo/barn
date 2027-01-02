@@ -92,7 +92,7 @@ The checks are made in this order:
 The first element of the result is the program's exit status, 0 to 255.
 
 - A program killed by a signal also gives 0: the signal is not reported.
-- A file that exists but cannot be executed is not a MOO error. The result is `{255, "", "execve: Permission denied~0A"}`, or `{255, "", "execve: Exec format error~0A"}` for a script without a `#!` line.
+- A file that exists but cannot be executed is not a MOO error. The result is `{255, "", "execve: Permission denied~0A"}`, or `{255, "", "execve: Exec format error~0A"}` for a script without a `#!` line. A server started with `--log` has closed its standard error, so both give `{255, "", ""}`.
 
 ---
 
