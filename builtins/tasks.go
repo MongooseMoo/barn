@@ -694,7 +694,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		}
 		// So does an object without a connection that has input waiting.
 		if observer, ok := hostOf(ctx).InputForcer.(offlineInputObserver); ok {
-			for _, p := range observer.OfflineInputPlayers() {
+			for _, p := range observer.OfflineInputPlayers(runningTaskID(ctx)) {
 				add(p)
 			}
 		}
@@ -742,7 +742,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 	var lastInputTaskID, inputBytes int64
 	usage := int64(-1)
-	offline := false
+	connected, offline := conn != nil, false
 	var handler types.ObjID
 	var suspended, holdInput, disableOOB bool
 	if conn == nil {
@@ -750,6 +750,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		info, offline = offlineInput(ctx, target)
 		inputBytes, usage, lastInputTaskID = info.Bytes, info.Usage, info.LastInputTaskID
 		handler, holdInput, disableOOB = info.Handler, info.HoldInput, info.DisableOOB
+		connected = info.Connected
 	}
 	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
@@ -791,7 +792,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewMap([][2]types.Value{
 		{types.NewStr("player"), types.NewObj(target)},
 		{types.NewStr("handler"), types.NewObj(handler)},
-		{types.NewStr("connected"), types.NewBool(conn != nil)},
+		{types.NewStr("connected"), types.NewBool(connected)},
 		{types.NewStr("total_input_length"), types.NewInt(inputBytes)},
 		{types.NewStr("last_input_task_id"), types.NewInt(lastInputTaskID)},
 		{types.NewStr("input_suspended"), types.NewBool(suspended)},

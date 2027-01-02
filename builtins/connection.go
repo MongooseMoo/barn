@@ -42,7 +42,7 @@ func findReadSource(ctx *Execution, player types.ObjID) (source readSource, foun
 		return source, true
 	}
 	info, offline := offlineInput(ctx, player)
-	source.lastInputTaskID, source.offline = info.LastInputTaskID, offline
+	source.lastInputTaskID, source.offline = info.LastInputTaskID, offline && !info.Connected
 	return source, offline
 }
 
