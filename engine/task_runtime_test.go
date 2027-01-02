@@ -214,8 +214,28 @@ func TestIndefiniteSuspendNotAutoWokenThenResumeRuns(t *testing.T) {
 	}
 }
 
+func TestReadStdinRequiresWizard(t *testing.T) {
+	s := NewRuntime(checkpointTaskOrderStore(t))
+	t.Cleanup(s.Stop)
+	reader, writer := io.Pipe()
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	configureTestHost(s.session, func(host *builtins.Host) { host.ProcessStdin = builtins.NewProcessStdin(reader) })
+	for _, call := range []string{"read_stdin()", `call_function("read_stdin")`} {
+		program := compileTestProgram(t, s.registry, "return `"+call+" ! ANY';")
+		id := s.CreateForegroundTask(2, program)
+		tk := s.GetTask(id)
+		s.ProcessReadyTasks()
+		if tk.Result.Flow != types.FlowReturn || tk.Result.Val.Type() != types.TYPE_ERR || tk.Result.Val.ErrCode() != types.E_PERM {
+			t.Fatalf("%s as programmer: state %v, result %+v, want E_PERM", call, tk.GetState(), tk.Result)
+		}
+	}
+}
+
 func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
-	store := dbstore.NewStore()
+	store := checkpointTaskOrderStore(t)
 	s := NewRuntime(store)
 	t.Cleanup(s.Stop)
 
@@ -231,7 +251,7 @@ func TestReadStdinErrorResumesAsLiteralValue(t *testing.T) {
 		t.Fatalf("compile failed: %v", diagnostics)
 	}
 
-	taskID := s.CreateForegroundTask(types.ObjNothing, program)
+	taskID := s.CreateForegroundTask(3, program)
 	t.Cleanup(func() {
 		s.taskManager.RemoveTask(taskID)
 		s.mu.Lock()
