@@ -123,9 +123,9 @@ type queueInputObserver interface {
 }
 
 type offlineInputObserver interface {
-	OfflineInputInfo(player types.ObjID) (info OfflineInput, ok bool)
+	OfflineInputInfo(player types.ObjID, taskID int64) (info OfflineInput, ok bool)
 	// OfflineInputPlayers lists the players OfflineInputInfo has a queue for.
-	OfflineInputPlayers() []types.ObjID
+	OfflineInputPlayers(taskID int64) []types.ObjID
 }
 
 // OfflineInput describes the input queue of a player without a connection.
@@ -134,11 +134,20 @@ type OfflineInput struct {
 	Handler               types.ObjID
 	LastInputTaskID       int64
 	HoldInput, DisableOOB bool
+	// Connected is true for the task that runs the disconnect hook.
+	Connected bool
+}
+
+func runningTaskID(ctx *Execution) int64 {
+	if ctx.Task == nil {
+		return 0
+	}
+	return ctx.Task.ID
 }
 
 func offlineInput(ctx *Execution, player types.ObjID) (info OfflineInput, ok bool) {
 	if observer, observes := hostOf(ctx).InputForcer.(offlineInputObserver); observes {
-		return observer.OfflineInputInfo(player)
+		return observer.OfflineInputInfo(player, runningTaskID(ctx))
 	}
 	return OfflineInput{Usage: -1}, false
 }

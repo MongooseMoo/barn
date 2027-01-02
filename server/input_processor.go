@@ -1266,10 +1266,13 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	// A connection that has not logged in goes by its negative number.
 	player := conn.inputPlayer()
 	handler := conn.ListenerObject()
+	var queue *offlineQueue
 	if cm.GetConnection(player) == conn {
 		// The lines are the player's before the connection stops being it, so
 		// that a task finds them on one or the other.
-		defer p.keepLinesOffline(conn, player)()
+		var run func()
+		queue, run = p.keepLinesOffline(conn, player)
+		defer run()
 	}
 
 	cm.mu.Lock()
@@ -1295,7 +1298,11 @@ func (p *InputProcessor) processDisconnect(input command.InputEvent) {
 	trace.Connection("DISCONNECT", conn.ID, player)
 
 	if hook := conn.getDisconnectHook(); hook != "" {
-		p.callUserHook(handler, hook, player)
+		_, _ = p.runtime.RunServerVerbTaskWithArgstr(handler, hook, []types.Value{types.NewObj(player)}, player, "",
+			func(taskID int64) { p.connectedForHook(player, queue, taskID) })
+		p.offlineMu.Lock()
+		p.offlineQueueLocked(player) // drops a queue that only the hook had
+		p.offlineMu.Unlock()
 	}
 
 	// Like Toast, the connection's running, forked and suspended tasks keep
