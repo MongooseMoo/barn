@@ -116,11 +116,14 @@ func (p *pcrePattern) MatchString(s string) bool {
 	return rc >= 0
 }
 
+// pcreFullLimit is the match limit of Toast's init_global_match_context.
+const pcreFullLimit = 10_000_000
+
 // As in Toast's init_global_match_context, limits apply to each search.
 // Only the context and compiled code are shared. Match data is per invocation.
 var pcreMatchContext = func() *pcre2.MatchContext {
 	ctx := pcre2.NewMatchContext()
-	ctx.SetMatchLimit(10_000_000)
+	ctx.SetMatchLimit(pcreFullLimit)
 	ctx.SetDepthLimit(10_000)
 	return ctx
 }()

@@ -388,6 +388,38 @@ func pcreFuzzBothForms(t *testing.T, pattern, subject string, caseMatters, findA
 	pcreSameResult(t, pattern, subject, caseMatters, findAll, got, want)
 }
 
+func TestPcreStopsASlowStart(t *testing.T) {
+	// Issue #2620: one start of this pattern backtracks for forty seconds
+	// before it reaches the full match limit, and the deadline was checked
+	// only between starts, so the fuzzer killed the input after ten seconds.
+	// The limit now rises in steps, with the deadline checked between them.
+	const pattern = "(\x10\x10\x10\x10 {  ,776}?,||||||||776}?N+,6}?N+){  ,776}?N,b"
+	const subject = "a\xeb\xf7\x80\x00d\x00\xebb"
+	re, err := cachedPCREPattern(pattern, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Time one start under the 64000 limit. A search stops at most one
+	// fourfold step past its deadline, and the full limit is 156 times this
+	// one, so the bound holds under the race detector too.
+	step := pcreSteppedContexts[2]
+	stepBegun := time.Now()
+	if rc := pcre2.Match(re.code, []byte(subject), 0, pcre2.PCRE2_ANCHORED, pcre2.NewMatchData(re.code), step); rc != pcre2.PCRE2_ERROR_MATCHLIMIT {
+		t.Fatalf("one start under the third limit step = %d, want the match limit", rc)
+	}
+	oneStep := time.Since(stepBegun)
+
+	begun := time.Now()
+	pcreFuzzBothForms(t, pattern, subject, true, false)
+	took := time.Since(begun)
+	if limit := time.Second + 25*oneStep; took >= limit {
+		t.Fatalf("the input ran for %v; one start under the third step takes %v, so the 1s deadline should end it within %v", took, oneStep, limit)
+	}
+	if !raceDetector && took >= 10*time.Second {
+		t.Fatalf("the input ran for %v; the fuzzer kills it after 10s", took)
+	}
+}
+
 func TestPcreFuzzStopsASlowPattern(t *testing.T) {
 	// Issue #2578: the fuzzer killed this input after ten seconds.
 	const pattern = "(s|(|)(|)+\\D+\\D\\b)+\xffB"
