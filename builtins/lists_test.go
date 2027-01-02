@@ -195,6 +195,35 @@ func TestListappendUsesPendingListValueByteLimit(t *testing.T) {
 	}
 }
 
+func TestListsetIndexedLimitAndEquality(t *testing.T) {
+	list := types.NewList(make([]types.Value, 128)).Set(128, types.NewInt(1))
+	for _, delta := range []int{0, -1} {
+		ctx := newTestExecution()
+		ctx.PendingEffects = []task.PendingEffect{{
+			Kind: task.PendingEffectServerOptions,
+			ServerOptions: &task.PendingServerOptions{
+				MaxListValueBytes: ValueBytes(list) + delta, MaxConcatCatchable: true,
+			},
+		}}
+		// Call the body directly to isolate the result limit from the
+		// separate, larger argument list checked at dispatch.
+		for _, n := range []int64{1, 2} {
+			result := builtinListset(ctx, []types.Value{list, types.NewInt(n), types.NewInt(1<<32 + 128)})
+			if delta == 0 {
+				if result.Flow != types.FlowNormal || result.Val.Get(128) != types.NewInt(n) {
+					t.Fatalf("exact quota: %+v", result)
+				}
+			} else if result.Flow != types.FlowException || result.Error != types.E_QUOTA {
+				t.Fatalf("over quota: %+v", result)
+			}
+		}
+	}
+	nan := list.Set(128, types.NewFloat(math.NaN()))
+	if !strictEqual(list, list) || !list.Equal(list) || strictEqual(nan, nan) || nan.Equal(nan) {
+		t.Fatal("a changed list inherited a self-equality proof")
+	}
+}
+
 func TestListsetUsesPendingListValueByteLimit(t *testing.T) {
 	ctx := newTestExecution()
 	list := types.NewList([]types.Value{types.NewInt(1)})

@@ -66,6 +66,15 @@ func TestIdenticalAfterPropertyEdit(t *testing.T) {
 	list := NewList(make([]Value, 4000))
 	first := list.Set(4000, NewInt(1))
 	second := first.Set(1, NewInt(2))
+	restored := second.Set(4000, NewInt(0))
+	if restored.indexedList().slot != 1 || restored.indexedList().edited != 4000 ||
+		restored.Identical(second) || second.Identical(restored) || !restored.Identical(list.Set(1, NewInt(2))) {
+		t.Fatal("restoring the last position lost the surviving edit or mismatch witness")
+	}
+	other := list.Set(2, NewInt(3)).Set(1, NewInt(2))
+	if second.Identical(other) || other.Identical(second) || restored.indexedList().materialized.Load() != nil {
+		t.Fatal("matching last writes hid an earlier difference or materialized the list")
+	}
 	if list.Identical(first) || first.Identical(second) || second.Identical(first) {
 		t.Fatal("missed a changed element")
 	}
