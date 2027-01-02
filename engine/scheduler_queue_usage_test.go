@@ -8,6 +8,34 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
+func TestBackgroundQueueUsageDuringAdmission(t *testing.T) {
+	// Hold a reserved continuation before the worker begins the next
+	// slice. Another scheduler scan must not treat its queue as idle.
+	release := make(chan struct{})
+	s := newScheduler(1, func(*Task) bool { return false }, func(f *Task) error {
+		<-release
+		f.ReleaseAdmission()
+		return nil
+	})
+	t.Cleanup(s.Stop)
+	defer close(release)
+	now := time.Now()
+	f := testTask(1, now)
+	f.Kind, f.Programmer = task.TaskSuspendedTask, 7
+	s.beginBackgroundQueueSlice(7)
+	s.finishBackgroundQueueSlice(7, 2, f)
+	s.Enqueue(f)
+	dispatch := func() int {
+		return s.Dispatch(now, nil, (*Task).ReserveAdmission, func(schedulerResult) {})
+	}
+	if dispatch() != 1 || dispatch() != 0 {
+		t.Fatal("expected a single reserved continuation")
+	}
+	if got, active := s.backgroundQueuePosition(7); !active || got != 2 {
+		t.Fatalf("reserved queue usage = %d, active = %t", got, active)
+	}
+}
+
 func TestBackgroundQueueUsageTracksReadyOwnersAndCompletedSlices(t *testing.T) {
 	s := newScheduler(1, func(*Task) bool { return false }, func(*Task) error { return nil })
 	t.Cleanup(s.Stop)
