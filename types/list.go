@@ -415,6 +415,21 @@ func NewListOfRows(values []Value, width int, tail ...Value) Value {
 	return listValue(outer)
 }
 
+// NewByteList expands raw bytes into MOO integers. Each element has
+// a fixed size and cannot hold a finalizable reference.
+func NewByteList[S ~string | ~[]byte](data S) Value {
+	if len(data) == 0 {
+		return NewEmptyList()
+	}
+	elements := make([]Value, len(data))
+	for i := 0; i < len(data); i++ {
+		elements[i] = NewInt(int64(data[i]))
+	}
+	list := newSliceListSized(elements, listVarOverhead+len(data)*valueVarSize)
+	list.finalizableInitial = finalizableNone
+	return listValue(list)
+}
+
 // NewObjectList creates a list of numbered object values.
 func NewObjectList(ids []ObjID) Value {
 	switch len(ids) {
