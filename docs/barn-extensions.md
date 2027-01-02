@@ -63,7 +63,7 @@ map given to `unlisten()`, `protocol` defaults to `tcp`, `ipv6` to 0 and the
 `path` of a `ws` listener to `/`.
 
 `listeners([find])` returns a list of maps with these keys for every protocol,
-sorted by protocol, port, path and object:
+newest listener first:
 
 | Key | Type | Description |
 |-----|------|-------------|
@@ -142,8 +142,8 @@ lifecycle. `boot_player()` sends a WebSocket close frame when the connection is
 still writable, then closes the underlying connection.
 
 The `connect_timeout` server option applies after a successful WebSocket
-upgrade. A connection that remains unlogged past the timeout is closed, without
-a close frame.
+upgrade. A connection that remains unlogged past the timeout is sent the
+`timeout_msg` and closed with a normal close frame.
 
 ### WebSocket Output Framing
 
