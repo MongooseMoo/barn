@@ -143,6 +143,9 @@ const (
 )
 
 func (e *pcreCompileError) text() string {
+	if e.code == pcre2.PCRE2_ERROR_SUBPATTERN_NAME_TOO_LONG {
+		return "subpattern name is too long (maximum 32 code units)"
+	}
 	if e.code == pcreLookbehindNotFixed {
 		return "lookbehind assertion is not fixed length"
 	}
