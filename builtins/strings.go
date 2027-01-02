@@ -1403,9 +1403,16 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 						i += 4
 						continue
 					}
+					if escaped == '0' {
+						return "", false, errors.New("invalid match register zero")
+					}
 					// "%X" translates to "X", quoted: the literal X.
 					i += 2
 					continue
+				case '0':
+					// Only a forwarded backslash reaches the compiler as
+					// a register reference. Plain %0 remains literal.
+					return "", false, errors.New("invalid match register zero")
 				case '`':
 					result = append(result, `\A`...)
 					beginning = false
