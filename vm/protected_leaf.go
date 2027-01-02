@@ -4,6 +4,7 @@ import (
 	"math"
 	"sync/atomic"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/trace"
@@ -191,7 +192,7 @@ func (vm *VM) runWrapper(plan *wrapperPlan, args []types.Value) (types.Value, in
 			}
 			sp--
 			if a.Type() == types.TYPE_FLOAT {
-				value := math.Pow(a.Float(), float64(b.Int()))
+				value := builtins.FloatPower(a.Float(), float64(b.Int()))
 				if value == 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 					return types.None, 0, false
 				}

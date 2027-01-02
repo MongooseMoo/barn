@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -363,7 +364,7 @@ func (vm *VM) executePow() error {
 
 	// Strict: int ^ float is E_TYPE. Under PROMOTE_NUMBERS, it becomes a legal
 	// float pow (both operands already coerced to af/bf above; falls through to
-	// the math.Pow path below, which returns E_FLOAT on a non-real result).
+	// the floating-point path below, which returns E_FLOAT on a non-real result).
 	if aIsInt && bIsFloat && !vm.promoting() {
 		return newMooError(types.E_TYPE, "invalid operands for ^")
 	}
@@ -377,7 +378,7 @@ func (vm *VM) executePow() error {
 		// (0 ^ -1 -> +Inf as a float) and NO IS_REAL/E_FLOAT rejection.
 		// Non-negative int exponents stay integer (handled below, unchanged).
 		if vm.promoting() && b.Int() < 0 {
-			vm.Push(types.NewFloat(math.Pow(af, bf)))
+			vm.Push(types.NewFloat(builtins.FloatPower(af, bf)))
 			return nil
 		}
 		if b.Int() < 0 {
@@ -398,7 +399,7 @@ func (vm *VM) executePow() error {
 	if af > 0 && af < 0x1p-1022 && math.Abs(bf) != 0.5 && !math.IsNaN(bf) && bf != math.Trunc(bf) {
 		result = subnormalPower(af, bf)
 	} else {
-		result = math.Pow(af, bf)
+		result = builtins.FloatPower(af, bf)
 	}
 
 	if math.IsNaN(result) || math.IsInf(result, 0) {

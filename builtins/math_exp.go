@@ -43,11 +43,20 @@ func mathExp(x float64) float64 {
 	if r, ok := expFast(x); ok {
 		return r
 	}
+	hi, lo, m := expDD(x)
+	if r, ok := roundExp(hi, lo, 0x1p-70*hi, m); ok {
+		return r
+	}
+	return expSlow(x)
+}
+
+// expDD returns e^x as (hi + lo) * 2^m before rounding or scaling.
+func expDD(x float64) (hi, lo float64, m int) {
 	const invLn2N = expTableSize / math.Ln2
 	kf := math.RoundToEven(x * invLn2N)
 	k := int(kf)
 	j := k & (expTableSize - 1)
-	m := k >> 6 // floor(k/64)
+	m = k >> 6 // floor(k/64)
 
 	// r = x - k*ln2/64 as rh + rl.
 	r0 := math.FMA(-kf, expLn2NHi, x)
@@ -66,12 +75,8 @@ func mathExp(x float64) float64 {
 	th, tl := expTable[j][0], expTable[j][1]
 	a, ae := twoProd(th, qh)
 	hi, e1 := twoSum(th, a)
-	lo := e1 + ae + float64(th*ql) + tl + float64(tl*qh)
-
-	if r, ok := roundExp(hi, lo, 0x1p-70*hi, m); ok {
-		return r
-	}
-	return expSlow(x)
+	lo = e1 + ae + float64(th*ql) + tl + float64(tl*qh)
+	return hi, lo, m
 }
 
 // roundExp rounds (hi + lo ± err) * 2^m only when the interval determines
