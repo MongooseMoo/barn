@@ -42,7 +42,7 @@ func TestPublishedVerbBacking(t *testing.T) {
 			if after == before || &after.verbList[0] != &before.verbList[0] {
 				t.Error("property commit did not publish a new image sharing the unchanged verb slice")
 			}
-			if code := s.SetVerbInfoByIndex(1, 0, 0, VerbExecute, []string{"renamed"}); code != types.E_NONE {
+			if code := s.DirectTxn().SetVerbInfo(1, 0, 0, VerbExecute, "renamed"); code != types.E_NONE {
 				t.Fatalf("rename verb: %v", code)
 			}
 			if view, code := reader.VerbByIndex(1, 0); code != types.E_NONE || view.Names[0] != "read" || view.Code[0] != "return 1;" {

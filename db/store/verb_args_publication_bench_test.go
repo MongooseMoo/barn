@@ -11,28 +11,28 @@ import (
 // No old reader is retained across operations; normal history pruning runs.
 func BenchmarkVerbArgsPublication(b *testing.B) {
 	for _, size := range []struct{ verbs, lines int }{{1, 0}, {16, 64}, {128, 64}, {128, 512}} {
-		for _, adopt := range []bool{false, true} {
+		for _, staged := range []bool{false, true} {
 			mode := "Live"
-			if adopt {
-				mode = "Adopt"
+			if staged {
+				mode = "Task"
 			}
 			b.Run(fmt.Sprintf("%s/V%d/L%d", mode, size.verbs, size.lines), func(b *testing.B) {
 				s := newVerbArgsPublicationStore(b, size.verbs, size.lines)
 				operation := func(args VerbArgs) {
-					var tx *StoreTxn
-					if adopt {
-						tx = s.BeginSnapshot(0)
-					}
-					if ec := s.SetVerbArgs(0, "v000", args); ec != types.E_NONE {
-						b.Fatal(ec)
-					}
-					if adopt {
-						tx.MarkLiveMutated()
-						ec := tx.AdoptLiveVerbs(0)
-						tx.Release()
-						if ec != types.E_NONE {
+					if !staged {
+						if ec := s.DirectTxn().SetVerbArgs(0, 0, args); ec != types.E_NONE {
 							b.Fatal(ec)
 						}
+						return
+					}
+					tx := s.BeginSnapshot(0)
+					ec := tx.SetVerbArgs(0, 0, args)
+					if ec == types.E_NONE {
+						ec = tx.Commit()
+					}
+					tx.Release()
+					if ec != types.E_NONE {
+						b.Fatal(ec)
 					}
 				}
 				// Warm exactly one complete operation before the timed fixed-N loop.

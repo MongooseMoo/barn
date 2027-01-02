@@ -23,7 +23,7 @@ func TestObjectBytesTracksReadDependencies(t *testing.T) {
 			return s.DeleteVerb(1, "verb000")
 		}, -(40 + len("verb000 alias000") + 1)},
 		{"verb renamed", func(s *Store) types.ErrorCode {
-			return s.SetVerbInfoByIndex(1, 0, 0, VerbExecute, []string{"renamed", "longer-alias"})
+			return s.DirectTxn().SetVerbInfo(1, 0, 0, VerbExecute, "renamed longer-alias")
 		}, len("renamed longer-alias") - len("verb000 alias000")},
 		{"property value changed", func(s *Store) types.ErrorCode {
 			return s.DirectTxn().SetPropertyValue(1, "prop000", types.NewStr("longer"))
@@ -140,7 +140,7 @@ func TestObjectBytesRefreshesAfterLocalChanges(t *testing.T) {
 	mustOK(t, tx.SetObjectName(1, name+"!"))
 	check(before + 3)
 
-	mustOK(t, s.SetVerbInfoByIndex(1, 0, 0, VerbExecute, []string{"verb000", "alias00"}))
+	mustOK(t, s.DirectTxn().SetVerbInfo(1, 0, 0, VerbExecute, "verb000 alias00"))
 	mustOK(t, tx.AdoptLiveVerbs(1))
 	check(before + 2)
 }
@@ -269,7 +269,7 @@ func TestObjectBytesMeasuresEachCodeInstallationOnce(t *testing.T) {
 			t.Fatalf("size = %d, want %d", got, want)
 		}
 	}
-	mustOK(t, s.SetVerbInfoByIndex(1, 0, 0, VerbExecute, []string{"verb000", "alias000"}))
+	mustOK(t, s.DirectTxn().SetVerbInfo(1, 0, 0, VerbExecute, "verb000 alias000"))
 	size()
 	if len(measured) != 1 {
 		t.Fatalf("measured %d times across a rename, want 1", len(measured))

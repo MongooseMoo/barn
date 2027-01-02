@@ -69,11 +69,13 @@ type txnStagedWrites struct {
 	propertyRenames           map[propertyWriteKey]propertyRename
 	propertyDeletes           map[propertyWriteKey]string
 	verbWrites                map[verbKey]verbWrite
-	verbDeletes               []verbDelete
-	createdObjects            map[types.ObjID]*Object
-	createdOver               map[types.ObjID]*Object // numbered tombstones the staged creates may replace
-	createdWaifs              []types.WeakWaif
-	recycleWrites             map[types.ObjID]bool
+	verbEdits                 []verbListEdit // verbs added and deleted, in order
+	// verbShape is set once the txn changed anything about a verb but its code.
+	verbShape      bool
+	createdObjects map[types.ObjID]*Object
+	createdOver    map[types.ObjID]*Object // numbered tombstones the staged creates may replace
+	createdWaifs   []types.WeakWaif
+	recycleWrites  map[types.ObjID]bool
 	// lastMoves holds the last_move maps this txn's moves built, by second
 	// and source. A map value is immutable, so a move in the same second
 	// from the same source shares the earlier one's equal map.
@@ -107,19 +109,19 @@ func (s *txnStagedWrites) lastMove(at int64, source types.ObjID) types.Value {
 func (s *txnStagedWrites) hasObjectWrites() bool {
 	return len(s.scalarWrites) > 0 || len(s.relationshipWrites) > 0 || len(s.propertyDefines) > 0 ||
 		len(s.propertyDefinitionDeletes) > 0 || len(s.propertyRenames) > 0 || len(s.propertyDeletes) > 0 ||
-		len(s.verbWrites) > 0 || len(s.verbDeletes) > 0 || len(s.createdObjects) > 0 || len(s.recycleWrites) > 0
+		len(s.verbWrites) > 0 || len(s.verbEdits) > 0 || len(s.createdObjects) > 0 || len(s.recycleWrites) > 0
 }
 
 func (s *txnStagedWrites) hasTopology() bool {
 	return len(s.createdObjects) > 0 || len(s.relationshipWrites) > 0 || len(s.recycleWrites) > 0 ||
-		len(s.verbDeletes) > 0 || len(s.propertyDefines) > 0 || len(s.propertyDefinitionDeletes) > 0 ||
+		s.verbShape || len(s.propertyDefines) > 0 || len(s.propertyDefinitionDeletes) > 0 ||
 		len(s.propertyRenames) > 0
 }
 
 func (s *txnStagedWrites) stagedEntries() int {
 	return len(s.createdObjects) + len(s.scalarWrites) + len(s.relationshipWrites) +
 		len(s.propertyDefinitionDeletes) + len(s.propertyRenames) + len(s.propertyDefines) +
-		len(s.propertyDeletes) + len(s.verbWrites) + len(s.verbDeletes) + len(s.recycleWrites)
+		len(s.propertyDeletes) + len(s.verbWrites) + len(s.verbEdits) + len(s.recycleWrites)
 }
 
 func (s *txnStagedWrites) clear() {
@@ -130,7 +132,8 @@ func (s *txnStagedWrites) clear() {
 	clear(s.propertyRenames)
 	clear(s.propertyDeletes)
 	clear(s.verbWrites)
-	s.verbDeletes = s.verbDeletes[:0]
+	clear(s.verbEdits)
+	s.verbEdits, s.verbShape = s.verbEdits[:0], false
 	clear(s.createdObjects)
 	clear(s.createdOver)
 	s.createdWaifs = nil
@@ -525,7 +528,7 @@ func (tx *StoreTxn) IsDirect() bool {
 
 // HasStagedTopology reports whether the txn has staged TOPOLOGY writes that a coarse
 // builtin would read stale from the live store mid-task: created objects (absent from
-// live), relationship writes (location/contents/children), verb-list deletions, or
+// live), relationship writes (location/contents/children), verb edits other than code, or
 // property definitions and their deletions (the slot names a coarse create, chparent
 // or recycle copies from live parents), and the owners and permissions such a copy
 // takes. Property-value, other scalar and verb-CODE writes are not included. A
@@ -535,10 +538,10 @@ func (tx *StoreTxn) HasStagedTopology() bool {
 	return tx != nil && (tx.slotSources || (tx.staged != nil && tx.staged.hasTopology()))
 }
 
-// HasStagedVerbDeletes reports whether a coarse builtin must cross a normal
+// HasStagedVerbShape reports whether a coarse builtin must cross a normal
 // validating commit-and-renew boundary before it reads or mutates live verbs.
-func (tx *StoreTxn) HasStagedVerbDeletes() bool {
-	return tx != nil && tx.staged != nil && len(tx.staged.verbDeletes) > 0
+func (tx *StoreTxn) HasStagedVerbShape() bool {
+	return tx != nil && tx.staged != nil && tx.staged.verbShape
 }
 
 // HasWrites reports whether a commit has anything to do: staged writes to

@@ -391,27 +391,32 @@ func (tx *StoreTxn) verbConflictName(key verbKey) string {
 	return ""
 }
 
-func (tx *StoreTxn) validateVerbDeleteTargetsLocked() types.ErrorCode {
-	if tx.staged == nil || len(tx.staged.verbDeletes) == 0 {
+func (tx *StoreTxn) validateVerbEditsLocked() types.ErrorCode {
+	if tx.staged == nil || len(tx.staged.verbEdits) == 0 {
 		return types.E_NONE
 	}
 	lengths := make(map[types.ObjID]int)
-	for _, deletion := range tx.staged.verbDeletes {
-		length, ok := lengths[deletion.objID]
+	for _, edit := range tx.staged.verbEdits {
+		length, ok := lengths[edit.objID]
 		if !ok {
-			live := tx.createdObject(deletion.objID)
+			live := tx.createdObject(edit.objID)
 			if live == nil {
-				live = tx.store.liveObjectLocked(deletion.objID)
+				live = tx.store.liveObjectLocked(edit.objID)
 			}
 			if !validLiveObject(live) {
 				return types.E_INVIND
 			}
 			length = len(live.verbList)
 		}
-		if deletion.index < 0 || deletion.index >= length {
+		switch {
+		case edit.added != nil:
+			length++
+		case edit.index < 0 || edit.index >= length:
 			return types.E_VERBNF
+		default:
+			length--
 		}
-		lengths[deletion.objID] = length - 1
+		lengths[edit.objID] = length
 	}
 	return types.E_NONE
 }
