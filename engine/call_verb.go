@@ -351,31 +351,41 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	trace.VerbCall(objID, verbName, len(args), player, player)
 
 	ctx := task.NewContext()
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
+	hookIdentity := metrics.Identity{TaskID: ownerTaskID, This: int64(objID), Verb: verbName}
+	if ownership == vmOwnershipSweep {
+		hookIdentity.TaskID = t.ID
+	} else if ownerTaskID < 0 && ownerTaskID != ambiguousExecutionOwnerID {
+		hookIdentity.TaskID = 0
+	}
+	slice := taskSlicePool.Get().(*taskSliceExecution)
+	defer slice.reset()
+	gate := &slice.gate
+	*gate = sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
 	defer gate.drop()
+	slice.runtime, slice.task, slice.taskCtx, slice.scope = s, t, s.ctx, scope
+	slice.id, slice.attempt, slice.retryState.canRetry = hookIdentity, attempt, true
+	// Foreground keeps the hook's commit from waiting on another task's retry
+	// reservation. Its owner can hold that reservation, and a sweep's hook holds
+	// the barrier the reservation's owner parks at. The commit itself has no
+	// Context: a hook that runs while the server stops still publishes.
+	slice.commitControl = dbstore.CommitControl{
+		Foreground: true,
+		Waited:     slice.observeSharedWait,
+		Label:      dbstore.ConflictLabel{Obj: objID, Verb: verbName},
+	}
 	if attempt > 0 && ownsGate {
-		// Taken before the snapshot, so nothing this attempt reads can be stale.
-		gateWait, err := gate.acquire(s.ctx, s.store, gateCauseRetryBudget, "", gateTicksAtLaunch)
-		if err != nil {
+		if err := slice.takeGate(gateCauseRetryBudget); err != nil {
 			return types.Err(types.E_INTRPT), false
 		}
-		if scope != nil {
-			scope.Waited(gateWait)
-		}
 	}
-	startTxn := s.store.BeginRuntimeSnapshot(false)
-	ctx.StoreTxn = startTxn
-	if gate.held() {
-		gate.bind(startTxn)
-	}
+	slice.openAttempt(ctx, false)
 	defer func() {
-		ctx.StoreTxn.ReturnCreatedIDs()
-		ctx.StoreTxn = s.store.DirectTxn()
-		startTxn.ReturnSliceSnapshot()
+		ctx.BeforeIrreversibleEffect = nil
+		slice.returnAttempt()
 	}()
 
 	// Look up the verb to get its owner for programmer permissions
-	verb, defObjID, err := startTxn.FindCallableVerb(objID, verbName)
+	verb, defObjID, err := ctx.StoreTxn.FindCallableVerb(objID, verbName)
 	if err != nil {
 		// Verb not found
 		result := types.Result{
@@ -403,10 +413,11 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 
 	// Update programmer to verb owner now that we found the verb
 	t.Programmer = verb.Owner
+	t.This, t.Caller, t.VerbName, t.VerbLoc = objID, types.ObjNothing, verbName, defObjID
 
 	thisVal := types.NewObj(objID)
 	frameThisValue := types.None
-	if isAnonymous, errCode := startTxn.ObjectIsAnonymous(objID); errCode == types.E_NONE && isAnonymous {
+	if isAnonymous, errCode := ctx.StoreTxn.ObjectIsAnonymous(objID); errCode == types.E_NONE && isAnonymous {
 		anon := types.NewAnon(objID)
 		thisVal = anon
 		frameThisValue = anon
@@ -423,9 +434,8 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	ctx.Verb = verbName
 	ctx.ServerInitiated = true // Mark as server-initiated
 	ctx.Store = s.store
-	ctx.StoreTxn.SetConflictLabel(objID, verbName)
+	ctx.StoreTxn.SetConflictOrigin(defObjID, attempt+1)
 	ctx.Admission = scope
-	ctx.RuntimeOptions = s.options
 	// Forks the hook creates stage their rows in its transaction
 	// (CreateForkedTask), so a hook that does not commit discards them.
 	t.Context = ctx
@@ -434,37 +444,14 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	// mutation is published at once while the hook's other writes wait for its
 	// commit, so the hook holds the commit gate exclusively from there to its
 	// commit, which is what marks the snapshots that see its first half
-	// (runTask's BeforeIrreversibleEffect). If the renewal loses, the effect has
-	// not happened and the hook runs again.
-	boundaryCanceled, boundaryLost := false, false
+	// (taskSliceExecution.beforeIrreversibleEffect). If the renewal loses, the
+	// effect has not happened and the hook runs again.
 	if ownsGate {
-		ctx.BeforeIrreversibleEffect = func(builtin string) bool {
-			if gate.held() {
-				return false
-			}
-			gateWait, err := gate.acquire(s.ctx, s.store, fmt.Sprintf("#%d:%s", ctx.ThisObj, ctx.Verb), builtin, gateTicksFromVM)
-			if err != nil {
-				boundaryCanceled = true
-				return true
-			}
-			if scope != nil {
-				scope.Waited(gateWait)
-			}
-			ctx.StoreTxn.NoteCommitGateWait(gateWait)
-			ctx.StoreTxn.NoteBoundary(builtin)
-			if _, code := s.renewUnderGate(ctx, &t.State, &gate); code != types.E_NONE && ctx.StoreTxn.ValidationFailed() {
-				boundaryLost = true
-			}
-			return boundaryLost
-		}
+		ctx.BeforeIrreversibleEffect = slice.beforeEffect
 	}
 	if ownership == vmOwnershipSweep {
 		ctx.TaskID = t.ID
 		ctx.DeferredGC = true
-		t.This = objID
-		t.Caller = types.ObjNothing
-		t.VerbName = verbName
-		t.VerbLoc = defObjID
 		t.Done = make(chan struct{})
 		t.SetState(task.TaskRunning)
 		t.StartExecution()
@@ -472,14 +459,6 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 		s.taskManager.registerForeground(t)
 		ownRow, hasOwnRow = s.readOwnRow(t, ctx.StoreTxn)
 	}
-	hookIdentity := metrics.Identity{TaskID: ownerTaskID, This: int64(objID), Verb: verbName}
-	if ownership == vmOwnershipSweep {
-		hookIdentity.TaskID = t.ID
-	} else if ownerTaskID < 0 && ownerTaskID != ambiguousExecutionOwnerID {
-		hookIdentity.TaskID = 0
-	}
-	ctx.StoreTxn.SetCommitWaitObserver(sharedCommitWaitObserver(scope, hookIdentity, nil))
-
 	// Propagate the already-published ownership to nested registry hooks.
 	switch ownership {
 	case vmOwnershipExecution:
@@ -529,55 +508,29 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	vm.SetLocalByName(frame, prog, "verb", types.NewStr(verbName))
 	vm.SetLocalByName(frame, prog, "args", types.NewList(args))
 	vm.SetLocalByName(frame, prog, "argstr", types.NewStr(argstr))
+	slice.bcVM = bcVM
+	started := time.Now()
 	result = bcVM.ExecuteLoop()
 
 	// Handle fork yields: create child tasks and resume parent
 	result = s.drainForks(&t.State, bcVM, result)
-	if boundaryCanceled {
-		s.discardCreatedForks(t)
-		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-		vm.ReleaseVM(bcVM)
-		return types.Err(types.E_INTRPT), false
-	}
-	if hasOwnRow && !boundaryLost {
-		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
-		if result.Flow == types.FlowSuspend && ownership == vmOwnershipSweep {
-			s.stageSuspended(t, ctx.StoreTxn, bcVM)
-		}
-	}
-	committed := !boundaryLost
-	if committed && ownership == vmOwnershipSweep && thisVal.Type() == types.TYPE_WAIF {
+	if !ctx.ConflictRetryRequested && ownership == vmOwnershipSweep && thisVal.Type() == types.TYPE_WAIF {
 		ctx.StoreTxn.StageRecycled(thisVal)
 	}
-	lost = boundaryLost
-	if committed && ctx.StoreTxn.HasWrites() {
-		if errCode := ctx.StoreTxn.Commit(); errCode != types.E_NONE {
-			result = types.Err(errCode)
-			committed = false
-			// A renewed transaction has published part of the hook.
-			lost = ctx.StoreTxn == startTxn && ctx.StoreTxn.ValidationFailed() &&
-				!ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect && attempt < maxConflictRetryAttempts
-		} else if hasOwnRow && result.Flow != types.FlowSuspend {
-			t.rowFinished.Store(true)
-		}
-	}
-	gate.release(ctx.StoreTxn)
-	if committed {
-		ctx.StoreTxn.RecordStaged()
-		t.CreatedForks = nil
-		builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
-	} else {
-		s.discardCreatedForks(t)
-		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-	}
-	if lost {
-		s.store.NoteCommitRetry()
+	outcome := slice.publish(&result, ownRow, hasOwnRow, time.Since(started), bcVM.Ticks)
+	switch outcome {
+	case attemptLost, attemptCanceled, attemptKilled:
+		gate.drop()
 		if sweepTask != nil {
 			t.SetState(task.TaskKilled)
 		}
 		vm.ReleaseVM(bcVM)
-		return result, true
+		return types.Err(types.E_INTRPT), outcome == attemptLost
 	}
+	committed := outcome == attemptCommitted
+	slice.deliver(committed)
+	slice.returnAttempt()
+	gate.drop()
 	if committed {
 		s.releaseHookValues(t, ctx, bcVM, result)
 	}
