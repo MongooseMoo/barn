@@ -101,8 +101,8 @@ func TestOpenNetworkConnectionDisabledReturnsPerm(t *testing.T) {
 	ctx := runtimeOptionCtx(config.Options{OutboundNetwork: false})
 
 	result := builtinOpenNetworkConnection(ctx, []types.Value{types.NewStr("127.0.0.1"), types.NewInt(1)})
-	if result.Flow != types.FlowException || result.Error != types.E_PERM {
-		t.Fatalf("open_network_connection result = flow %v error %s, want E_PERM", result.Flow, result.Error)
+	if result.Flow != types.FlowException || result.Error != types.E_PERM || result.ErrorMessage() != "Outbound network connections are disabled." {
+		t.Fatalf("open_network_connection result = flow %v error %s %q", result.Flow, result.Error, result.ErrorMessage())
 	}
 }
 
@@ -229,7 +229,7 @@ func TestCurlDisabledReturnsPerm(t *testing.T) {
 	ctx := runtimeOptionCtx(config.Options{OutboundNetwork: false})
 
 	result := admitTestBuiltin("curl", ctx, []types.Value{types.NewStr("http://127.0.0.1/")})
-	if result.Flow != types.FlowException || result.Error != types.E_PERM {
-		t.Fatalf("curl result = flow %v error %s, want E_PERM", result.Flow, result.Error)
+	if result.Flow != types.FlowException || result.Error != types.E_PERM || result.ErrorMessage() != "Outbound network connections are disabled." {
+		t.Fatalf("curl result = flow %v error %s %q", result.Flow, result.Error, result.ErrorMessage())
 	}
 }

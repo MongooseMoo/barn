@@ -182,12 +182,23 @@ const (
 	// task attempt whose transaction is then discarded and re-executed.
 	PendingEffectAsyncStart
 	PendingEffectConnectionOption
+	// PendingEffectCloseInvalidPlayer closes the connection of BootPlayer, whose
+	// number is no longer valid, after every other effect of the slice.
+	PendingEffectCloseInvalidPlayer
 )
 
 type PendingConnectionOption struct {
 	ID    int64
 	Name  string
 	Value types.Value
+}
+
+// PendingInput describes the queue length change visible to the task
+// before its deferred input operation is published.
+type PendingInput struct {
+	Player types.ObjID
+	Bytes  int64
+	Flush  bool
 }
 
 type PendingEffect struct {
@@ -198,6 +209,7 @@ type PendingEffect struct {
 	ServerOptions    *PendingServerOptions // shared with Context.ServerOptions until flushed
 	Start            func()                // PendingEffectAsyncStart: launches the operation
 	Option           *PendingConnectionOption
+	Input            *PendingInput
 }
 
 type PendingServerOptions struct {

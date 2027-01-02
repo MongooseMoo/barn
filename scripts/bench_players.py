@@ -1267,7 +1267,8 @@ def toast_bootstrap(password: str, action: str) -> str:
         ";set_thread_mode(0)\n"
         ";;for p in (players()) if (p.wizard && valid(p.location)) w = p; break; endif endfor "
         f'try $account_manager:create_account("", "{BOOTSTRAP_USER}", "{password}"); except e (ANY) endtry '
-        f'a = $account_manager.accounts["{BOOTSTRAP_USER}"]; a.players = {{w}}; a.default_player = w; '
+        f'a = $account_manager.accounts["{BOOTSTRAP_USER}"]; '
+        f'a.password = argon2("{password}", random_bytes(16)); a.players = {{w}}; a.default_player = w; '
         f'a.email_verified = 1; return {{"bootstrap", a.username, a:validate_password("{password}")}};\n'
         f"{action}\n")
 

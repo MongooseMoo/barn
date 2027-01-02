@@ -2,7 +2,14 @@
 
 ## Overview
 
-Functions for managing object properties.
+Each property builtin takes a fixed number of arguments and raises `E_ARGS`
+for any other count. A property name that is not a string, or an `info`
+argument that is not a list, is `E_TYPE`. Both are checked before anything in
+the error lists below.
+
+An object is "writable by the caller" when the task's permissions are the
+object's owner or a wizard, or when the object's `w` flag is set. It is
+"readable by the caller" under the same rule with the `r` flag.
 
 ---
 
@@ -25,26 +32,37 @@ propname = "score";
 player.(propname)         => 100
 ```
 
+An assignment returns the assigned value.
+
+**Errors (in the order checked):**
+- E_TYPE: The left side is not an object (numbered, anonymous or WAIF), or the
+  name is not a string
+- E_INVIND: Invalid object
+- E_PROPNF: Property not found
+- E_TYPE: Assigning a non-string to `.name` or a non-object to `.owner`
+- E_PERM: Not permitted (§6 for built-in properties, §8 for the others)
+- E_INVARG: A wizard assigns `.programmer` or `.wizard` of an anonymous object
+
+Properties of a WAIF are described in `spec/objects.md` §10.3.
+
 ### 1.2 Name Resolution
 
-Property names are compared case-insensitively everywhere (reads, writes and
-every property builtin). A name is resolved in this order (Toast
-`db_properties.cc` `db_find_property()`):
+Property names are compared case-insensitively by reads, writes and every
+property builtin. The first match in this order is used:
 
 1. The built-in property names `name`, `owner`, `programmer`, `wizard`, `r`,
-   `w`, `f`, `a`, `location`, `last_move`, `contents`, in any case.
+   `w`, `f`, `a`, `location`, `last_move`, `contents`.
 2. The object's own property definitions, in definition order.
-3. Each ancestor's definitions, in ancestor order.
+3. Each ancestor's definitions, in the order `ancestors()` lists the
+   ancestors.
 
-The first matching slot wins. A loaded database can give an object a
-definition whose name an ancestor also defines; the object's own definition
-is then found first (conformance
-`server/startup_repeated_ancestor_propname.yaml`).
+A property definition name read from a database keeps every character before
+the line's terminating newline, so a trailing carriage return or space is part
+of the name and survives later checkpoints.
 
-A property definition name read from a database keeps every character but
-the line's terminating newline, so a trailing carriage return is part of the
-name and survives later checkpoints (conformance
-`server/startup_propdef_trailing_cr.yaml`).
+Conformance: `server/startup_reserved_propname.yaml`,
+`server/startup_repeated_ancestor_propname.yaml`,
+`server/startup_propdef_trailing_cr.yaml`.
 
 ---
 
@@ -55,20 +73,18 @@ name and survives later checkpoints (conformance
 **Signature:** `properties(object) → LIST`
 
 **Description:** Returns the names of the properties defined on the object
-(not inherited), in definition order. Deleting a definition removes its name
-(matched case-insensitively) and a later `add_property()` appends at the end,
-so deleting and re-adding a name moves it to the end. Anonymous objects are
-accepted.
+(not inherited), in definition order. Anonymous objects are accepted.
+Built-in properties (§6) are not listed.
 
 **Examples:**
 ```moo
-properties($thing)   => {"name", "description", ...}
+properties($thing)   => {"description", "aliases"}
 ```
 
-**Errors:**
+**Errors (in the order checked):**
 - E_TYPE: Argument is not an object
-- E_INVARG: Invalid object
-- E_PERM: Object not readable
+- E_INVARG: Invalid object, or a WAIF
+- E_PERM: Object not readable by the caller
 
 ---
 
@@ -78,34 +94,28 @@ properties($thing)   => {"name", "description", ...}
 
 **Signature:** `property_info(object, name) → LIST`
 
-**Description:** Returns property metadata.
-
-**Returns:** `{owner, perms}` where:
-- `owner`: Object that owns the property
-- `perms`: Permission string (see valid formats below)
+**Description:** Returns `{owner, perms}`: the owner and the permission string
+of the property's slot on `object` (§8). Anonymous objects are accepted.
 
 **Permission characters:**
 | Char | Meaning |
 |------|---------|
-| r | Readable |
-| w | Writable |
+| r | Anyone may read the property |
+| w | Anyone may write the property |
 | c | Each descendant's slot is owned by that descendant's owner (§8.3) |
 
 The returned `perms` string is lowercase in the order `r`, `w`, `c`.
 
 **Examples:**
 ```moo
-property_info($thing, "name")   => {#wizard, "rw"}
+property_info($thing, "description")   => {#3, "rw"}
 ```
 
 **Errors (in the order checked):**
 - E_TYPE: `object` is not an object
-- E_INVARG: Invalid object
-- E_PROPNF: Property not found, or a built-in property (name, owner,
-  location, contents, etc.); built-in properties have no owner or perms
-- E_PERM: Property not readable
-
-Anonymous objects are accepted.
+- E_INVARG: Invalid object, or a WAIF
+- E_PROPNF: Property not found, or a built-in property
+- E_PERM: Property not readable (§8.1)
 
 ---
 
@@ -113,8 +123,10 @@ Anonymous objects are accepted.
 
 **Signature:** `set_property_info(object, name, info) → 0`
 
-**Description:** Changes property metadata, and optionally renames the
-property. Returns 0.
+**Description:** Changes a property's owner and perms, and optionally renames
+the property. Returns 0. The new owner and perms apply to the slot on `object`
+only (§8); the slots of its descendants keep theirs. A `c` in the new perms
+does not change the owner given in `info`.
 
 **Parameters:**
 - `object`: Target object (numbered; an anonymous object or a WAIF is
@@ -123,21 +135,19 @@ property. Returns 0.
 - `info`: `{owner, perms}` or `{owner, perms, new_name}`, validated as in
   §3.3
 
-**Rename** (three-element `info`, Toast `db_properties.cc`
-`db_rename_propdef()`):
+**Rename** (three-element `info`):
 - Only the object that defines the property can rename it. For a name the
-  object merely inherits, the call is `E_INVARG` and nothing changes (not
-  even the owner or perms).
+  object merely inherits, the call is `E_INVARG` and neither the name nor the
+  owner or perms change.
 - If `new_name` differs from the old name other than by case, it must not
   name a built-in property (in any case) or a property defined on the
-  object, any ancestor or any descendant; otherwise `E_INVARG` and nothing
-  changes. A change of case alone, or the same name, is allowed.
+  object, any ancestor or any descendant; otherwise the call is `E_INVARG` and
+  nothing changes. A change of case alone, or the same name, is allowed.
 - The definition keeps its place in `properties()`. Every descendant's slot
   (anonymous descendants included) follows the new name with its value,
   owner, perms and clear state. The old name is then free to define again.
 - WAIF values of the class and its descendant classes keep their value for a
   renamed `:` property under the new name (see `spec/objects.md` §10.3).
-- The new owner and perms from the same call are applied after the rename.
 
 **Examples:**
 ```moo
@@ -151,23 +161,20 @@ set_property_info(obj, "old", {player, "rw", "new"});   // rename
 - E_TYPE / E_INVARG: Bad `info` (§3.3), checked before the property is
   looked up
 - E_PROPNF: Property not found, or built-in
-- E_PERM: Property not writable (not the property owner, not a wizard, and
-  no `w` flag), or a non-wizard names an owner different from the
-  property's current owner. The `w` flag lets a non-owner change the perms
-  while keeping the owner.
+- E_PERM: Property not writable (§8.2), or a non-wizard names an owner
+  different from the property's current owner. The `w` flag lets a non-owner
+  change the perms while keeping the owner.
 - E_INVARG: Rename refused (above)
 
-(Toast `property.cc` `set_prop_info()`; conformance
-`builtins/verb_prop_builtin_precedence.yaml`,
+Conformance: `builtins/verb_prop_builtin_precedence.yaml`,
 `builtins/owner_change_permission.yaml`,
-`builtins/property_rename_and_numbered_object_checks.yaml`.)
+`builtins/property_rename_and_numbered_object_checks.yaml`.
 
 ---
 
 ### 3.3 Property Info Validation
 
-`add_property()` and `set_property_info()` validate `info` the same way
-(Toast `property.cc` `validate_prop_info()`):
+`add_property()` and `set_property_info()` validate `info` the same way:
 
 1. It must be a list of two or three elements, `{OBJ, STR}` or
    `{OBJ, STR, STR}`; any other shape or element type (including an
@@ -185,26 +192,25 @@ set_property_info(obj, "old", {player, "rw", "new"});   // rename
 
 **Signature:** `add_property(object, name, value, info) → 0`
 
-**Description:** Adds a new property definition to the object. Returns 0.
+**Description:** Adds a new property definition to the object, at the end of
+its `properties()`. Returns 0.
 
 **Parameters:**
 - `object`: Target object (numbered; anonymous is `E_TYPE`)
-- `name`: Property name
+- `name`: Property name. Any string is accepted, including `""` and names with
+  spaces or punctuation; a name that is not an identifier is reached with
+  `obj.(name)`.
 - `value`: Initial value
 - `info`: `{owner, perms}`, validated as in §3.3. A three-element info list
   is `E_TYPE`.
 
-**Behavior** (Toast `db_properties.cc` `db_add_propdef()`):
+**Behavior:**
 - The name must not already resolve on the object (a built-in name, or a
   definition on the object or any ancestor) and must not be defined on any
-  descendant; otherwise `E_INVARG`.
-- The definition is appended to the object's `properties()`.
+  descendant; otherwise the call is `E_INVARG`.
 - The object's own slot holds `value`. Every existing descendant, permanent
   or anonymous (including anonymous children of permanent descendants),
   gets a clear slot that reads through to the inherited value.
-- Slot owner: without `c`, every slot is owned by `owner`. With `c`, each
-  slot is owned by the owner of the object holding it, including the
-  defining object's own slot (§8.3).
 - WAIF values of the class keep the values they already hold.
 
 **Examples:**
@@ -217,7 +223,7 @@ add_property(obj, "secret", "", {player, "r"});
 - E_TYPE: `info` has a third element, or `object` is not a numbered object
 - E_INVARG: Invalid object
 - E_PERM: Object not writable by the caller, or a non-wizard names an owner
-  other than itself (checked before the name clash)
+  other than itself
 - E_INVARG: Name already defined (above)
 
 ---
@@ -229,24 +235,19 @@ add_property(obj, "secret", "", {player, "r"});
 **Description:** Removes a property definition from the object that defines
 it. Returns 0.
 
-**Behavior details** (Toast `db_properties.cc` `db_delete_propdef()`):
-- Only a definition on the object itself is deleted, found by a
-  case-insensitive name match. A name the object only inherits is
-  `E_PROPNF`; deleting cannot remove a child's override of an inherited
-  property.
+**Behavior:**
+- Only a definition on the object itself is deleted. A name the object only
+  inherits is `E_PROPNF`.
 - The slot is removed from the object and from every descendant, permanent
-  or anonymous, including descendants that had written their own value in
-  this or an earlier task. Afterwards reading the name on any of them is
-  `E_PROPNF` (unless another definition of it is inherited).
+  or anonymous, including descendants that hold their own value. Afterwards
+  reading the name on any of them is `E_PROPNF`.
 - WAIF values of the class lose their value for a deleted `:` property;
   re-adding the property gives them the class value.
 
 **Examples:**
 ```moo
-delete_property(obj, "temporary");  // Remove defined property
-
 parent.x = 10;            // parent defines x
-child.x = 99;             // child's override
+child.x = 99;             // child's own value
 delete_property(child, "x");    // E_PROPNF: child does not define x
 delete_property(parent, "x");   // removes x from parent and child
 ```
@@ -254,13 +255,12 @@ delete_property(parent, "x");   // removes x from parent and child
 **Errors (in the order checked):**
 - E_TYPE: `object` is not a numbered object
 - E_INVARG: Invalid object
-- E_PERM: Object not writable by the caller (checked before the lookup, so a
-  missing property on an unwritable object is `E_PERM`)
-- E_PROPNF: Property not defined on the object
+- E_PERM: Object not writable by the caller. A missing property on an
+  unwritable object is `E_PERM`.
+- E_PROPNF: Property not defined on the object, or a built-in property
 
-(Conformance `builtins/delete_property_descendants.yaml`,
-`builtins/property_definition_anonymous_descendants.yaml`,
-`builtins/properties.yaml:delete_property_missing_on_unwritable_object_checks_permission_first`.)
+Conformance: `builtins/delete_property_descendants.yaml`,
+`builtins/property_definition_anonymous_descendants.yaml`.
 
 ---
 
@@ -268,59 +268,40 @@ delete_property(parent, "x");   // removes x from parent and child
 
 ### 5.1 clear_property
 
-**Signature:** `clear_property(object, name) → none`
+**Signature:** `clear_property(object, name) → 0`
 
-**Description:** Clears property value to inherit from parent.
+**Description:** Clears the object's own value of a property, so that it reads
+the inherited value. Returns 0. Clearing a property that is already clear
+succeeds and changes nothing. The slot keeps its owner and perms. Anonymous
+objects are accepted.
 
-**Semantics:**
-- Property still exists on object but has no local value
-- Reading searches up the parent chain for a non-clear value
-- Useful for "resetting" to default
+**Reading a clear property:**
+- The value comes from the parent's slot. If that slot is also clear, the
+  search continues with the parent's parent, up to the object that defines the
+  property, whose own slot is never clear.
+- With several parents, each step goes to the first parent, in parent order,
+  that is or descends from the object defining the property. Only that parent
+  is followed, even when its own slot is clear and a later parent holds a
+  value.
 
-**Multi-level inheritance:**
-- If parent's property is also clear, search continues to grandparent
-- Continues recursively until a non-clear value is found (the definer's slot
-  is never clear, so the search always ends there at the latest)
-
-**Writing to clear properties:**
-- Writing to a clear property sets a local value (un-clears it)
-- The property now has its own value instead of inheriting
-- Does not write through to parent
-
-**Idempotency:**
-- Calling `clear_property()` on an already-clear property succeeds silently (no-op)
-
-**Definer:** The object that defines the property cannot clear it: its slot
-always holds a value, and `clear_property()` there is `E_INVARG`.
-
-Clearing changes only the value; the slot keeps its owner and perms.
-Anonymous objects are accepted.
+**Writing a clear property:** The object gets its own value and the property is
+no longer clear. The parent's value does not change.
 
 **Examples:**
 ```moo
-// Simple clear (description defined on an ancestor of obj)
-obj.description = "Custom";
-clear_property(obj, "description");
-// obj.description now returns parent's value
-
-// Multi-level clear (x defined on grandparent)
+// x is defined on grandparent
+parent.x = 50;
+child.x = 7;
 grandparent.x = 99;
-clear_property(parent, "x");    // parent.x inherits from grandparent
-clear_property(child, "x");     // child.x inherits through parent to grandparent
-child.x  => 99
-
-// Writing to clear property
-obj.description = "New";  // Un-clears, sets local value
-
-// Idempotent
-clear_property(obj, "prop");
-clear_property(obj, "prop");  // Succeeds, no error
+clear_property(child, "x");     // child.x is now 50
+clear_property(parent, "x");    // parent.x and child.x are now 99
+child.x = 8;                    // parent.x is still 99
 ```
 
-**Errors (in the order checked, Toast `property.cc` `bf_clear_prop()`):**
+**Errors (in the order checked):**
 - E_TYPE: `object` is not an object
-- E_INVARG: Invalid object
-- E_PROPNF: Property not found (looked up before any permission check)
+- E_INVARG: Invalid object, or a WAIF
+- E_PROPNF: Property not found
 - E_PERM: A built-in property, or the slot is not writable by the caller
 - E_INVARG: The object defines the property
 
@@ -328,21 +309,22 @@ clear_property(obj, "prop");  // Succeeds, no error
 
 ### 5.2 is_clear_property
 
-**Signature:** `is_clear_property(object, name) → BOOL`
+**Signature:** `is_clear_property(object, name) → INT`
 
-**Description:** Tests if property is cleared (inheriting). A built-in
-property is never clear (returns 0). A slot an object has never written is
-clear, including the slot every existing descendant gets from
-`add_property()` on an ancestor.
+**Description:** Returns 1 if the property is clear on the object (its value
+is inherited), otherwise 0. A built-in property is never clear (returns 0). An
+inherited slot that has never been written is clear. Anonymous objects are
+accepted.
 
 **Examples:**
 ```moo
-is_clear_property(obj, "name")   => false (has own value)
-is_clear_property(obj, "desc")   => true  (inheriting)
+is_clear_property(obj, "name")          => 0  (built-in)
+is_clear_property(obj, "description")   => 1  (inheriting)
 ```
 
 **Errors (in the order checked):**
-- E_INVARG: `object` is not an object, or is invalid
+- E_INVARG: `object` is not an object (unlike the other property builtins,
+  which raise `E_TYPE`), is invalid, or is a WAIF
 - E_PROPNF: Property not found
 - E_PERM: Property (not built-in) not readable
 
@@ -350,165 +332,88 @@ is_clear_property(obj, "desc")   => true  (inheriting)
 
 ## 6. Built-in Properties
 
-Every object has these read-only or system-managed properties:
+Every numbered or anonymous object has these properties:
 
-| Property | Type | Description |
-|----------|------|-------------|
-| `.name` | STR | Object name |
-| `.owner` | OBJ | Object owner |
-| `.location` | OBJ | Container |
-| `.contents` | LIST | Contained objects |
-| `.programmer` | BOOL | Programmer flag |
-| `.wizard` | BOOL | Wizard flag |
-| `.r` | BOOL | Read flag |
-| `.w` | BOOL | Write flag |
-| `.f` | BOOL | Fertile flag |
-| `.a` | BOOL | Anonymous flag (children of this object may be anonymous) |
-| `.last_move` | MAP | Last move record (0 under the `clear_last_move` server option) |
+| Property | Type | Description | Assigned by |
+|----------|------|-------------|-------------|
+| `.name` | STR | Object name | Owner, unless the object is a player; wizard |
+| `.owner` | OBJ | Object owner | Wizard |
+| `.location` | OBJ | Container | Nobody; changed by `move()` |
+| `.contents` | LIST | Contained objects | Nobody; changed by `move()` |
+| `.programmer` | INT | Programmer flag (0 or 1) | Wizard |
+| `.wizard` | INT | Wizard flag (0 or 1) | Wizard |
+| `.r` | INT | Read flag (0 or 1) | Owner, wizard |
+| `.w` | INT | Write flag (0 or 1) | Owner, wizard |
+| `.f` | INT | Fertile flag (0 or 1) | Owner, wizard |
+| `.a` | INT | Anonymous flag (0 or 1): children of this object may be anonymous | Owner, wizard |
+| `.last_move` | MAP | Last move record (§7) | Nobody; set by `move()` |
 
-Built-in names are matched in any case and take precedence over any defined
-property (§1.2). They cannot be defined, renamed to, cleared (`E_PERM`), or
-queried with `property_info()` (`E_PROPNF`).
+- Anyone else's assignment is `E_PERM`, and so is every assignment, a wizard's
+  included, to `.location`, `.contents` and `.last_move`. The object's `w`
+  flag does not help.
+- A flag accepts a value of any type and is set when the value is true in the
+  sense of an `if` condition. Reading it returns 0 or 1.
+- `.owner` may be set to any object number, valid or not.
+- An assignment that changes `.wizard` writes `WIZARDED: #<object> by programmer
+  #<programmer>` (or `DEWIZARDED: ...`) and a traceback to the server log. An
+  assignment that leaves it the same writes nothing.
+- Anyone can read all of them. When `$server_options.protect_<name>` is true,
+  only a wizard can read `<name>`, and the owner's assignment to `.name`, `.r`,
+  `.w`, `.f` or `.a` is refused too; both are `E_PERM`. The option takes effect
+  at the next `load_server_options()`.
 
 ---
 
-## 7. Error Handling
+## 7. The `last_move` Record
 
-| Error | Condition |
-|-------|-----------|
-| E_TYPE | Object argument of the wrong type (an anonymous object where a numbered one is required), or a malformed info list |
-| E_INVARG | Invalid object; bad perms character or invalid owner; name clash |
-| E_PROPNF | Property not found |
-| E_PERM | Permission denied |
-
-The property builtins report an invalid object as `E_INVARG`, not
-`E_INVIND`.
+- `.last_move` is `[]` on a numbered object that has never moved, and otherwise
+  `["source" -> previous location, "time" -> time() of the move]`.
+- On an anonymous object it is 0.
+- While the server runs with the `--clear-move` (`-m`) command-line option it
+  is 0 on every object created and on every object loaded from a database of
+  version 15 or later, and moves do not change it. Objects loaded from an older
+  database have `[]`.
 
 ---
 
 ## 8. Permission Model
 
-Every object carries its own slot for each property it defines or inherits,
-and each slot has its own owner and perms. Permission checks use the slot on
-the object being accessed (Toast `db_properties.cc` `db_property_allows()`),
-not the definer's slot and not the object's owner.
+Every object has its own slot for each property it defines or inherits, and
+each slot has its own owner and perms. Permission checks use the slot on the
+object being accessed, not the definer's slot and not the object's owner.
 
 ### 8.1 Read Permission
 
-Property readable if:
-- Caller owns the slot (the property owner shown by `property_info()` on
-  this object)
-- Caller is wizard
-- The slot has 'r' permission
+A property is readable if:
+- The caller owns the slot (the owner `property_info()` shows on this object)
+- The caller is a wizard
+- The slot has the `r` permission
 
 ### 8.2 Write Permission
 
-Property writable if:
-- Caller owns the slot
-- Caller is wizard
-- The slot has 'w' permission
-
-`set_property_info()` needs write permission on the slot; a non-wizard may
-not change the owner (§3.2).
+A property is writable if:
+- The caller owns the slot
+- The caller is a wizard
+- The slot has the `w` permission
 
 ### 8.3 The `c` Flag
 
-`c` decides who owns the slots a definition creates on objects other than
-the one named in `info`: with `c`, a slot is owned by the owner of the
-object that holds it; without `c`, by the property owner. The rule is
-applied whenever a slot is created (Toast `db_properties.cc`
-`insert_prop2()`):
+`c` decides who owns a slot when the slot is created:
 
 - by `add_property()`, for the defining object's own slot and for every
-  existing descendant, permanent or anonymous;
-- by `create()`, for each slot the new object inherits;
-- by `chparent()`/`chparents()`, for each new slot of the moved object and
-  of its descendants.
+  existing descendant, permanent or anonymous: with `c` the slot is owned by
+  the owner of the object that holds it, without `c` by the owner named in
+  `info`;
+- by `create()`, for each slot the new object inherits, and by
+  `chparent()`/`chparents()`, for each new slot of the moved object and of its
+  descendants: the new slot copies the perms of the same property's slot on
+  the parent it is inherited through. If those perms have `c`, it is owned by
+  the owner of the object that holds it; otherwise by the owner of the
+  parent's slot.
 
-(Conformance `builtins/properties.yaml:chown_flag_*`,
-`builtins/property_definition_anonymous_slot_owner.yaml`.)
+Once created, a slot keeps its owner until `set_property_info()` changes that
+slot. Changing an object's `.owner`, or the perms of the property on the
+parent, does not change it.
 
----
-
-## Go Implementation Notes
-
-```go
-type Property struct {
-    Name    string
-    Value   Value
-    Owner   int64
-    Perms   PropertyPerms
-    Clear   bool
-}
-
-type PropertyPerms uint8
-
-const (
-    PROP_READ  PropertyPerms = 1 << 0
-    PROP_WRITE PropertyPerms = 1 << 1
-    PROP_CHOWN PropertyPerms = 1 << 2
-)
-
-func builtinProperties(args []Value) (Value, error) {
-    objID := int64(args[0].(ObjValue))
-    obj := db.GetObject(objID)
-    if obj == nil {
-        return nil, E_INVIND
-    }
-
-    if !canRead(callerPerms(), obj) {
-        return nil, E_PERM
-    }
-
-    names := make([]Value, 0, len(obj.Props))
-    for name := range obj.Props {
-        names = append(names, StringValue(name))
-    }
-    return &MOOList{data: names}, nil
-}
-
-func builtinPropertyInfo(args []Value) (Value, error) {
-    objID := int64(args[0].(ObjValue))
-    name := string(args[1].(StringValue))
-
-    prop, err := db.FindProperty(objID, name)
-    if err != nil {
-        return nil, E_PROPNF
-    }
-
-    perms := ""
-    if prop.Perms&PROP_READ != 0 {
-        perms += "r"
-    }
-    if prop.Perms&PROP_WRITE != 0 {
-        perms += "w"
-    }
-    if prop.Perms&PROP_CHOWN != 0 {
-        perms += "c"
-    }
-
-    return &MOOList{data: []Value{
-        ObjValue(prop.Owner),
-        StringValue(perms),
-    }}, nil
-}
-
-func builtinClearProperty(args []Value) (Value, error) {
-    objID := int64(args[0].(ObjValue))
-    name := string(args[1].(StringValue))
-
-    obj := db.GetObject(objID)
-    prop, ok := obj.Props[name]
-    if !ok {
-        return nil, E_PROPNF
-    }
-
-    if !canModify(callerPerms(), obj) {
-        return nil, E_PERM
-    }
-
-    prop.Clear = true
-    prop.Value = nil  // Will inherit from parent
-    return nil, nil
-}
-```
+Conformance: `builtins/properties.yaml`,
+`builtins/property_definition_anonymous_slot_owner.yaml`.

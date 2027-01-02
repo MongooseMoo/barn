@@ -131,7 +131,21 @@ type pcreCompileError struct {
 }
 
 func (e *pcreCompileError) Error() string {
-	return fmt.Sprintf("PCRE2 compile error at offset %d: %s", e.offset, pcre2.GetErrorMessage(e.code))
+	return fmt.Sprintf("PCRE2 compile error at offset %d: %s", e.offset, e.text())
+}
+
+// Later PCRE2 releases allow some lookbehinds of variable width, and report
+// the others in two ways. The 10.42 release of the stock oracle has one error.
+const (
+	pcreLookbehindNotFixed  = 125
+	pcreLookbehindBranchLen = 200
+)
+
+func (e *pcreCompileError) text() string {
+	if e.code == pcreLookbehindNotFixed {
+		return "lookbehind assertion is not fixed length"
+	}
+	return pcre2.GetErrorMessage(e.code)
 }
 
 func cachedPCREPattern(pattern string, caseSensitive bool) (*pcrePattern, error) {
@@ -152,6 +166,9 @@ func cachedPCREPatternWithOptions(pattern string, caseSensitive bool, options ui
 	}
 	code, rc, offset := pcre2.Compile([]byte(pattern), options, cc)
 	if code == nil {
+		if rc == pcreLookbehindBranchLen {
+			rc = pcreLookbehindNotFixed
+		}
 		err := &pcreCompileError{rc, offset}
 		storeRegexpCacheEntry(key, regexpCacheEntry{err: err})
 		return nil, err

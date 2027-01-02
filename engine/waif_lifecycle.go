@@ -249,7 +249,7 @@ func (s *Runtime) releaseFinishedTask(t *Task, result types.Value) {
 		return
 	}
 	s.mu.Lock()
-	if s.lifecycle.ExecutingTasks[t.ID] != 0 {
+	if s.lifecycle.ExecutingTasks[t.leaseKey()] != 0 {
 		s.mu.Unlock()
 		return
 	}

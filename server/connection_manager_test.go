@@ -963,6 +963,8 @@ func TestOpenNetworkConnectionResolvesOneAddressFamily(t *testing.T) {
 		var lookupErr *builtins.HostLookupError
 		if !errors.As(err, &lookupErr) {
 			t.Errorf("OpenNetworkConnection(%q, ipv6=%v) error = %v, want a lookup error", tc.host, tc.ipv6, err)
+		} else if lookupErr.Detail != "Address family for hostname not supported" {
+			t.Errorf("lookup detail for %q = %q", tc.host, lookupErr.Detail)
 		}
 	}
 }
@@ -1319,6 +1321,9 @@ func TestOpenNetworkConnectionTLSVerifiesChainAndHostName(t *testing.T) {
 			var handshakeErr *builtins.TLSHandshakeError
 			if !errors.As(err, &handshakeErr) {
 				t.Fatalf("error = %v, want a TLS handshake error", err)
+			}
+			if handshakeErr.Detail != "error:0A000086:SSL routines::certificate verify failed" {
+				t.Fatalf("certificate error detail = %q", handshakeErr.Detail)
 			}
 			cm.mu.Lock()
 			count := len(cm.connections)

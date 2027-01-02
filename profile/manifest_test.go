@@ -184,7 +184,7 @@ func TestCommittedToastOracleManifests(t *testing.T) {
 			profileID:      "toast-stock-wsl-testdb",
 			fixture:        "testdb",
 			databaseSHA256: "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
-			implementation: "681328f6bc826064dafac3d4b4cfda393837153f",
+			implementation: "2a091d09da407699cccfeeac72b1126e8979d6ad",
 			configSHA256:   "e41bf84974987f9cf3ed38b669b0dbe26dccb24896cf61cba38b8a6bf99ebd60",
 			promoteNumbers: false,
 		},

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	dbstore "github.com/MongooseMoo/barn/db/store"
+	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -132,4 +133,19 @@ func TestMapmergeUsesSameTaskReloadedMapLimit(t *testing.T) {
 		}
 	}
 	assertQuota(t, "mapmerge(left, right)", admitTestBuiltin("mapmerge", ctx, []types.Value{left, right}))
+}
+
+// Toast list.cc bf_setadd checks the list it returns even when the value was
+// already present.
+func TestSetaddChecksAnUnchangedList(t *testing.T) {
+	list := types.NewList([]types.Value{types.NewStr("long enough"), types.NewInt(1)})
+	ctx := newTestExecution()
+	limits := &task.PendingServerOptions{MaxListValueBytes: ValueBytes(list) - 1, MaxConcatCatchable: true}
+	ctx.PendingEffects = []task.PendingEffect{{Kind: task.PendingEffectServerOptions, ServerOptions: limits}}
+	args := []types.Value{list, types.NewInt(1)}
+	assertQuota(t, "setadd", admitTestBuiltin("setadd", ctx, args))
+	limits.MaxListValueBytes++
+	if result := admitTestBuiltin("setadd", ctx, args); !result.IsNormal() || !result.Val.Equal(list) {
+		t.Fatalf("setadd at the limit = %+v, want the list", result)
+	}
 }

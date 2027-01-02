@@ -170,6 +170,16 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"self add", "x=0; for i in [1..1500] x=x+i*3; endfor return x;", false},
 		{"zero divisor", "x=0; for i in [1..1500] x = (i-2)/(i-555); endfor return x;", false},
 		{"append alias", "x = {7}; a=x; for i in [1..1500] x={@x,i}; endfor return {a,x};", false},
+		{"nested list alias", "l={1,{2,3}}; a=l; for i in [1..1800] l[2][1]=i; endfor return {l,a};", false},
+		{"nested changing index", "l={{1},{2}}; for i in [1..1800] k=i%2+1; v=l[k][1]=i; endfor return {l,v};", false},
+		{"nested five", "l={{{{{1}}}}}; for i in [1..1800] l[1][1][1][1][1]=i; endfor return l;", false},
+		{"nested mixed map", "l={[\"b\" -> 1]}; a=l; for i in [1..1800] l[1][\"b\"]=i; endfor return {l,a};", false},
+		{"nested map", "l=[\"a\" -> [\"b\" -> 1]]; a=l; for i in [1..1800] l[\"a\"][\"b\"]=i; endfor return {l,a};", false},
+		{"nested range", "l={{1,2,3}}; a=l; for i in [1..1800] l[1][2..3]={i,i}; endfor return {l,a};", false},
+		{"nested full replacement", "l={{1,2}}; a=l; for i in [1..80] l[1][1..2]={i,i}; endfor return {l,a};", false},
+		{"nested parent quota", "l={{1}}; v=1; for i in [1..12] l[1][1]=v; v={v,v}; endfor return l;", true},
+		{"nested immediate read", "l={{1}}; s=0; for i in [1..1500] a=l; l[1][1]=i; s=s+a[1][1]+l[1][1]; endfor return {l,s};", false},
+		{"nested bad key", "l={{1}}; try for i in [1..5] l[1][i]=i; endfor except e (ANY) return {l,i,e[1]}; endtry return 0;", false},
 		{"set alias", "x = {0,0,0,0}; a=x; for i in [1..1500] x[1+i%4]=i; endfor return {a,x};", false},
 		{"set error", "x = {0,0,0,0}; for i in [1..15] x[i]=i; endfor return x;", false},
 		{"map alias", "x = [1 -> 2]; a=x; for i in [1..1500] x[i%71]=i; endfor return {a,x};", false},
@@ -208,6 +218,9 @@ func TestDerivedMatchesCanonical(t *testing.T) {
 		{"nested results and aliases", "o=#0; o.foo={{1,2},{3,4}}; s=0; i=0; while (i<1200) i=i+1; j=1+i%2; before=o.foo; v=(o.foo[j][j]=i); s=s+before[j][j]+o.foo[j][j]+v; endwhile return {s,before,o.foo};", false},
 		{"deep edit", "o=#0; o.foo={{{0,1,2}}}; for i in [1..700] o.foo[1][1][3]=i; endfor return o.foo;", false},
 		{"list edit quota", "o=#0; o.foo={0}; v=1; for i in [1..12] o.foo[1]=v; v={v,v}; endfor return o.foo;", true},
+		{"single slot readback", "l={}; for x in [1..128] l={@l,x}; endfor old=l; for i in [1..200] v=l[1]=i; endfor return {old,l,v};", false},
+		{"indexed batch failure", "l={1,2,3,4,5,6,7,8}; l[1]=99; old=l; try for i in [1..9] l[i]=i+1; endfor except e (E_RANGE) return {old,l,i,e[1]}; endtry return 0;", false},
+		{"nested list property", "l={}; for x in [1..128] l={@l,x}; endfor o=#0; o.foo={l,l}; old=o.foo; for i in [1..200] o.foo[2][128]=i; endfor return {old,o.foo};", false},
 		{"keyed constant", `o=#0; s=0; for i in [1..1800] s=s+o.m["k"]; endfor return s;`, false},
 		{"keyed missing", "o=#0; for i in [1..1800] v=`o.m[\"absent\"] ! E_RANGE => 21'; endfor return v;", false},
 		{"private override", "x=0; for i in [1..70] x=x+#1.foo; if(i==25) #1.foo=17; endif endfor return x;", false},
@@ -520,6 +533,26 @@ func TestRegisterComparisons(t *testing.T) {
 				t.Fatal("comparison did not batch after checkpoint")
 			}
 		})
+	}
+}
+
+func TestRegisterIndexedListBatch(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		batch bool
+	}{{"l[2]=i", true}, {"v=l[2]=i", false}} {
+		m, f := startRegisterLoop(t, "l={1,2,3,4,5,6,7,8}; l[1]=99; old=l; for i in [1..20] "+tc.body+"; endfor return {l,old};")
+		var loop registerLoop
+		loop.run(m, f, f.IP)
+		if (loop.ticks != 0) != tc.batch {
+			t.Fatalf("%s: unexpected batch admission, ticks %d", tc.body, loop.ticks)
+		}
+		if tc.batch {
+			got := f.Locals[loop.edit.dst]
+			if got.Get(1) != types.NewInt(99) || got.Get(2) != types.NewInt(20) {
+				t.Fatalf("batch lost initial or final edit: %v", got)
+			}
+		}
 	}
 }
 

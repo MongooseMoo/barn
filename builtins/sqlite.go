@@ -18,7 +18,7 @@ import (
 	"github.com/MongooseMoo/barn/types"
 
 	"modernc.org/libc"
-	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+	"modernc.org/sqlite" // registers the "sqlite" database/sql driver
 	sqlite3 "modernc.org/sqlite/lib"
 	_ "modernc.org/sqlite/vec" // registers vec0 and the vector SQL functions
 )
@@ -29,7 +29,6 @@ type sqliteHandle struct {
 	id      int64
 	path    string
 	options int64 // sqlite_open's option bits (sqlite_raw.go)
-	int64s  bool  // integer parameters keep all 64 bits (SQLITE_INT64)
 	runtime *sessionRuntime
 	db      *sql.DB
 	conn    *sql.Conn
@@ -46,7 +45,10 @@ type sqliteHandle struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
 	activeOps int
-	closed    bool
+	// threaded counts the threaded statements that are running or waiting for
+	// the operation slot: Toast's locks.
+	threaded int
+	closed   bool
 }
 
 var sqliteLimitNames = map[string]int64{
@@ -85,13 +87,22 @@ func newSQLiteHandle(id int64, path string, db *sql.DB, conn *sql.Conn) *sqliteH
 	return handle
 }
 
+// sqliteHandleNumber is Toast's "int index = arglist.v.list[1].v.num".
+func sqliteHandleNumber(v types.Value) int32 { return int32(v.Int()) }
+
+// sqliteInvalidHandle is the error bf_sqlite_close and bf_sqlite_interrupt
+// raise for a handle that is not open (sqlite.cc:302, 643).
+func sqliteInvalidHandle(v types.Value) types.Result {
+	return types.Raise(types.NewErr(types.E_INVARG), "Invalid database handle", types.NewInt(int64(sqliteHandleNumber(v))))
+}
+
 func getSQLiteHandle(ctx *Execution, v types.Value) (*sqliteHandle, types.ErrorCode) {
 	if v.Type() != types.TYPE_INT {
 		return nil, types.E_TYPE
 	}
 
 	ctx.Session.runtime.sqlite.mu.Lock()
-	handle := ctx.Session.runtime.sqlite.handles[v.Int()]
+	handle := ctx.Session.runtime.sqlite.handles[int64(sqliteHandleNumber(v))]
 	ctx.Session.runtime.sqlite.mu.Unlock()
 	if handle == nil {
 		return nil, types.E_INVARG
@@ -212,10 +223,22 @@ func sqliteExecOrQueryAsync(ctx *Execution, builtin string, handle *sqliteHandle
 		result, _, _ := sqliteExecOrQuery(handle, sqlText, params, includeHeaders, id, store, false, writer)
 		return result
 	}
-	if params.Type() == types.TYPE_LIST {
-		return runInBackground(ctx, operation, params)
+	if !threadedCall(ctx) {
+		return operation()
 	}
-	return runInBackground(ctx, operation)
+	lock := func(n int) {
+		handle.mu.Lock()
+		handle.threaded += n
+		handle.mu.Unlock()
+	}
+	var held []types.Value
+	if params.Type() == types.TYPE_LIST {
+		held = append(held, params)
+	}
+	return runInBackgroundStarting(ctx, func() { lock(1) }, func() types.Result {
+		defer lock(-1)
+		return operation()
+	}, held...)
 }
 
 // sqliteMayReadOptimistically reports whether an inline read-only statement
@@ -307,20 +330,17 @@ func checkSQLiteEntryInRoot(root *os.Root, realRoot, realParent, relPath, baseNa
 
 // prepareConfinedSQLitePath confines a file-backed sqlite_open path to the
 // files/ sandbox without replacing SQLite's native OS VFS (preserving native
-// file locking and WAL mode). It rejects modernc.org/sqlite DSN query-parameter
-// injection ('?' / NUL), symlinks/reparse points on every path component and
-// SQLite sidecar (-journal, -wal, -shm), and any resolved path outside files/.
+// file locking and WAL mode). It rejects NUL bytes, symlinks/reparse points on
+// every path component and SQLite sidecar (-journal, -wal, -shm), and any
+// resolved path outside files/.
 func prepareConfinedSQLitePath(rawPath string) (*confinedSQLitePath, types.ErrorCode) {
-	// modernc.org/sqlite's newConn strips and evaluates query parameters after
-	// '?' (including _pragma and vfs) even for plain paths, and C strings stop
-	// at NUL. Reject both before any filesystem lookup.
-	if strings.ContainsAny(rawPath, "?\x00") {
+	// C strings stop at NUL: reject it before any filesystem lookup.
+	path, ok := fileIOPath(rawPath)
+	if !ok || strings.Contains(rawPath, "\x00") {
 		return nil, types.E_INVARG
 	}
-	sanitized, err := sanitizeFilePath(rawPath)
-	if err != nil || strings.ContainsAny(sanitized, "?\x00") {
-		return nil, types.E_INVARG
-	}
+	// SQLite's VFS drops repeated and trailing slashes too.
+	sanitized := filepath.Clean(strings.TrimPrefix(path, "files/"))
 	// Toast's sqlite3_open of "files/<path>" cannot create a missing files/:
 	// the open fails, and nothing here creates the directory.
 	if _, err := os.Lstat("files"); errors.Is(err, os.ErrNotExist) {
@@ -429,13 +449,12 @@ func prepareConfinedSQLitePath(rawPath string) (*confinedSQLitePath, types.Error
 	}
 
 	openPath := filepath.Join(realParent, base)
-	// Never pass '?' or a "file:" URI prefix to modernc.org/sqlite, which opens
-	// with SQLITE_OPEN_URI and parses '?' query parameters.
-	if strings.ContainsAny(openPath, "?\x00") || strings.HasPrefix(openPath, "file:") {
-		openPath = resolveFilePath(sanitized)
-		if strings.ContainsAny(openPath, "?\x00") || strings.HasPrefix(openPath, "file:") {
-			return nil, types.E_INVARG
-		}
+	if strings.Contains(openPath, "?") {
+		// modernc.org/sqlite takes what follows a '?' as query parameters, even
+		// in a plain path. It opens with SQLITE_OPEN_URI, so give it the name as
+		// a URI with no '?' left in it. An absolute path is never a URI itself.
+		openPath = "file:///" + strings.TrimPrefix(
+			strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(openPath)), "/")
 	}
 
 	closeRoot = false
@@ -473,6 +492,18 @@ func sqliteOpenError(msg string) types.Result {
 		types.NewInt(0),
 	})
 	return types.Result{Flow: types.FlowException, Error: types.E_NONE, Val: exceptionList}
+}
+
+// sqliteOpenErrorText is the sqlite3_errmsg text of a failed sqlite3_open,
+// which the driver decorates.
+func sqliteOpenErrorText(err error) string {
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) {
+		return err.Error()
+	}
+	tls := libc.NewTLS()
+	defer tls.Close()
+	return libc.GoString(sqlite3.Xsqlite3_errstr(tls, int32(failure.Code())))
 }
 
 func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
@@ -584,23 +615,22 @@ func builtinSqliteOpen(ctx *Execution, args []types.Value) types.Result {
 
 	db, err := sql.Open("sqlite", osPath)
 	if err != nil {
-		return fail(err.Error())
+		return fail(sqliteOpenErrorText(err))
 	}
 	handle.db = db
-	handle.int64s = ctx.RuntimeOptions.SQLiteInt64
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
 	conn, err := db.Conn(context.Background())
 	if err != nil {
-		return fail(err.Error())
+		return fail(sqliteOpenErrorText(err))
 	}
 	handle.conn = conn
 	// Toast opens with SQLite's 2 MiB default. A larger cache changes no result;
 	// it stops each scan of a big database from rereading it through the OS.
-	if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA cache_size = -%d", ctx.RuntimeOptions.SQLiteCacheSizeKiB())); err != nil {
-		return fail(err.Error())
-	}
+	// The pragma reads the schema, which sqlite3_open does not: a file that is
+	// locked or not a database still opens, and the first statement reports it.
+	_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA cache_size = -%d", ctx.RuntimeOptions.SQLiteCacheSizeKiB()))
 	if confined != nil {
 		if err := confined.verifyPostOpen(); err != nil {
 			cleanup()
@@ -700,33 +730,53 @@ func builtinSqliteClose(ctx *Execution, args []types.Value) types.Result {
 
 	handle, code := getSQLiteHandle(ctx, args[0])
 	if code != types.E_NONE {
-		return types.Err(code)
+		return sqliteInvalidHandle(args[0])
 	}
 
-	// A threaded close is already a commit-deferred suspension. Only an
-	// inline close needs to publish its prefix before detaching the handle.
-	if !threadedCall(ctx) && ctx.Context != nil {
+	runtime := ctx.Session.runtime
+	closeHandle := func() types.Result {
+		handle.mu.Lock()
+		for handle.activeOps > 0 && handle.threaded == 0 && !handle.closed {
+			handle.cond.Wait()
+		}
+		// Another close may already have detached this handle and reused its ID.
+		if handle.closed {
+			handle.mu.Unlock()
+			return sqliteInvalidHandle(args[0])
+		}
+		if handle.threaded > 0 {
+			handle.mu.Unlock()
+			return types.Raise(types.NewErr(types.E_PERM), "Handle can't be closed until all worker threads are finished", types.NewInt(0))
+		}
+		handle.activeOps = 1
+		handle.mu.Unlock()
+		// Detach before releasing the slot so no other caller can use it.
+		owned := detachSQLiteHandle(runtime, handle)
+		endSQLiteOperation(handle)
+		if !owned {
+			return sqliteInvalidHandle(args[0])
+		}
+		_ = closeSQLiteConnection(handle)
+		return types.Ok(types.NewInt(0))
+	}
+
+	// Toast closes, or refuses, at once. Only an inline statement of a task
+	// running at the same time, which Toast cannot have, is waited for, and
+	// not on the task's goroutine.
+	handle.mu.Lock()
+	wait := handle.activeOps > 0 && handle.threaded == 0
+	handle.mu.Unlock()
+	if wait && threadedCall(ctx) {
+		return runInBackground(ctx, closeHandle)
+	}
+	// Publish the slice's prefix before detaching the handle.
+	if ctx.Context != nil {
 		if !beginIrreversible(ctx, "sqlite_close") {
 			return abortedAttempt()
 		}
 		ctx.IrreversibleSideEffect = true
 	}
-	runtime := ctx.Session.runtime
-	return runInBackground(ctx, func() types.Result {
-		// The deferred operation owns detachment and cleanup together.
-		// Another close may already have detached this handle and reused its ID.
-		if !detachSQLiteHandle(runtime, handle) {
-			return types.Err(types.E_INVARG)
-		}
-		handle.mu.Lock()
-		for handle.activeOps > 0 {
-			handle.cond.Wait()
-		}
-		handle.mu.Unlock()
-
-		_ = closeSQLiteConnection(handle)
-		return types.Ok(types.NewInt(0))
-	})
+	return closeHandle()
 }
 
 func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
@@ -737,7 +787,7 @@ func builtinSqliteHandles(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_ARGS)
 	}
 
-	// Toast's unordered_map order (sqlite_handle_order.go).
+	// Toast's unordered_map order (handle_order.go).
 	rt := &ctx.Session.runtime.sqlite
 	rt.mu.Lock()
 	out := make([]types.Value, 0, len(rt.handles))
@@ -764,7 +814,7 @@ func builtinSqliteInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	handle.mu.Lock()
-	locks := handle.activeOps
+	locks := handle.threaded
 	handle.mu.Unlock()
 
 	flag := func(bit int64) types.Value {
@@ -848,18 +898,24 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 		return types.Err(code)
 	}
 
-	// Threaded reads start after the attempt commits. Only an inline read
+	// Toast reads the connection at once. Only a statement in progress on the
+	// handle is waited for, and not on the task's goroutine.
+	handle.mu.Lock()
+	wait := handle.activeOps > 0 || handle.threaded > 0
+	handle.mu.Unlock()
+	background := wait && threadedCall(ctx)
+	// A background read starts after the attempt commits. Only an inline read
 	// can add a dependency to the transaction that issued this call.
 	store := ctx.Store
 	var tx *dbstore.StoreTxn
-	if !threadedCall(ctx) && sqliteMayReadOptimistically(ctx) {
+	if !background && sqliteMayReadOptimistically(ctx) {
 		tx = readTxn(ctx)
 		if tx.RequireReadTracking() {
 			ctx.ConflictRetryRequested = true
 			return abortedAttempt()
 		}
 	}
-	return runInBackground(ctx, func() types.Result {
+	read := func() types.Result {
 		if !beginSQLiteOperation(handle) {
 			return types.Err(types.E_INVARG)
 		}
@@ -878,7 +934,11 @@ func builtinSqliteLastInsertRowID(ctx *Execution, args []types.Value) types.Resu
 			r.record(tx, handle.id)
 		}
 		return types.Ok(types.NewInt(sqlite3.Xsqlite3_last_insert_rowid(handle.rawTLS, handle.rawDB)))
-	})
+	}
+	if background {
+		return runInBackground(ctx, read)
+	}
+	return read()
 }
 
 func builtinSqliteLimit(ctx *Execution, args []types.Value) types.Result {
@@ -952,7 +1012,7 @@ func builtinSqliteInterrupt(ctx *Execution, args []types.Value) types.Result {
 
 	handle, code := getSQLiteHandle(ctx, args[0])
 	if code != types.E_NONE {
-		return types.Err(code)
+		return sqliteInvalidHandle(args[0])
 	}
 
 	// sqlite3_interrupt (sqlite.cc:647): with no statement running, SQLite

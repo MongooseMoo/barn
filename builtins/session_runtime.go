@@ -20,6 +20,7 @@ type sessionRuntime struct {
 		mu      sync.Mutex
 		nextID  int64
 		handles map[int64]*mooFileHandle
+		order   handleOrder
 	}
 	sqlite  sqliteSession
 	recycle struct {
@@ -46,8 +47,10 @@ type sessionRuntime struct {
 		entries []FinishedTask
 	}
 	background backgroundHandleTable
-	pcre       pcreStatsCache
-	curl       curlTransportCache
+	// execRunning counts the programs exec() started that have not exited.
+	execRunning atomic.Int32
+	pcre        pcreStatsCache
+	curl        curlTransportCache
 	// Keep cold extension state separate from native caches and their locks.
 	wasm *wasmSessionState
 }
@@ -93,6 +96,7 @@ func (s *Session) Close() error {
 	r.runtime.files.mu.Lock()
 	files := r.runtime.files.handles
 	r.runtime.files.handles = make(map[int64]*mooFileHandle)
+	r.runtime.files.order.list = nil
 	r.runtime.files.mu.Unlock()
 	for _, h := range files {
 		if h.file == nil {

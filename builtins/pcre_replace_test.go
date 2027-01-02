@@ -144,3 +144,35 @@ func checkPcreSpaceResult(t *testing.T, result types.Result, catchable bool) {
 		t.Fatalf("uncatchable quota yielded %+v, want seconds abort", result)
 	}
 }
+
+// pcrs keeps the subject before the match ($`) and after it ($') in the two
+// slots after its last group, where groups 33 and 34 would be.
+func TestPcreReplaceSubjectAroundMatch(t *testing.T) {
+	xs := func(n int) string { return strings.Repeat("(x)?", n) }
+	for _, tc := range []struct{ subject, spec, want string }{
+		{"abc", "s/b/[$`|$']/", "a[a|c]c"},
+		{"abcbd", "s/b/<$`|$'>/g", "a<a|cbd>c<abc|d>d"},
+		{"abc", "s//<$`|$'>/g", "<|abc>a<a|bc>b<ab|c>c<abc|>"},
+		{"abc", "s/b/$'$`$&$'/", "acabcc"},
+		{"abcabc", "s/(?<=a)b/[$`|$']/g", "a[a|cabc]ca[abca|c]c"},
+		{"xabcx", "s/^x/[$`|$']/g", "[|abcx]abcx"},
+		{"abc", "s/b/$`/T", "a$`c"},
+		{"abc", "s/b/\\$`/", "a$`c"},
+		{"abbc", "s/b" + xs(33) + "/[$33]/", "a[a]bc"},
+		{"abbc", "s/b" + xs(34) + "/[$34]/", "a[bc]bc"},
+		{"abbc", "s/b" + xs(34) + "/[$+]/", "a[bc]bc"},
+		{"abbc", "s/b" + xs(35) + "/[$35]/", "E_INVARG"},
+		{"abbc", "s/b" + xs(35) + "/[$+]/", "E_INVARG"},
+	} {
+		result := admitTestBuiltin("pcre_replace", newTestExecution(), []types.Value{
+			types.NewStr(tc.subject), types.NewStr(tc.spec),
+		})
+		got := types.NewErr(result.Error).String()
+		if result.IsNormal() {
+			got = result.Val.Str()
+		}
+		if got != tc.want {
+			t.Errorf("pcre_replace(%q, %q) = %q, want %q", tc.subject, tc.spec, got, tc.want)
+		}
+	}
+}

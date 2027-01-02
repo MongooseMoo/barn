@@ -311,17 +311,17 @@ func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
 		return id
 	}
 	left, right := create(0), create(0)
-	wantDescendants := []types.ObjID{0, left, right}
+	wantDescendants := []types.ObjID{0, left}
 	for range ancestorWalkInline {
 		wantDescendants = append(wantDescendants, create(left))
 	}
 	diamond := create(right, left)
-	wantDescendants = append(wantDescendants, diamond)
+	wantDescendants = append(wantDescendants, diamond, right)
 
 	t.Run("ancestors", func(t *testing.T) {
 		tx := store.BeginSnapshot(0)
 		defer tx.Release()
-		want := []types.ObjID{right, left, 0}
+		want := []types.ObjID{right, 0, left}
 		got, code := tx.Ancestors(diamond, false)
 		if code != types.E_NONE || !slices.Equal(got, want) {
 			t.Fatalf("Ancestors = %v, %v, want %v", got, code, want)
@@ -339,7 +339,7 @@ func TestHierarchyWalkOrderAndRelationshipReads(t *testing.T) {
 	t.Run("descendants", func(t *testing.T) {
 		tx := store.BeginSnapshot(0)
 		defer tx.Release()
-		// The diamond parent's breadth-first encounter is through left.
+		// The diamond's first encounter is through left, before right.
 		got, code := tx.Descendants(0, true)
 		if code != types.E_NONE || !slices.Equal(got, wantDescendants) {
 			t.Fatalf("Descendants = %v, %v, want %v", got, code, wantDescendants)
@@ -440,6 +440,10 @@ func TestTransactionAdoptLiveRelationshipsSeesMove(t *testing.T) {
 	}
 	if location != newLocation {
 		t.Fatalf("tx Location after adopt = #%d, want #%d", location, newLocation)
+	}
+	lastMove, _ := tx.LastMove(obj)
+	if source, _ := lastMove.MapGet(types.NewStr("source")); source.ID() != oldLocation {
+		t.Fatalf("tx LastMove after adopt = %v, want source #%d", lastMove, oldLocation)
 	}
 	if errCode := tx.SetPropertyValue(0, "a", types.NewInt(2)); errCode != types.E_NONE {
 		t.Fatalf("SetPropertyValue failed: %v", errCode)

@@ -45,7 +45,7 @@ func (vm *VM) executeIndex() error {
 			return newMooError(types.E_TYPE, "invalid map key type")
 		}
 		val, ok := collection.MapGet(index)
-		if !ok {
+		if !ok || index.IsNaNFloat() {
 			return newMooError(types.E_RANGE, "map key not found")
 		}
 		vm.Push(val)
@@ -396,11 +396,13 @@ func (vm *VM) executeRange() error {
 	case types.TYPE_MAP:
 		// Toast execute.cc OP_RANGE_REF: the bound types, then compare()
 		// on the bounds. from sorting after to gives [] whatever the keys;
-		// otherwise a missing key raises E_RANGE.
+		// otherwise a missing key raises E_RANGE. compare() puts any float
+		// after a NaN and a NaN after any float.
 		if err := mapRangeBoundMismatch(start, end); err != nil {
 			return err
 		}
-		if types.CompareMapKeys(start, end) > 0 {
+		unordered := start.Type() == types.TYPE_FLOAT && end.Type() == types.TYPE_FLOAT && (start.IsNaN() || end.IsNaN())
+		if unordered || types.CompareMapKeys(start, end) > 0 {
 			vm.Push(types.NewEmptyMap())
 			return nil
 		}

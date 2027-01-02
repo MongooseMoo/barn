@@ -89,7 +89,7 @@ func (s *Runtime) runTaskWithGrant(t *Task, cpu *task.CPUWorker, scope *admissio
 	var elapsed int64
 	if background {
 		s.scheduler.beginBackgroundQueueSlice(owner)
-		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed) }()
+		defer func() { s.scheduler.finishBackgroundQueueSlice(owner, elapsed, t) }()
 	}
 	var taskCtx context.Context
 	var cancel context.CancelFunc
@@ -603,21 +603,49 @@ func (s *Runtime) handOffSuspended(t *Task, ctx *task.Context, bcVM *vm.VM, anon
 	// Just return without setting state to Completed
 }
 
+// The #0 verbs Toast calls for a run that ended in an error or ran out of
+// ticks or seconds, and for one that took too long.
+const (
+	uncaughtErrorHook = "handle_uncaught_error"
+	taskTimeoutHook   = "handle_task_timeout"
+	laggingTaskHook   = "handle_lagging_task"
+)
+
+// isErrorHookRun reports whether this run of t is the first of a server hook
+// whose own failure Toast reports to the player only (do_server_verb_task
+// without database tracebacks). Once the hook has suspended it is a task like
+// any other (execute.cc resume_from_previous_vm).
+func isErrorHookRun(t *Task, resumed bool) bool {
+	return !resumed && t.Context.ServerInitiated && t.This == 0 &&
+		(t.VerbName == uncaughtErrorHook || t.VerbName == taskTimeoutHook || t.VerbName == laggingTaskHook)
+}
+
 // reportUncaughtException kills a task whose slice ended in an uncaught
 // exception and reports it through the appropriate database hook and, if
 // unhandled, the fallback traceback. The slice's own
 // writes are already committed and the commit gate released by the time it
-// runs.
-func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result, attemptTicks, executedTicks int64) {
+// runs. lag says whether #0:handle_lagging_task ran for the slice, and resumed
+// whether the slice continued a suspended task.
+func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, result types.Result, attemptTicks, executedTicks int64, lag lagReport, resumed bool) {
 	t.SetState(task.TaskKilled)
-	handled := false
-	var timeoutResource string
+	hook, message := uncaughtErrorHook, result.ErrorMessage()
+	var resource string
 	switch result.Reason {
 	case types.ExceptionReasonTickBudget:
-		timeoutResource = "ticks"
+		resource = "ticks"
 	case types.ExceptionReasonSecondsBudget:
-		timeoutResource = "seconds"
+		resource = "seconds"
 	}
+	if resource != "" {
+		hook, message = taskTimeoutHook, "Task ran out of "+resource
+	}
+	// Toast keeps the name of the hook to call in one variable, which the run of
+	// #0:handle_lagging_task replaces with its own: none unless it failed too
+	// (execute.cc run_interpreter). Without one the failure is not reported.
+	if lag.hookRan {
+		hook = lag.hook
+	}
+	t.errorHook = hook
 	// Prefer the activation stack snapshotted at raise time (carried on the
 	// result): the live call stack has already unwound, so it would report the
 	// eval frame instead of the verb where the error occurred, and it carries
@@ -626,46 +654,21 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	if len(stack) == 0 {
 		stack = types.ExpandBuiltinFrames(t.GetCallStack())
 	}
-	isDatabaseHandler := t.Context.ServerInitiated && t.This == 0 && (t.VerbName == "handle_uncaught_error" || t.VerbName == "handle_task_timeout")
-	if !isDatabaseHandler && timeoutResource != "" {
-		handled = s.callTaskTimeoutHook(t, scope, stack, timeoutResource)
-	}
 
-	// Toast gives #0:handle_uncaught_error the first opportunity to handle
-	// every uncaught task exception. A truthy return or a suspended handler
-	// suppresses the fallback traceback. The handler itself runs with database
-	// traceback dispatch disabled, so an error there falls back to the original
-	// task's traceback instead of recursively invoking the same hook.
-	if !isDatabaseHandler && timeoutResource == "" {
-		// Count every uncaught task exception here, before #0:handle_uncaught_error
-		// gets its chance: a handled error is still an uncaught one, and on the real
-		// Mongoose workload each one is a global write to $wiz_utils.traceback_log.
-		s.uncaughtExceptions.Add(1)
-		stackValues := make([]types.Value, 0, len(stack))
-		for i := len(stack) - 1; i >= 0; i-- {
-			stackValues = append(stackValues, stack[i].ToList(true, s.session.IncludeRTVars(t.Context)))
+	// The hook gets the first opportunity to handle the failure. A truthy return
+	// or a suspended hook suppresses the fallback traceback. The hook itself runs
+	// with database traceback dispatch disabled, so an error there falls back to
+	// the original task's traceback instead of recursively invoking the same hook.
+	handled := false
+	if !isErrorHookRun(t, resumed) {
+		if resource == "" {
+			// Count every uncaught task exception here, before #0:handle_uncaught_error
+			// gets its chance: a handled error is still an uncaught one, and on the real
+			// Mongoose workload each one is a global write to $wiz_utils.traceback_log.
+			s.uncaughtExceptions.Add(1)
 		}
-		formattedLines := task.FormatTraceback(stack, result.ErrorMessage())
-		formattedValues := make([]types.Value, 0, len(formattedLines))
-		for _, line := range formattedLines {
-			formattedValues = append(formattedValues, types.NewStr(line))
-		}
-		handlerMessage := types.NewStr(result.ErrorMessage())
-		handlerCode := types.NewErr(result.Error)
-		handlerValue := types.NewInt(0)
-		if result.Val.Type() == types.TYPE_LIST && result.Val.Len() >= 3 {
-			handlerCode = result.Val.Get(1)
-			handlerValue = result.Val.Get(3)
-		}
-		handlerResult, handlerErr := s.runServerVerbTask(0, "handle_uncaught_error", []types.Value{
-			handlerCode,
-			handlerMessage,
-			handlerValue,
-			types.NewList(stackValues),
-			types.NewList(formattedValues),
-		}, t.Owner, "", func(id int64) { s.BindCommandDiagnostic(id, t.Context.CommandDiagnostic) }, scope, true)
-		if handlerErr == nil {
-			handled = handlerResult.Flow == types.FlowSuspend || (handlerResult.Flow != types.FlowException && handlerResult.Val.Truthy())
+		if hook != "" {
+			handled = s.callErrorHook(t, scope, hook, result, stack, resource, message)
 		}
 	}
 
@@ -673,7 +676,7 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	// whether or not a database hook handled it (including a failure of the hook
 	// task itself). This record is Barn's own; what the player sees is below.
 	s.logTraceback(t, result, stack, handled, attemptTicks, executedTicks)
-	if !handled {
+	if !handled && hook != "" {
 		// When a database's eval verb catches the error itself — e.g. Test.db
 		// wraps results as {status, result} — the task completes normally and
 		// never reaches this branch. Tick exhaustion keeps its friendlier line.
@@ -686,6 +689,30 @@ func (s *Runtime) reportUncaughtException(t *Task, scope *admission.Scope, resul
 	}
 	// Clean up call stack after traceback has been sent
 	t.ClearCallStack()
+}
+
+// callErrorHook runs #0:hook on t's failure and reports whether it handled it.
+// The arguments are those of the failure: the resource t ran out of, or its
+// error, then the stack and the traceback.
+func (s *Runtime) callErrorHook(t *Task, scope *admission.Scope, hook string, result types.Result, stack []types.ActivationFrame, resource, message string) bool {
+	args := []types.Value{types.NewStr(resource)}
+	if resource == "" {
+		args = []types.Value{types.NewErr(result.Error), types.NewStr(message), types.NewInt(0)}
+		if result.Val.Type() == types.TYPE_LIST && result.Val.Len() >= 3 {
+			args[0], args[2] = result.Val.Get(1), result.Val.Get(3)
+		}
+	}
+	frames := make([]types.Value, 0, len(stack))
+	for i := len(stack) - 1; i >= 0; i-- {
+		frames = append(frames, stack[i].ToList(true, s.session.IncludeRTVars(t.Context)))
+	}
+	var traceback []types.Value
+	for _, line := range task.FormatTraceback(stack, message) {
+		traceback = append(traceback, types.NewStr(line))
+	}
+	_, answer, err := s.launchServerVerbTask(0, hook, append(args, types.NewList(frames), types.NewList(traceback)), t.Owner, "",
+		serverHookOptions{scope: scope, system: true, reports: t, onStart: func(id int64) { s.BindCommandDiagnostic(id, t.Context.CommandDiagnostic) }})
+	return err == nil && (answer.Flow == types.FlowSuspend || answer.Flow != types.FlowException && answer.Val.Truthy())
 }
 
 type taskRetryState struct {
@@ -833,24 +860,6 @@ func (slice *taskSliceExecution) dropUnpublished() {
 	t.SetTaskLocal(state.saved.TaskLocal)
 	t.SetWakeValue(state.saved.WakeValue)
 	t.Result.Val = types.None
-}
-
-func (s *Runtime) callTaskTimeoutHook(t *Task, scope *admission.Scope, stack []types.ActivationFrame, resource string) bool {
-	stackValues := make([]types.Value, 0, len(stack))
-	for i := len(stack) - 1; i >= 0; i-- {
-		stackValues = append(stackValues, stack[i].ToList(true, s.session.IncludeRTVars(t.Context)))
-	}
-	traceLines := task.FormatTraceback(stack, "Task ran out of "+resource)
-	traceValues := make([]types.Value, 0, len(traceLines))
-	for _, line := range traceLines {
-		traceValues = append(traceValues, types.NewStr(line))
-	}
-	result, err := s.runServerVerbTask(0, "handle_task_timeout", []types.Value{
-		types.NewStr(resource),
-		types.NewList(stackValues),
-		types.NewList(traceValues),
-	}, t.Owner, "", func(id int64) { s.BindCommandDiagnostic(id, t.Context.CommandDiagnostic) }, scope, true)
-	return err == nil && (result.Flow == types.FlowSuspend || (result.Flow != types.FlowException && result.Val.Truthy()))
 }
 
 func (s *Runtime) sendTaskLine(player types.ObjID, line string, diagnostic *metrics.Command) {

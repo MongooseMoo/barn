@@ -43,7 +43,7 @@ func TestVerbPrototypeAndPassReceivers(t *testing.T) {
 	if ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	for name, source := range map[string]string{"probe": "return this;", "delegate": "return pass();"} {
+	for name, source := range map[string]string{"probe": "return this;", "delegate": "return pass();", ":prefixed": "return verb;"} {
 		verb := dbstore.NewVerb([]string{name}, 0, dbstore.VerbExecute|dbstore.VerbDebug, dbstore.VerbArgs{}, []string{source})
 		if _, ec := store.AddVerb(prototype, verb); ec != types.E_NONE {
 			t.Fatal(ec)
@@ -52,6 +52,7 @@ func TestVerbPrototypeAndPassReceivers(t *testing.T) {
 	for name, value := range map[string]types.Value{
 		"obj_proto": types.NewObj(prototype), "str_proto": types.NewObj(prototype),
 		"int_proto": types.NewAnon(anon), "anonymous_fixture": types.NewAnon(anon),
+		"bool_proto": types.NewObj(prototype),
 	} {
 		if ec := txn.DefineProperty(0, name, dbstore.NewProperty(value, 0, dbstore.PropRead, false, true)); ec != types.E_NONE {
 			t.Fatal(ec)
@@ -60,6 +61,8 @@ func TestVerbPrototypeAndPassReceivers(t *testing.T) {
 	for _, test := range []struct{ name, source, want string }{
 		{"invalid object fallback", `return {#90:probe(), #-1:probe(), #0:test_return()};`, `{#90, #-1, 42}`},
 		{"missing verb on #-1", `try return #-1:bad(); except e (ANY) return e[1..3]; endtry`, `{E_VERBNF, "Verb not found: bad", {#-1, "bad"}}`},
+		{"no prototype for a BOOL", "return `true:probe() ! ANY';", `E_TYPE`},
+		{"colon dropped from verb", `n = ":prefixed"; return {#1:(n)(), #1:(":prefixed")(), "text":(n)()};`, `{"prefixed", "prefixed", "prefixed"}`},
 		{"reject anonymous prototype", "return `123:probe() ! ANY';", `E_TYPE`},
 		{"direct anonymous dispatch", `return #0.anonymous_fixture:probe() == #0.anonymous_fixture;`, `1`},
 		{"numbered pass", `try return #1:delegate(); except e (ANY) return e[1..3]; endtry`, `{E_VERBNF, "Verb not found: #1:delegate()", {#1, "delegate"}}`},

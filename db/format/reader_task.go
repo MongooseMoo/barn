@@ -336,8 +336,8 @@ func (database *Database) readNativeBuiltin(r *bufio.Reader) (*task.NativeBuilti
 }
 
 func (database *Database) readNativeBuiltinFor(r *bufio.Reader, name string, depth int) (*task.NativeBuiltinSnapshot, error) {
-	if depth > maxCheckpointNesting {
-		return nil, fmt.Errorf("checkpoint builtin nesting exceeds %d", maxCheckpointNesting)
+	if depth > maxBuiltinNesting {
+		return nil, fmt.Errorf("checkpoint builtin nesting exceeds %d", maxBuiltinNesting)
 	}
 	saved := &task.NativeBuiltinSnapshot{Name: name}
 	switch name {

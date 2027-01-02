@@ -98,7 +98,10 @@ def split_emergency_bootstrap(script: str) -> str:
     if prefix_start < 0:
         raise RuntimeError("bootstrap statement prefix is missing")
     prefix = script[prefix_start + 2:match.start()]
-    return (script[:prefix_start] + ";;" + match.group(1) + "\n;;" + prefix
+    # A save this runner already prepared has the account; asking for it again
+    # raises, and the world's error handler then queues tasks of its own.
+    create = f'if (!maphaskey($account_manager.accounts, "{bench.BOOTSTRAP_USER}")) {match.group(1)} endif'
+    return (script[:prefix_start] + ";;" + create + "\n;;" + prefix
             + script[match.end():])
 
 

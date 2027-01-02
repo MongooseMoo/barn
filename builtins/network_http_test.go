@@ -326,6 +326,19 @@ func TestParseHTTPMessageRejectsInvalidChunkFraming(t *testing.T) {
 
 // Toast's read_http() maps carry only method or status, uri, headers and body
 // (src/tasks.cc on_message_complete_callback); no version or reason key.
+func TestHTTPUpgradeStopsAtHeaders(t *testing.T) {
+	for _, message := range []string{
+		"GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+		"GET / HTTP/1.1\r\nuPgRaDe: other\r\n\r\n",
+		"CONNECT example.org:443 HTTP/1.1\r\n\r\n",
+	} {
+		result, used, complete := parseHTTPMessage("request", []byte(message+"extra"))
+		if !complete || used != len(message) || mustIntAt(t, result, "upgrade") != 1 {
+			t.Fatalf("%q consumed %d, complete %v: %v", message, used, complete, result)
+		}
+	}
+}
+
 func TestParseHTTPMessageHasOnlyToastKeys(t *testing.T) {
 	tests := []struct {
 		kind, data string
@@ -660,31 +673,34 @@ func TestReadHTTPCaseInsensitiveTypeAndPermBeforeInvarg(t *testing.T) {
 	}
 }
 
-type closedStubConn struct {
-	*stubConn
-	done <-chan struct{}
-}
-
-func (c closedStubConn) Done() <-chan struct{} { return c.done }
-
-// A closed connection keeps its input queue until the disconnect is processed
-// (ToastStunt tasks.cc make_http_task looks only at the queue).
-func TestReadHTTPWaitsOnClosedConnectionUntilItsDisconnect(t *testing.T) {
+// boot_player() leaves the connection to its task until the slice ends, so
+// read_http() waits there. A later task finds the connection closed, as after
+// Toast's main loop (server.cc main_loop, tasks.cc make_http_task).
+func TestReadHTTPWaitsOnlyForTheTaskThatBooted(t *testing.T) {
 	for _, args := range [][]types.Value{
 		{types.NewStr("request"), types.NewObj(7)},
 		{types.NewStr("request")},
 	} {
-		ctx := newReadHTTPTestExecution(t, 2, 2, true, 52, 52)
-		closed := make(chan struct{})
-		close(closed)
-		configureTestHost(ctx.Session, func(host *Host) {
-			host.ConnManager = &stubConnManager{conn: closedStubConn{
-				stubConn: &stubConn{id: 7, lastInputTaskID: 52},
-				done:     closed,
-			}}
-		})
-		if result := builtinReadHTTP(ctx, args); result.Flow != types.FlowSuspend {
-			t.Errorf("read_http with %d arguments = %#v, want it to wait", len(args), result)
+		for _, test := range []struct {
+			later bool
+			want  types.ControlFlow
+		}{{false, types.FlowSuspend}, {true, types.FlowException}} {
+			ctx := newReadHTTPTestExecution(t, 2, 2, true, 52, 52)
+			ctx.StoreTxn = ctx.Store.BeginSnapshot(0)
+			t.Cleanup(ctx.StoreTxn.Release)
+			conn := &closableConn{stubConn: &stubConn{id: 7, lastInputTaskID: 52}, done: make(chan struct{})}
+			configureTestHost(ctx.Session, func(host *Host) {
+				host.ConnManager = &bootingConnManager{stubConnManager: &stubConnManager{}, conn: conn}
+			})
+			if result := builtinBootPlayer(ctx, []types.Value{types.NewObj(7)}); result.IsError() {
+				t.Fatalf("boot_player = %#v", result)
+			}
+			if test.later {
+				FlushPendingEffects(ctx)
+			}
+			if result := builtinReadHTTP(ctx, args); result.Flow != test.want {
+				t.Errorf("read_http with %d arguments, in a later task %v = %#v, want flow %v", len(args), test.later, result, test.want)
+			}
 		}
 	}
 }

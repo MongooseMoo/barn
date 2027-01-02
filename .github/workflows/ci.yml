@@ -404,6 +404,7 @@ jobs:
             --moo-suite-root="${{ github.workspace }}/tests/mongoose-conformance" \
             --moo-suite-path=builtins/coverage.yaml \
             --moo-suite-path=builtins/respond_to_waifs.yaml \
+            --moo-suite-path=builtins/json_diagnostics.yaml \
             --server-command "${{ github.workspace }}/scripts/managed-conformance-barn.sh --fixture-launch ${{ github.workspace }}/bin/barn ${{ github.workspace }}/profiles/barn/mongoose-outbound-on.conf {server_dir} {port} fixture_ports={fixture_ports} --db {db} --profile-id=barn-linux-testdb-fork --profile-manifest={manifest}" \
             --server-db="${{ github.workspace }}/.tmp/conformance/db/Test.db" \
             --server-db-dir="${{ github.workspace }}/.tmp/conformance/db/startup" \

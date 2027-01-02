@@ -176,3 +176,18 @@ func addCommandTestVerb(t *testing.T, store *dbstore.Store, objID types.ObjID, n
 		t.Fatalf("add verb #%d:%s: %v", objID, name, err)
 	}
 }
+
+// Toast looks for huh with db_find_callable_verb, which passes over a verb
+// without the x flag.
+func TestFindHuhVerbNeedsExecutePermission(t *testing.T) {
+	store := dbstore.NewStore()
+	addCommandTestObject(t, store, 2, "player", types.ObjNothing, nil)
+	addCommandTestObject(t, store, 3, "room", types.ObjNothing, nil)
+	if _, err := store.AddVerb(3, dbstore.NewVerb([]string{"huh"}, 2, dbstore.VerbDebug,
+		dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}, []string{"return 1;"})); err != types.E_NONE {
+		t.Fatal(err)
+	}
+	if match := FindHuhVerb(store, 2, 3, false); match != nil {
+		t.Fatalf("FindHuhVerb = %+v, want none", match)
+	}
+}

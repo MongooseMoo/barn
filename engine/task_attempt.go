@@ -50,6 +50,7 @@ type taskSliceExecution struct {
 	rerunTicks, lostAttemptTicks int64
 	rerunVMWall                  time.Duration
 	suffixStart                  time.Time
+	prefixWall                   time.Duration // of the run, before the latest retry checkpoint
 	// sliceEntryCPU is the CPU charged when the slice (or its suffix after
 	// external I/O) started. A rerun starts from it, as from sliceEntryTicks.
 	sliceEntryCPU time.Duration
@@ -326,9 +327,12 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	}
 	slice.executedTicks += attemptTicks
 	metrics.ObserveRuntime(metrics.VMAttempt, id, vmElapsed, attemptTicks)
+	// Toast times the whole run, the time it blocks in a builtin included.
+	runElapsed := slice.prefixWall + vmElapsed
 	// Lost work starts at the latest retry checkpoint. A committed prefix
 	// (including the I/O wait) is never executed again.
 	if slice.suffixStart != vmStarted {
+		slice.prefixWall += slice.suffixStart.Sub(vmStarted)
 		vmElapsed = time.Since(slice.suffixStart)
 		attemptTicks = max(slice.bcVM.Ticks-slice.sliceEntryTicks, 0)
 	}
@@ -533,7 +537,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 
 	// Toast appends the finished_tasks() record after every interpreter run,
 	// whatever its outcome.
-	s.recordFinishedTask(t, result, vmElapsed, lagInfo)
+	s.recordFinishedTask(t, result, runElapsed, lagInfo)
 
 	// Check context deadline
 	select {
@@ -550,8 +554,9 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	default:
 	}
 
+	var lag lagReport
 	if committed {
-		s.reportLaggingTask(t, scope, result, vmElapsed, lagInfo)
+		lag = s.reportLaggingTask(t, scope, result, runElapsed, lagInfo)
 	}
 
 	// Handle suspend
@@ -591,7 +596,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		t.SetState(task.TaskKilled)
 		t.ClearCallStack()
 	} else if result.Flow == types.FlowException {
-		s.reportUncaughtException(t, scope, result, attemptTicks, slice.executedTicks)
+		s.reportUncaughtException(t, scope, result, attemptTicks, slice.executedTicks, lag, lagInfo.resumed)
 	} else {
 		t.SetState(task.TaskCompleted)
 	}

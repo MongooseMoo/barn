@@ -1,7 +1,10 @@
 package vm
 
 import (
+	"fmt"
+	"log/slog"
 	"math"
+	"strings"
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
@@ -293,9 +296,9 @@ func (vm *VM) executeMaphaskeyKeyed() error {
 // does, whatever else the map holds. maphaskey walks the map's Toast-ordered
 // tree (types.Value.GetWithCase); its comparator orders integers, objects,
 // errors, strings, booleans, WAIFs and non-NaN floats totally (booleans and
-// WAIFs since Toast 2.8), but NaN against any float is unordered, so for that
-// key the walk's answer depends on the other keys. Anonymous-object keys are
-// E_TYPE here and keep the conservative whole-slot read.
+// WAIFs since Toast 2.8), but it never finds a NaN key that MapGet returns.
+// Anonymous-object keys are E_TYPE here and keep the conservative whole-slot
+// read.
 func orderedLookupKey(key types.Value) bool {
 	switch key.Type() {
 	case types.TYPE_INT, types.TYPE_OBJ, types.TYPE_ERR, types.TYPE_STR, types.TYPE_BOOL, types.TYPE_WAIF:
@@ -643,10 +646,18 @@ func (vm *VM) executeSetPropNamed(propName string, builtin bool) error {
 		if errCode := objectExistsForRead(txn, objID); errCode != types.E_NONE {
 			return newMooErrorf(types.E_INVIND, "invalid object #%d", objID)
 		}
+		wizardBit := strings.EqualFold(propName, "wizard")
+		wasWizard := false
+		if wizardBit {
+			wasWizard, _ = txn.HasObjectFlag(objID, dbstore.FlagWizard)
+		}
 		// Check for built-in property assignment first
 		if isBuiltin, errCode := setBuiltinProperty(vm.Builtins, txn, objID, propName, value, vm.Context); isBuiltin {
 			if errCode != types.E_NONE {
 				return newMooErrorf(errCode, "cannot set built-in property %s", propName)
+			}
+			if wizardBit && value.Truthy() != wasWizard {
+				vm.logWizardBit(objID, !wasWizard)
 			}
 			return nil
 		}
@@ -872,6 +883,22 @@ func boolPropertyValue(txn *dbstore.StoreTxn, objID types.ObjID, flag dbstore.Ob
 	return types.NewInt(0), true
 }
 
+// logWizardBit logs who changed an object's wizard bit and where, as Toast does
+// (execute.cc run, OP_PUT_PROP).
+func (vm *VM) logWizardBit(objID types.ObjID, set bool) {
+	what, event := "WIZARDED", "Wizard bit set."
+	if !set {
+		what, event = "DEWIZARDED", "Wizard bit unset."
+	}
+	traceback := task.FormatTraceback(vm.snapshotActivationFrames(vm.CurrentLine()), event)
+	result := builtins.LogOnCommit(vm.builtinExecution(), "wizard bit", slog.LevelWarn,
+		fmt.Sprintf("%s: #%d by programmer #%d", what, objID, vm.Context.Programmer),
+		slog.String("traceback", strings.Join(traceback, "\n")))
+	if result.Flow == types.FlowAbortAttempt {
+		vm.abortAttempt()
+	}
+}
+
 // setBuiltinProperty sets mutable server-maintained object properties.
 func setBuiltinProperty(session *builtins.Session, txn *dbstore.StoreTxn, objID types.ObjID, name string, value types.Value, ctx *task.Context) (bool, types.ErrorCode) {
 	key, _ := bytecode.BuiltinPropertyKey(name)
@@ -935,7 +962,7 @@ func checkBuiltinPropertyOwner(session *builtins.Session, txn *dbstore.StoreTxn,
 	if ctx == nil || ctx.IsWizard() {
 		return types.E_NONE
 	}
-	if session.IsProtectedBuiltin(name) {
+	if session.IsProtectedBuiltinForTask(ctx, name) {
 		return types.E_PERM
 	}
 	owner, errCode := txn.ObjectOwner(objID)

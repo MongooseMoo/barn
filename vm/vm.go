@@ -1540,6 +1540,15 @@ dispatch:
 					}
 					break
 				}
+				if !opTagging && op == bytecode.OP_GET_VAR && code[ip+2] == byte(bytecode.OP_POP) &&
+					(v.Type() == types.TYPE_LIST || v.Type() == types.TYPE_MAP) {
+					a := &assignments[(ip>>1)%len(assignments)]
+					if end := a.executeLocal(vm, cur, ip, v); end != 0 {
+						propertyMask = 0
+						ip = end
+						continue
+					}
+				}
 				// Fuse receivers in the interpreter only. Canonical
 				// bytecode remains intact for coverage and saved continuations.
 				if !opTagging && code[ip+2] == byte(bytecode.OP_SET_LOCAL) && v.Type() == types.TYPE_OBJ {
@@ -1827,12 +1836,13 @@ func (vm *VM) syncTaskLineNumbers() {
 	}
 	lineNumbers := make([]int, len(vm.Frames))
 	for i, frame := range vm.Frames {
-		lineNumbers[i] = stackFrameLine(frame)
+		lineNumbers[i] = frame.SourceLine()
 	}
 	vm.Task.UpdateCallStackLineNumbers(lineNumbers)
 }
 
-func stackFrameLine(frame *StackFrame) int {
+// SourceLine reports the instruction that called or suspended this frame.
+func (frame *StackFrame) SourceLine() int {
 	if frame.Program == nil {
 		return 1
 	}

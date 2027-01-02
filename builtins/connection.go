@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,26 +24,32 @@ type readSource struct {
 	player                        types.ObjID
 	connectionID, lastInputTaskID int64
 	offline                       bool
+	closed                        bool // booted by an earlier task and still registered
 }
 
 func findReadSource(ctx *Execution, player types.ObjID) (source readSource, found bool) {
 	source.player = player
 	if conn := resolveConnection(ctx, player); conn != nil {
 		source.connectionID = conn.ConnectionID()
+		select {
+		case <-conn.Done():
+			source.closed = true
+		default:
+		}
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
 			source.lastInputTaskID = inputConn.LastInputTaskID()
 		}
 		return source, true
 	}
 	info, offline := offlineInput(ctx, player)
-	source.lastInputTaskID, source.offline = info.LastInputTaskID, offline
+	source.lastInputTaskID, source.offline = info.LastInputTaskID, offline && !info.Connected
 	return source, offline
 }
 
 // isOut reports that no line is left and none will come (tasks.cc is_out_of_input).
 func (source readSource) isOut(ctx *Execution) bool {
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
-	return source.offline && (queue == nil || !queue.HasPendingInput(source.player, source.connectionID))
+	return (source.offline || source.closed) && (queue == nil || !queue.HasPendingInput(source.player, source.connectionID))
 }
 
 // beginReading makes the attempt final: consuming input or registering a reader
@@ -56,10 +61,13 @@ func beginReading(ctx *Execution, builtin string) bool {
 	if ctx.Context != nil {
 		ctx.IrreversibleSideEffect = true
 		// The reader observes force_input, flush_input and option writes that
-		// precede it in the same slice.
+		// precede it in the same slice. A connection that the slice boots stays
+		// its until it ends: Toast's main loop closes it after that.
+		boots := holdBackBoots(ctx)
 		if len(ctx.PendingEffects) != 0 {
 			FlushPendingEffects(ctx)
 		}
+		ctx.PendingEffects = append(ctx.PendingEffects, boots...)
 	}
 	return true
 }
@@ -141,7 +149,7 @@ func builtinFlushInput(ctx *Execution, args []types.Value) types.Result {
 	report := conn != nil && len(args) == 2 && args[1].Truthy()
 	session, diagnostic := ctx.Session, ctx.CommandDiagnostic
 	queue, _ := hostOf(ctx).InputForcer.(pendingInputQueue)
-	return publishOnCommit(ctx, "flush_input", func() {
+	return publishOnCommit(ctx, "flush_input", &task.PendingInput{Player: player, Flush: true}, func() {
 		defer touchInput(ctx, player, connectionID)()
 		session.FlushHTTPInput(player)
 		var lines []string
@@ -177,7 +185,8 @@ func builtinForceInput(ctx *Execution, args []types.Value) types.Result {
 	if forcer := hostOf(ctx).InputForcer; forcer != nil {
 		// Create the receipt only for the winning attempt, so a discarded
 		// force_input cannot leave the task waiting on an undeliverable line.
-		return publishOnCommit(ctx, "force_input", func() {
+		input := &task.PendingInput{Player: target.ID(), Bytes: int64(len(line.Str()))}
+		return publishOnCommit(ctx, "force_input", input, func() {
 			var connectionID int64
 			if conn := resolveConnection(ctx, target.ID()); conn != nil {
 				connectionID = conn.ConnectionID()
@@ -255,7 +264,7 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 		if args[1].Type() != types.TYPE_STR {
 			return types.Err(types.E_TYPE)
 		}
-		name := args[1].Str()
+		name := strings.ToLower(args[1].Str())
 		if !validConnectionOption(name) {
 			return types.Err(types.E_INVARG)
 		}
@@ -272,14 +281,8 @@ func builtinConnectionOptions(ctx *Execution, args []types.Value) types.Result {
 			options[o.Name] = o.Value
 		}
 	}
-	names := make([]string, 0, len(options))
-	for name := range options {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	pairs := make([]types.Value, 0, len(names))
-	for _, name := range names {
+	pairs := make([]types.Value, 0, len(connectionOptionNames))
+	for _, name := range connectionOptionNames {
 		pairs = append(pairs, types.NewList([]types.Value{
 			types.NewStr(name),
 			options[name],
@@ -308,10 +311,37 @@ func builtinOutputDelimiters(ctx *Execution, args []types.Value) types.Result {
 	}))
 }
 
+// tlsPathMessage returns Toast's message for listen() options whose certificate
+// or key path is not a string, the key's when both are wrong.
+func tlsPathMessage(args []types.Value) string {
+	if len(args) < 3 || args[2].Type() != types.TYPE_MAP {
+		return ""
+	}
+	message := ""
+	for _, pair := range args[2].Pairs() {
+		if pair[0].Type() != types.TYPE_STR || pair[1].Type() == types.TYPE_STR {
+			continue
+		}
+		switch strings.ToLower(pair[0].Str()) {
+		case "certificate":
+			if message == "" {
+				message = "Certificate path should be a string"
+			}
+		case "key":
+			message = "Private key path should be a string"
+		}
+	}
+	return message
+}
+
 func builtinListen(ctx *Execution, args []types.Value) types.Result {
 	// The listener keeps the object and hands it to every connection's hooks.
 	// Marked before any check: a refused call loses nothing by it.
 	escapeFinalizers(ctx, args...)
+	// Toast reads the certificate and key paths before it looks at permission.
+	if message := tlsPathMessage(args); message != "" {
+		return types.Raise(types.NewErr(types.E_INVARG), message, types.NewInt(0))
+	}
 	if !ctx.IsWizard() {
 		return types.Err(types.E_PERM)
 	}
@@ -344,11 +374,8 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 		Object:   args[0].Obj(),
 		Port:     port,
 	}
-	// Toast (server.cc bf_listen) looks option keys up without regard to case
-	// and reads "TLS", "certificate" and "key" in that order; a non-string
-	// path leaves its message, the key's last.
+	// Toast (server.cc bf_listen) looks option keys up without regard to case.
 	useTLS := false
-	pathMessage := ""
 	if len(args) >= 3 {
 		if args[2].Type() != types.TYPE_MAP {
 			return types.Err(types.E_TYPE)
@@ -383,27 +410,10 @@ func builtinListen(ctx *Execution, args []types.Value) types.Result {
 				}
 				spec.Path = pair[1].Str()
 			case "certificate":
-				if pair[1].Type() != types.TYPE_STR {
-					if pathMessage == "" {
-						pathMessage = "Certificate path should be a string"
-					}
-					continue
-				}
 				spec.TLSCertificatePath = pair[1].Str()
 			case "key":
-				if pair[1].Type() != types.TYPE_STR {
-					pathMessage = "Private key path should be a string"
-					continue
-				}
 				spec.TLSKeyPath = pair[1].Str()
 			}
-		}
-	}
-	if pathMessage != "" {
-		return types.Result{
-			Flow:  types.FlowException,
-			Error: types.E_INVARG,
-			Val:   types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr(pathMessage), types.NewInt(0)}),
 		}
 	}
 	if spec.Protocol == listener.ProtocolTCP {
@@ -477,9 +487,6 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 		return types.Err(types.E_TYPE)
 	}
 	port := args[1].Int()
-	if port <= 0 || port > 65535 {
-		return types.Err(types.E_INVARG)
-	}
 	request := OutboundConnection{Host: args[0].Str(), Port: port, Policy: ctx.RuntimeOptions.OutboundAllowlist}
 	// Toast (server.cc bf_open_network_connection) reads the option keys
 	// without regard to case, before it checks that outbound connections are
@@ -513,7 +520,16 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 		}
 	}
 	if !ctx.RuntimeOptions.OutboundNetwork {
-		return types.Err(types.E_PERM)
+		return outboundDisabled()
+	}
+	// getaddrinfo takes a negative port for an unknown service name.
+	if port < 0 {
+		return types.Raise(types.NewErr(types.E_INVARG), "getaddrinfo error", types.NewStr("Servname not supported for ai_socktype"))
+	}
+	// Deliberate difference from Toast, as in listen(): a port above 65535 is
+	// refused, not wrapped to 16 bits.
+	if port > 65535 {
+		return types.Err(types.E_INVARG)
 	}
 	cm := hostOf(ctx).ConnManager
 	if cm == nil {
@@ -564,22 +580,45 @@ func builtinOpenNetworkConnection(ctx *Execution, args []types.Value) types.Resu
 		}
 	}
 	if err != nil {
-		// network.cc network_open_connection: make_raise_pack(E_INVARG,
-		// "Connection failure", strerror(errno)).
+		// network.cc open_connection: "Connection failure" with strerror(errno),
+		// E_INVARG for the failures it lists and E_QUOTA for any other.
+		code := types.E_INVARG
 		detail := err.Error()
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
 			detail = errno.Error()
+			if !expectedConnectError(errno) {
+				code = types.E_QUOTA
+			}
 		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			detail = syscall.ETIMEDOUT.Error()
 		}
-		return types.Result{
-			Flow:  types.FlowException,
-			Error: types.E_INVARG,
-			Val:   types.NewList([]types.Value{types.NewErr(types.E_INVARG), types.NewStr("Connection failure"), types.NewStr(detail)}),
-		}
+		return types.Raise(types.NewErr(code), "Connection failure", types.NewStr(detail))
 	}
 	return types.Ok(types.NewObj(conn))
+}
+
+// outboundDisabled is the error of every builtin that needs the outbound
+// network when the server runs without it.
+func outboundDisabled() types.Result {
+	return types.Raise(types.NewErr(types.E_PERM), "Outbound network connections are disabled.", types.NewInt(0))
+}
+
+// expectedConnectError reports whether Toast's open_connection counts errno as
+// a bad destination. Windows sockets have their own numbers for the same errors.
+func expectedConnectError(errno syscall.Errno) bool {
+	if runtime.GOOS == "windows" {
+		const addressNotAvailable, networkUnreachable, timedOut, refused = 10049, 10051, 10060, 10061
+		switch errno {
+		case addressNotAvailable, networkUnreachable, timedOut, refused:
+			return true
+		}
+	}
+	switch errno {
+	case syscall.EADDRNOTAVAIL, syscall.ECONNREFUSED, syscall.ENETUNREACH, syscall.ETIMEDOUT:
+		return true
+	}
+	return false
 }
 
 // Bound the connect and handshake budget before converting the MOO integer to

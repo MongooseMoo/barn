@@ -113,33 +113,11 @@ func (s *InputProcessor) callDoCommand(worker *engine.CommandWorker, handler typ
 	return result.Val.Truthy(), nil
 }
 
+// callUserHook runs a connection hook. Its task reports an error itself, to the
+// player or to #0:handle_uncaught_error.
 func (s *InputProcessor) callUserHook(handler types.ObjID, verbName string, player types.ObjID) {
 	args := []types.Value{types.NewObj(player)}
-	result, err := s.runtime.RunServerVerbTaskWithArgstr(handler, verbName, args, player, "", nil)
-	if err != nil {
-		return
-	}
-	if result.Flow == types.FlowException {
-		if result.Error == types.E_VERBNF {
-			return
-		}
-		slog.Warn("user hook error",
-			slog.String("verb", verbName),
-			slog.Int64("player", int64(player)),
-			slog.String("error", types.NewErr(result.Error).String()))
-		s.runtime.SendTracebackToPlayer(player, result, nil)
-	}
-}
-
-// connectMessage returns the server_options.connect_msg value,
-// falling back to "*** Connected ***" if not set.
-func (s *InputProcessor) connectMessage() string {
-	if val, ok := getServerOption(s.store.DirectTxn(), 0, "connect_msg"); ok {
-		if val.Type() == types.TYPE_STR && val.Str() != "" {
-			return val.Str()
-		}
-	}
-	return "*** Connected ***"
+	_, _ = s.runtime.RunServerVerbTaskWithArgstr(handler, verbName, args, player, "", nil)
 }
 
 // loginPlayer associates a connection with a player.
@@ -196,14 +174,12 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 	// Call hooks on the runtime goroutine.
 	if alreadyLoggedIn {
 		slog.Warn("already logged in via switch_player", slog.Int64("conn_id", conn.ID), slog.Int64("player", int64(player)))
-		if newlyCreated {
-			s.callUserHook(conn.ListenerObject(), "user_created", player)
-		}
 		return
 	}
 
 	if reconnection {
-		_ = existingConn.Send("*** Redirecting connection to new port ***")
+		sendServerMessage(existingConn, s.store, "redirect_from_msg", "*** Redirecting connection to new port ***")
+		sendServerMessage(conn, s.store, "redirect_to_msg", "*** Redirecting old connection to this port ***")
 		_ = existingConn.Close()
 		hook := "user_reconnected"
 		if crossListener {
@@ -251,20 +227,13 @@ func (s *InputProcessor) loginPlayer(conn *Connection, player types.ObjID, newly
 		if !ownsPlayer() {
 			return
 		}
-		if conn.ListenerObject() == 0 || conn.PrintMessages() {
-			_ = conn.Send(s.connectMessage())
-			if !ownsPlayer() {
-				return
-			}
-		}
 		s.callUserHook(conn.ListenerObject(), hook, player)
 	} else {
-		if conn.ListenerObject() == 0 || conn.PrintMessages() {
-			_ = conn.Send(s.connectMessage())
-		}
 		if newlyCreated {
+			sendServerMessage(conn, s.store, "create_msg", "*** Created ***")
 			s.callUserHook(conn.ListenerObject(), "user_created", player)
 		} else {
+			sendServerMessage(conn, s.store, "connect_msg", "*** Connected ***")
 			s.callUserHook(conn.ListenerObject(), "user_connected", player)
 		}
 	}

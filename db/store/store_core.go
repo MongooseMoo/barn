@@ -357,9 +357,10 @@ type Store struct {
 	clock publication.Clock
 	// playersChangeTS is the most recent numbered player membership change.
 	playersChangeTS atomic.Uint64
-	// playerIDs stays sorted under the same locks as publishLocked. The
-	// immutable cached list owns its own copy for lock-free readers.
-	playerIDs    []types.ObjID
+	// players stays in membership order under the same locks as publishLocked.
+	// The immutable cached list owns its own copy for lock-free readers.
+	players      []playerEntry
+	playerSeq    atomic.Uint64 // last playerSince handed out
 	playerList   atomic.Pointer[playerListSnapshot]
 	childList    atomic.Pointer[enumerationList]
 	propertyList atomic.Pointer[enumerationList]
@@ -606,12 +607,19 @@ func (s *Store) installImage(id types.ObjID, obj *Object) {
 			return
 		}
 	}
+	if isPlayerImage(obj) {
+		if obj.playerSince == 0 {
+			obj.playerSince = s.playerSeq.Add(1)
+		} else if obj.playerSince > s.playerSeq.Load() {
+			s.playerSeq.Store(obj.playerSince) // loading: nothing else counts yet
+		}
+	}
 	prev := s.slotFor(id).ptr.Swap(obj)
 	if live := validLiveObject(obj); live != validLiveObject(prev) {
 		s.dir.setLive(id, live)
 	}
-	if member := isPlayerImage(obj); isPlayerImage(prev) != member {
-		s.setPlayerMembershipLocked(id, member, objectVersion(obj))
+	if since := playerSince(obj); playerSince(prev) != since {
+		s.setPlayerMembershipLocked(id, since, objectVersion(obj))
 	}
 	wasAnonymous := prev != nil && prev.anonymous
 	if isAnonymous := obj != nil && obj.anonymous; isAnonymous != wasAnonymous {

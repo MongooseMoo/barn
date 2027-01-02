@@ -165,6 +165,7 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		// clone chparentChildren) or edit a clone (renumber), so the view
 		// shares live's instead of copying them.
 		obj.location = live.location
+		obj.lastMove = live.lastMove
 		obj.parents = live.parents
 		obj.children = live.children
 		obj.contents = live.contents

@@ -77,15 +77,17 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		if !visible {
 			continue
 		}
-		if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
-			owner, errCode := objectOwnerForRead(ctx, snapshot.This.ID())
-			if errCode != types.E_NONE || owner != ctx.Programmer {
-				continue
-			}
-		}
 		if countMode {
 			count++
 		} else {
+			if !ctx.IsWizard() && snapshot.This.Type() == types.TYPE_ANON {
+				// Toast lists the task, without the object (anonymizing_var_ref).
+				frame := types.ActivationFrame{ThisValue: snapshot.This}
+				redactAnonymousThis(ctx, &frame)
+				hidden := *snapshot // the entry is shared
+				hidden.Info = snapshot.Info.Set(9, frame.ThisValue)
+				snapshot = &hidden
+			}
 			if place, resumed := resumes[queuedTask.ID]; resumed {
 				// Behind every task already ready at that time.
 				snapshot = snapshot.Resumed(readyAt, math.MaxInt64-int64(len(resumes))+place)
@@ -97,7 +99,8 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 		return types.Ok(types.NewInt(count))
 	}
 	// Toast lists connection readers ahead of the waiting queue, which
-	// enqueue_waiting keeps in ascending start-time order.
+	// enqueue_waiting keeps in ascending start-time order, and the tasks in
+	// exec() or on a background thread last.
 	slices.SortFunc(snapshots, func(a, b *task.QueuedTaskEntry) int {
 		if a.Reading != b.Reading {
 			if a.Reading {
@@ -105,7 +108,7 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 			}
 			return 1
 		}
-		return cmp.Or(a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.External, b.External), a.StartTime.Compare(b.StartTime), cmp.Compare(a.QueueSeq, b.QueueSeq), cmp.Compare(a.ID, b.ID))
 	})
 
 	result := make([]types.Value, len(snapshots))
@@ -115,6 +118,9 @@ func builtinQueuedTasks(ctx *Execution, args []types.Value) types.Result {
 
 	return types.Ok(types.NewList(result))
 }
+
+// taskIDArg is the task number v names: Toast reads it into a C int.
+func taskIDArg(v types.Value) int64 { return int64(int32(v.Int())) }
 
 // liveTaskRow reads task id's store row through the calling task's
 // transaction, reporting whether it names a live task.
@@ -131,7 +137,7 @@ func liveTaskRow(ctx *Execution, id int64) (dbstore.TaskRow, bool) {
 // runtime stops the task once that commits (tasks.cc kill_task). Requires
 // permission: must be task owner or wizard.
 func builtinKillTask(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// The current task ends at its normal publication boundary, without
 	// delivering a MOO exception or canceling the slice's prior writes.
@@ -223,7 +229,7 @@ func enqueueSuspended(ctx *Execution, seconds float64) types.Result {
 // value it replaces. It stages the task's row; the runtime readies the task
 // once that commits.
 func builtinResume(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// Get the value to pass to the resumed task
 	value := types.NewInt(0)
@@ -384,7 +390,8 @@ func builtinCallers(ctx *Execution, args []types.Value) types.Result {
 			values[i] = frame.ThisValue
 		}
 	}
-	if rootEvalCurrent || (!rootEval && !emergencyRoot && len(values) == 0 && ctx.Verb == "") {
+	// A fork inherits eval's empty verb name, but starts a new stack.
+	if rootEvalCurrent || (!rootEval && !emergencyRoot && !ctx.Task.IsForked && len(values) == 0 && ctx.Verb == "") {
 		return types.Ok(evalCallerRowsFor(ctx, includeLineNumbers).synthetic)
 	}
 	if !rootEval {
@@ -515,7 +522,7 @@ func builtinRaise(ctx *Execution, args []types.Value) types.Result {
 // Returns the call stack for a suspended task
 // Each frame is a map with keys: this, verb, programmer, verb_loc, player, line_number
 func builtinTaskStack(ctx *Execution, args []types.Value) types.Result {
-	taskID := args[0].Int()
+	taskID := taskIDArg(args[0])
 
 	// task_stack on the currently running task is invalid (task must be suspended)
 	if taskID == ctx.TaskID {
@@ -681,13 +688,13 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			}
 		}
 		if cm := hostOf(ctx).ConnManager; cm != nil {
-			for _, p := range cm.ConnectedPlayers(true) {
+			for _, p := range connectedPlayers(ctx, cm, true) {
 				add(p)
 			}
 		}
 		// So does an object without a connection that has input waiting.
 		if observer, ok := hostOf(ctx).InputForcer.(offlineInputObserver); ok {
-			for _, p := range observer.OfflineInputPlayers() {
+			for _, p := range observer.OfflineInputPlayers(runningTaskID(ctx)) {
 				add(p)
 			}
 		}
@@ -725,6 +732,9 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			readerID = reader.ID
 		}
 	}
+	if readerID != 0 && killStaged(ctx, readerID) {
+		readerID, parsing = 0, false
+	}
 	var backgroundUsage int64
 	var activeBackground bool
 	if observe := hostOf(ctx).BackgroundQueueUsage; observe != nil {
@@ -732,7 +742,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	}
 	var lastInputTaskID, inputBytes int64
 	usage := int64(-1)
-	offline := false
+	connected, offline := conn != nil, false
 	var handler types.ObjID
 	var suspended, holdInput, disableOOB bool
 	if conn == nil {
@@ -740,9 +750,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 		info, offline = offlineInput(ctx, target)
 		inputBytes, usage, lastInputTaskID = info.Bytes, info.Usage, info.LastInputTaskID
 		handler, holdInput, disableOOB = info.Handler, info.HoldInput, info.DisableOOB
-	}
-	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline {
-		return types.Ok(types.NewInt(0))
+		connected = info.Connected
 	}
 	if conn != nil {
 		if inputConn, ok := conn.(lastInputTaskConnection); ok {
@@ -760,6 +768,23 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 			inputBytes, usage = observer.QueueInputInfo(target, connectionID)
 		}
 	}
+	// Replay only the length changes in call order. The effects themselves
+	// remain private until commit and disappear on retry or an input read.
+	pending := false
+	for i := range ctx.PendingEffects {
+		if input := ctx.PendingEffects[i].Input; input != nil && input.Player == target {
+			if input.Flush {
+				inputBytes = 0
+				pending = false
+			} else {
+				inputBytes += input.Bytes
+				pending = true
+			}
+		}
+	}
+	if conn == nil && background == 0 && readerID == 0 && !activeBackground && !offline && !pending {
+		return types.Ok(types.NewInt(0))
+	}
 	if activeBackground {
 		usage = max(usage, backgroundUsage)
 	}
@@ -767,7 +792,7 @@ func builtinQueueInfo(ctx *Execution, args []types.Value) types.Result {
 	return types.Ok(types.NewMap([][2]types.Value{
 		{types.NewStr("player"), types.NewObj(target)},
 		{types.NewStr("handler"), types.NewObj(handler)},
-		{types.NewStr("connected"), types.NewBool(conn != nil)},
+		{types.NewStr("connected"), types.NewBool(connected)},
 		{types.NewStr("total_input_length"), types.NewInt(inputBytes)},
 		{types.NewStr("last_input_task_id"), types.NewInt(lastInputTaskID)},
 		{types.NewStr("input_suspended"), types.NewBool(suspended)},
@@ -786,6 +811,15 @@ func isCallingTask(ctx *Execution, t *task.State) bool {
 	return (ctx.Task != nil && t == ctx.Task) || (ctx.Context != nil && ctx.TaskID != 0 && t.ID == ctx.TaskID)
 }
 
+// killStaged reports whether this slice has killed the task and not committed.
+func killStaged(ctx *Execution, id int64) bool {
+	if ctx.StoreTxn == nil {
+		return false
+	}
+	row, staged := ctx.StoreTxn.StagedTaskRow(id)
+	return staged && !row.Live()
+}
+
 func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID, visit func(types.ObjID)) {
 	for _, t := range tasks.GetQueuedTasks(player) {
 		if isCallingTask(ctx, t) || t.WaitsOffQueue() {
@@ -795,10 +829,8 @@ func visitBackgroundOwners(ctx *Execution, tasks TaskLister, player *types.ObjID
 		if !matches {
 			continue
 		}
-		if ctx.StoreTxn != nil {
-			if row, staged := ctx.StoreTxn.StagedTaskRow(t.ID); staged && !row.Live() {
-				continue
-			}
+		if killStaged(ctx, t.ID) {
+			continue
 		}
 		visit(entry.Programmer)
 	}

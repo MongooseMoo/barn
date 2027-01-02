@@ -32,7 +32,7 @@ func TestSQLiteRetainsAndRebindsSingleStatements(t *testing.T) {
 	}{
 		{[]types.Value{types.NewInt(7), types.NewStr("first")}, `{{7, "first"}}`},
 		{[]types.Value{types.NewObj(3)}, `{{#3, "NULL"}}`},
-		{[]types.Value{types.NewBool(true), types.NewInt(2147483648)}, `{{"NULL", -2147483648}}`},
+		{[]types.Value{types.NewBool(true), types.NewInt(2147483648)}, `{{"NULL", 2147483648}}`},
 	} {
 		result := builtinSqliteExecute(ctx, []types.Value{id, types.NewStr(text), types.NewList(test.params)})
 		if got := sqliteMustResult(t, result).String(); got != test.want {

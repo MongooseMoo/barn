@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -264,11 +265,7 @@ func (s *Server) LoadDatabase() error {
 		}
 		shutdownMessage := "Server shutdown"
 		if ctx != nil {
-			caller := fmt.Sprintf("#%d", ctx.Programmer)
-			if name, errCode := s.store.DirectTxn().ObjectName(ctx.Programmer); errCode == types.E_NONE && name != "" {
-				caller = name
-			}
-			shutdownMessage = "shutdown() called by " + caller
+			shutdownMessage = "shutdown() called by " + objectLabel(s.store, ctx.Programmer)
 			if message != "" {
 				shutdownMessage += ": " + message
 			}
@@ -312,6 +309,10 @@ func (s *Server) LoadDatabase() error {
 		return fmt.Errorf("configure builtin host: %w", err)
 	}
 
+	if s.predecessor == nil {
+		setSystemIntegerLimits(s.store)
+	}
+
 	// Prime the server-options and protected-builtin caches from the database
 	// before any verb runs, matching Toast's boot-time load_server_options() /
 	// load_server_protect_function_flags(). The MOO may refresh these later by
@@ -339,6 +340,31 @@ func (s *Server) LoadDatabase() error {
 		slog.Int("version", database.Version),
 		slog.Int("objects", len(database.Objects)))
 	return nil
+}
+
+// setSystemIntegerLimits gives #0.maxint and #0.minint, when the database has
+// them, the limits of this server's integers. Toast's least integer constant is
+// one above the least 64-bit value (set_system_object_integer_limits, server.cc).
+func setSystemIntegerLimits(store *dbstore.Store) {
+	tx := store.DirectTxn()
+	for name, limit := range map[string]int64{"maxint": math.MaxInt64, "minint": -math.MaxInt64} {
+		if _, errCode := tx.FindProperty(0, name); errCode != types.E_NONE {
+			continue
+		}
+		if errCode := tx.SetPropertyValue(0, name, types.NewInt(limit)); errCode != types.E_NONE {
+			slog.Error("integer limit not set", slog.String("property", "#0."+name), slog.String("error", types.NewErr(errCode).String()))
+		}
+	}
+}
+
+// objectLabel names an object in a server message: "Name (#N)", or "#N" when
+// the object is gone (object_name, server.cc).
+func objectLabel(store *dbstore.Store, id types.ObjID) string {
+	name, errCode := store.DirectTxn().ObjectName(id)
+	if errCode != types.E_NONE {
+		return fmt.Sprintf("#%d", id)
+	}
+	return fmt.Sprintf("%s (#%d)", name, id)
 }
 
 // GetStore returns the object store
@@ -481,12 +507,6 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 	s.mu.Unlock()
 	s.connManager.StartAccepting()
 
-	s.backgroundWG.Add(1)
-	go func() {
-		defer s.backgroundWG.Done()
-		s.checkpointLoop()
-	}()
-
 	s.awaitSuccessors()
 	if s.predecessor == nil { // which has spoken for this process
 		if err := notifyReady(); err != nil {
@@ -500,15 +520,21 @@ func (s *Server) run(signals <-chan os.Signal, started func()) error {
 
 // mainLoop is the main server loop
 func (s *Server) mainLoop(signals <-chan os.Signal) error {
+	checkpointTimer := time.NewTimer(math.MaxInt64)
+	defer checkpointTimer.Stop()
+	s.armCheckpointTimer(checkpointTimer)
 	for {
 		select {
 		case <-s.ctx.Done():
 			return s.shutdown()
+		case <-checkpointTimer.C:
+			_ = s.requestCheckpoint()
 		case <-s.checkpointChan:
 			if err := s.panicError(); err != nil {
 				return s.shutdownAfterPanic(err, true)
 			}
 			_ = s.checkpoint() // The error is logged before the completion hook.
+			s.armCheckpointTimer(checkpointTimer)
 		case conn := <-s.successors:
 			if err := s.panicError(); err != nil {
 				_ = conn.Close()
@@ -532,26 +558,31 @@ func (s *Server) mainLoop(signals <-chan os.Signal) error {
 	}
 }
 
-// checkpointLoop runs periodic checkpoints
-func (s *Server) checkpointLoop() {
-	if s.checkpointInterval <= 0 {
-		return // Checkpointing disabled
+// nextCheckpointInterval is Toast's set_checkpoint_timer: it reads
+// $server_options.dump_interval each time the timer is set, and a value below a
+// minute means an hour. Without the option --checkpoint-interval counts.
+func (s *Server) nextCheckpointInterval() time.Duration {
+	const shortest, hour = 60, 3600
+	value, ok := getServerOption(s.store.DirectTxn(), 0, "dump_interval")
+	if !ok || value.Type() != types.TYPE_INT {
+		return s.checkpointInterval
 	}
-	ticker := time.NewTicker(s.checkpointInterval)
-	defer ticker.Stop()
-	s.nextCheckpointNano.Store(time.Now().Add(s.checkpointInterval).UnixNano())
+	seconds := value.Int()
+	if seconds < shortest || seconds > int64(math.MaxInt64/time.Second) {
+		seconds = hour
+	}
+	return time.Duration(seconds) * time.Second
+}
 
-	for {
-		select {
-		case <-ticker.C:
-			s.nextCheckpointNano.Store(time.Now().Add(s.checkpointInterval).UnixNano())
-			if err := s.requestCheckpoint(); err != nil {
-				return
-			}
-		case <-s.ctx.Done():
-			return
-		}
+// armCheckpointTimer starts the wait for the next periodic checkpoint anew. It
+// does nothing when --checkpoint-interval 0 has turned these checkpoints off.
+func (s *Server) armCheckpointTimer(timer *time.Timer) {
+	if s.checkpointInterval <= 0 {
+		return
 	}
+	interval := s.nextCheckpointInterval()
+	timer.Reset(interval)
+	s.nextCheckpointNano.Store(time.Now().Add(interval).UnixNano())
 }
 
 func (s *Server) requestCheckpoint() error {
@@ -637,6 +668,10 @@ func (s *Server) checkpointWith(begin checkpointFactory, ordinary bool, mode che
 	return nil
 }
 
+// dumpRetryInterval is how long a shutdown or panic dump waits after the file
+// system refused to take it.
+var dumpRetryInterval = 60 * time.Second
+
 // dumpCheckpoint writes a consistent snapshot without invoking checkpoint hooks.
 // Signal shutdown, like MOO server database shutdown, only dumps current state.
 func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode checkpointMode) (resultErr error) {
@@ -662,18 +697,42 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 				return err
 			}
 		}
-		queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
-		activeConnections := append(slices.Clone(s.checkpointedConns), s.connManager.CheckpointConnections()...)
-		if err := checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...); err != nil {
-			return err
+		capture := func() error {
+			queuedTasks, suspendedTasks := s.runtime.TaskSnapshots()
+			activeConnections := append(slices.Clone(s.checkpointedConns), s.connManager.CheckpointConnections()...)
+			return checkpoint.Capture(s.store, queuedTasks, suspendedTasks, activeConnections, s.runtime.PendingFinalizations()...)
 		}
 		if mode == checkpointTerminal {
 			// Closing input does not stop already dispatched background tasks.
 			// Keep terminal snapshots protected until durable publication finishes.
-			if err := checkpoint.Serialize(); err != nil {
-				return err
+			write := func() error {
+				if err := capture(); err != nil {
+					return err
+				}
+				if err := checkpoint.Serialize(); err != nil {
+					return err
+				}
+				return checkpoint.Publish()
 			}
-			if err := checkpoint.Publish(); err != nil {
+			// Nothing can save the world once the process is gone, so wait and
+			// try again as Toast does (db_file.cc dump_database).
+			err := write()
+			for refused := (*dbformat.WriteError)(nil); errors.As(err, &refused); {
+				slog.Error("Trying to dump database", slog.Any("err", err))
+				_ = checkpoint.Close()
+				for err != nil {
+					slog.Error(fmt.Sprintf("Waiting %d seconds and retrying dump ...", int(dumpRetryInterval.Seconds())))
+					time.Sleep(dumpRetryInterval)
+					var next checkpointStage
+					if next, err = begin(s.dbPath); err != nil {
+						slog.Error("Opening temporary dump file", slog.Any("err", err))
+					} else {
+						checkpoint = next
+					}
+				}
+				err = write()
+			}
+			if err != nil {
 				return err
 			}
 			if ordinary && s.commitLog != nil {
@@ -681,7 +740,7 @@ func (s *Server) dumpCheckpoint(begin checkpointFactory, ordinary bool, mode che
 			}
 			return nil
 		}
-		return nil
+		return capture()
 	}); err != nil {
 		return err
 	}
@@ -853,6 +912,7 @@ func (s *Server) dumpPanic(message string, begin checkpointFactory) {
 		slog.String("go_stack", string(debug.Stack())))
 
 	// Attempt emergency database dump
+	slog.Info("PANIC-DUMPING")
 	if err := s.dumpCheckpoint(begin, false, checkpointTerminal); err != nil {
 		slog.Error("emergency dump failed", slog.Any("err", err))
 	} else {

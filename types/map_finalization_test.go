@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"testing"
 )
@@ -19,9 +18,9 @@ func TestMapWaifSizeUsesStoredEntries(t *testing.T) {
 			t.Fatalf("size %d, want %d, tree built %v", got, want, m.mapHasToastRoot())
 		}
 	}
-	// A NaN key may be omitted by the tree. Only the visible pair counts.
-	key := NewFloat(1)
-	m = NewMap([][2]Value{{key, w}, {NewFloat(math.NaN()), NewStr("hidden")}})
+	// The tree keeps one of two list keys. Only the visible pair counts.
+	key := NewSingletonList(NewInt(1))
+	m = NewMap([][2]Value{{key, w}, {NewSingletonList(NewInt(2)), NewStr("hidden")}})
 	if got, want := ValueBytes(m), ListVarOverhead+MapEntryOverhead+ValueBytes(key)+ValueBytes(w); got != want {
 		t.Fatalf("exceptional map size %d, want %d", got, want)
 	}
@@ -104,7 +103,7 @@ func TestMapFinalizationSkipsPairsOmittedByTheTree(t *testing.T) {
 	kept, dropped := NewWaif(1, 1), NewWaif(1, 1)
 	kept.SetProperty("anon", NewAnon(7))
 	dropped.SetProperty("anon", NewAnon(8))
-	pairs := [][2]Value{{NewFloat(1), kept}, {NewFloat(math.NaN()), dropped}}
+	pairs := [][2]Value{{NewSingletonList(NewInt(1)), kept}, {NewSingletonList(NewInt(2)), dropped}}
 	inline := NewMap(pairs)
 	for i := range 40 {
 		pairs = append(pairs, [2]Value{NewInt(int64(i + 100)), NewInt(0)})

@@ -148,6 +148,13 @@ func (c *Checkpoint) Capture(objectStore *store.Store, queuedTasks, suspendedTas
 	return nil
 }
 
+// WriteError is the file system's refusal of a checkpoint's text, such as a full
+// disk. Nothing was published, and a new checkpoint may succeed later.
+type WriteError struct{ Err error }
+
+func (e *WriteError) Error() string { return e.Err.Error() }
+func (e *WriteError) Unwrap() error { return e.Err }
+
 // setCapture supplies an already materialized snapshot for a verified dump.
 func (c *Checkpoint) setCapture(state persistedState, activeConnections []ActiveConnection) {
 	c.view = &checkpointView{state: state, connections: activeConnections}
@@ -266,7 +273,11 @@ func (c *Checkpoint) Serialize() error {
 	writer.SetTaskSnapshots(state.queued, state.suspended)
 	writer.SetActiveConnections(view.connections)
 	if err := writer.WriteDatabase(); err != nil {
-		return fmt.Errorf("write database: %w", err)
+		err = fmt.Errorf("write database: %w", err)
+		if refused := (*os.PathError)(nil); errors.As(err, &refused) {
+			return &WriteError{Err: err}
+		}
+		return err
 	}
 	// WriteDatabase has flushed every byte. Remember which file produced
 	// the digest so a change between Serialize and Publish is rejected.
@@ -299,7 +310,7 @@ func (c *Checkpoint) publish(validate func(string) error) error {
 	}
 	c.publishStarted = true
 	if err := c.file.Sync(); err != nil {
-		return fmt.Errorf("sync temp file: %w", err)
+		return &WriteError{Err: fmt.Errorf("sync temp file: %w", err)}
 	}
 	info, err := c.file.Stat()
 	if err != nil {
@@ -312,7 +323,7 @@ func (c *Checkpoint) publish(validate func(string) error) error {
 	err = c.file.Close()
 	c.file = nil
 	if err != nil {
-		return fmt.Errorf("close temp file: %w", err)
+		return &WriteError{Err: fmt.Errorf("close temp file: %w", err)}
 	}
 	if validate != nil {
 		if err := validate(c.tempPath); err != nil {

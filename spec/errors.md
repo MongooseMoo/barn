@@ -2,48 +2,54 @@
 
 ## Overview
 
-ToastStunt has 19 error codes (`structures.h` `enum error`). Each error has a numeric value, a symbolic name, a default message, and specific conditions that trigger it.
+The error values of ToastStunt are numbered 0 to 18.
 
 ---
 
 ## 1. Error Code Table
 
-The default message is the text Toast's `unparse_error()` (`unparse.cc`) gives
-the error; it is the second element of a caught error when no more specific
-message was supplied (for example, scatter E_ARGS reports `Incorrect number of
-arguments`; conformance `language/scatter_error_messages.yaml`).
+`toint()` gives an error's value and `tostr()` its default message. The default
+message is also the second element of a caught error when the operation supplied no
+other message.
 
-| Code | Name | Value | Category | Default message |
-|------|------|-------|----------|-----------------|
-| E_NONE | No error | 0 | Success | `No error` |
-| E_TYPE | Type mismatch | 1 | Type | `Type mismatch` |
-| E_DIV | Division by zero | 2 | Arithmetic | `Division by zero` |
-| E_PERM | Permission denied | 3 | Security | `Permission denied` |
-| E_PROPNF | Property not found | 4 | Object | `Property not found` |
-| E_VERBNF | Verb not found | 5 | Object | `Verb not found` |
-| E_VARNF | Variable not found | 6 | Runtime | `Variable not found` |
-| E_INVIND | Invalid index | 7 | Object | `Invalid indirection` |
-| E_RECMOVE | Recursive move | 8 | Object | `Recursive move` |
-| E_MAXREC | Max recursion | 9 | Runtime | `Too many verb calls` |
-| E_RANGE | Range error | 10 | Collection | `Range error` |
-| E_ARGS | Wrong argument count | 11 | Call | `Incorrect number of arguments` |
-| E_NACC | Not accessible | 12 | Security | `Move refused by destination` |
-| E_INVARG | Invalid argument | 13 | Call | `Invalid argument` |
-| E_QUOTA | Quota exceeded | 14 | Resource | `Resource limit exceeded` |
-| E_FLOAT | Float error | 15 | Arithmetic | `Floating-point arithmetic error` |
-| E_FILE | File error | 16 | I/O | `File error` |
-| E_EXEC | Exec error | 17 | I/O | `Exec error` |
-| E_INTRPT | Interrupted | 18 | Task | `Interrupted` |
+| Code | Value | Default message |
+|------|-------|-----------------|
+| E_NONE | 0 | `No error` |
+| E_TYPE | 1 | `Type mismatch` |
+| E_DIV | 2 | `Division by zero` |
+| E_PERM | 3 | `Permission denied` |
+| E_PROPNF | 4 | `Property not found` |
+| E_VERBNF | 5 | `Verb not found` |
+| E_VARNF | 6 | `Variable not found` |
+| E_INVIND | 7 | `Invalid indirection` |
+| E_RECMOVE | 8 | `Recursive move` |
+| E_MAXREC | 9 | `Too many verb calls` |
+| E_RANGE | 10 | `Range error` |
+| E_ARGS | 11 | `Incorrect number of arguments` |
+| E_NACC | 12 | `Move refused by destination` |
+| E_INVARG | 13 | `Invalid argument` |
+| E_QUOTA | 14 | `Resource limit exceeded` |
+| E_FLOAT | 15 | `Floating-point arithmetic error` |
+| E_FILE | 16 | `File error` |
+| E_EXEC | 17 | `Exec error` |
+| E_INTRPT | 18 | `Interrupted` |
 
-A type error raised by the VM for a wrong operand type usually carries a more
-specific message naming the expected and actual types, for example `Type
-mismatch (expected list; got string)` for a scatter assignment from a string
-(`execute.cc` `PUSH_TYPE_MISMATCH`).
+These errors have a more specific message, and some have a value:
 
-**Error names in source** are keywords matched in any letter case, as whole
-identifiers only: `e_type` and `E_Type` are `E_TYPE`, while `E_TYPEx` and
-`E_IN3ARG` are ordinary variables (grammar.md Section 9.1; conformance
-`language/error_name_case.yaml`).
+| Error | Message | Value |
+|-------|---------|-------|
+| Wrong operand type | `Type mismatch (expected list; got string)` | `{{expected type codes}, actual type code}` |
+| Wrong builtin argument type | `Type mismatch (args[2] of raise() expected string; got integer)` | 0 |
+| Wrong number of builtin arguments | `Incorrect number of arguments (expected 1; got 0)`; a range prints as `expected 1-3`, and a builtin with no maximum as `expected 1--1` | 0 |
+| Missing property | `Property not found: #0.nosuch` | `{#0, "nosuch"}` |
+| Missing verb | `Verb not found: #0:nosuch()` | `{#0, "nosuch"}` |
+| Unset variable | `Variable not found: x` | `{#-1, "x"}` |
+
+In the expected codes, STR, LIST, MAP, ANON and WAIF are their `typeof()` values
+plus 128. The actual code is the `typeof()` value.
+
+Some operations raise E_TYPE with only the default message, for example
+`{1}["a"]` and `length(5)`.
 
 ---
 
@@ -51,501 +57,260 @@ identifiers only: `e_type` and `E_Type` are `E_TYPE`, while `E_TYPEx` and
 
 ### 2.1 E_NONE (0) - No Error
 
-**Description:** Success indicator, not typically raised.
-
-**When returned:**
-- Default return when no error occurs
-- Explicit return from error-checking functions
+`raise(E_NONE)` raises it, and it can be caught like any other error. `sqlite_open()` raises it when the database file cannot
+be opened (builtins/sqlite.md).
 
 ---
 
 ### 2.2 E_TYPE (1) - Type Mismatch
 
-**Description:** Operation received wrong type of value.
-
-**Trigger conditions:**
+An operation received the wrong type of value.
 
 | Context | Example | Trigger |
 |---------|---------|---------|
-| Arithmetic | `"a" + 1` | String + Int |
-| Arithmetic | `{} - 1` | List - Int |
-| Bitwise | `1.5 \|. 2` | Float in bitwise |
-| Comparison | `"a" < 1` | String < Int |
-| Index | `list["key"]` | Non-int list index |
-| Property | `123.name` | Property on non-object |
-| Verb call | `"str":verb()` | Verb on non-object |
-| Builtin | `length(42)` | Wrong arg type |
+| Arithmetic | `"a" + 1`, `{} - 1` | Operand types do not fit the operator |
+| Arithmetic | `1 + 1.5`, `1e308 * 10` | INT mixed with FLOAT |
+| Bitwise | `1.5 \|. 2` | FLOAT operand |
+| Comparison | `"a" < 1`, `1 < 1.5` | `<`, `<=`, `>`, `>=` between different types |
+| Comparison | `{} < {}` | Lists and maps have no order |
+| Index | `{1, 2}["k"]` | Non-INT index into a list or string |
+| Map key | `[{1} -> 2]` | LIST or MAP as a key |
+| Property | `(5).name` | Property of a value that is not an object or waif |
+| Verb call | `"str":verb()` | Value has no prototype object (`#0.str_proto` and the like) |
+| Loop | `for x in (5)`, `for i in [1..#5]` | Wrong collection or bound type |
+| Fork | `fork ("x")` | Delay not INT or FLOAT |
+| Scatter | `{a} = "x"` | Right side not a list |
+| Builtin | `length(42)` | Wrong argument type |
 
-**Test cases needed:**
-```yaml
-- name: type_error_arithmetic
-  code: '"hello" + 42'
-  expect:
-    error: E_TYPE
-
-- name: type_error_bitwise
-  code: '1.5 |. 2'
-  expect:
-    error: E_TYPE
-
-- name: type_error_comparison
-  code: '"a" < 1'
-  expect:
-    error: E_TYPE
-```
+`123.name` without parentheses is a syntax error.
 
 ---
 
 ### 2.3 E_DIV (2) - Division by Zero
 
-**Description:** Division or modulo by zero.
-
-**Trigger conditions:**
-
 | Operation | Example |
 |-----------|---------|
-| Integer division | `5 / 0` |
-| Float division | `5.0 / 0.0` |
-| Integer modulo | `5 % 0` |
-
-**Note:** Float division by zero may return Infinity instead of raising E_DIV in some implementations.
-
-**Test cases needed:**
-```yaml
-- name: div_by_zero_int
-  code: '5 / 0'
-  expect:
-    error: E_DIV
-
-- name: div_by_zero_float
-  code: '5.0 / 0.0'
-  expect:
-    error: E_DIV
-
-- name: mod_by_zero
-  code: '5 % 0'
-  expect:
-    error: E_DIV
-```
+| INT division and modulo | `5 / 0`, `5 % 0` |
+| FLOAT division and modulo | `5.0 / 0.0`, `5.0 % 0.0`, `0.0 / 0.0` |
+| INT zero to a negative power | `0 ^ -1` |
 
 ---
 
 ### 2.4 E_PERM (3) - Permission Denied
 
-**Description:** Caller lacks required permissions.
-
-**Trigger conditions:**
+The permissions the verb runs with (its programmer, or the
+object named by `set_task_perms()`) do not allow the operation.
 
 | Context | Condition |
 |---------|-----------|
-| Property read | Property not readable by caller |
-| Property write | Property not writable by caller |
-| Verb call | Verb not executable by caller |
-| Object modification | Caller not owner or wizard |
-| Create | Caller can't create children |
-| Recycle | Caller not owner or wizard |
+| Property read | The property lacks `r`; the programmer is neither its owner nor a wizard |
+| Property write | The property lacks `w`; the programmer is neither its owner nor a wizard |
+| Built-in property write | `.name` by someone other than the object's owner or a wizard; `.wizard` by a non-wizard |
+| `create()`, `chparent()` | The new parent lacks the `f` flag and is not owned by the programmer |
+| `recycle()`, `move()` | The object is not owned by the programmer |
+| Adding a verb or property | The programmer does not own the object, and the object lacks the `w` flag |
+| Changing a verb or property | The programmer does not own the verb or property, and it lacks the `w` flag; `set_property_info()` also needs ownership when the owner changes |
+| `eval()`, `set_verb_code()` | The programmer's `programmer` flag is false, even if it is a wizard |
+| `set_task_perms()` | A non-wizard names another object |
+| `shutdown()`, `exec()`, `file_open()` | The programmer is not a wizard |
+| Protected builtins | `$server_options.protect_NAME` is true, no `#0:bf_NAME` verb exists, the caller is not `#0` and the programmer is not a wizard |
 
-**Permission model:**
-- Owner: Full access to owned objects
-- Wizard: Full access to everything
-- Programmer: Can run code
-- User: Limited to granted permissions
-
-**Test cases needed:**
-```yaml
-- name: perm_read_property
-  permission: player
-  code: 'wizard_obj.secret_prop'
-  expect:
-    error: E_PERM
-
-- name: perm_write_property
-  permission: player
-  statement: |
-    wizard_obj.read_only = 1;
-  expect:
-    error: E_PERM
-```
+A wizard passes every check in this table except that of the `programmer` flag.
 
 ---
 
 ### 2.5 E_PROPNF (4) - Property Not Found
 
-**Description:** Requested property doesn't exist on object.
-
-**Trigger conditions:**
-
 | Context | Example |
 |---------|---------|
 | Property read | `obj.nonexistent` |
-| Property write | `obj.nonexistent = 1` (if not adding) |
-| property_info() | `property_info(obj, "missing")` |
+| Property write | `obj.nonexistent = 1`; assignment never creates a property |
+| Property builtins | `property_info(obj, "missing")`, `delete_property(obj, "missing")` |
 
-**Note:** Property lookup searches the inheritance chain.
-
-**Test cases needed:**
-```yaml
-- name: propnf_access
-  code: '#0.definitely_not_a_property'
-  expect:
-    error: E_PROPNF
-
-- name: propnf_info
-  code: 'property_info(#0, "missing")'
-  expect:
-    error: E_PROPNF
-```
+Reading and writing search the object and its ancestors.
 
 ---
 
 ### 2.6 E_VERBNF (5) - Verb Not Found
 
-**Description:** Requested verb doesn't exist on object.
-
-**Trigger conditions:**
-
 | Context | Example |
 |---------|---------|
 | Verb call | `obj:nonexistent()` |
-| verb_info() | `verb_info(obj, "missing")` |
-| verb_code() | `verb_code(obj, "missing")` |
+| Verb call | The matching verbs all lack the `x` flag |
+| `pass()` | No ancestor defines the verb |
+| Verb builtins | `verb_info(obj, "missing")`, `verb_code(obj, "missing")` |
 
-**Note:** Verb lookup searches the inheritance chain.
-
-**Test cases needed:**
-```yaml
-- name: verbnf_call
-  code: '#0:definitely_not_a_verb()'
-  expect:
-    error: E_VERBNF
-
-- name: verbnf_info
-  code: 'verb_info(#0, "missing")'
-  expect:
-    error: E_VERBNF
-```
+A verb call searches the object and its ancestors. `verb_info()` and `verb_code()` look only
+at the object itself.
 
 ---
 
 ### 2.7 E_VARNF (6) - Variable Not Found
 
-**Description:** Referenced variable is not defined.
-
-**Trigger conditions:**
+A variable was read before it was assigned. This is always a
+run-time error; a program that reads a variable it never assigns compiles.
 
 | Context | Example |
 |---------|---------|
-| Variable read | Using undefined variable |
-| eval() | Evaluating code with undefined var |
-
-**Note:** This is typically a compile-time error in verb definitions but can occur with eval().
-
-**Test cases needed:**
-```yaml
-- name: varnf_eval
-  code: 'eval("return undefined_var;")'
-  expect:
-    value: {0, E_VARNF}
-```
+| Variable read | `return undefined_var;` |
+| Indexed assignment | `x[1] = 5;` when `x` is unset |
+| Optional scatter target | `{a, ?b} = {1}; return b;` when `b` was unset |
+| `eval()` | `eval("return undefined_var;")` raises E_VARNF in the caller |
 
 ---
 
-### 2.8 E_INVIND (7) - Invalid Index
+### 2.8 E_INVIND (7) - Invalid Indirection
 
-**Description:** Object reference is invalid (recycled or never existed).
-
-**Trigger conditions:**
+A property or verb was looked up on an invalid object (never
+created, recycled, or negative).
 
 | Context | Example |
 |---------|---------|
-| Property access | `#99999.name` (if #99999 doesn't exist) |
-| Verb call | `#99999:verb()` |
-| valid() check | After recycling |
-| Builtin | `parent(#99999)` |
+| Property access | `#99999.name`, `#-1.name` |
+| Verb call | `#99999:verb()`, unless `#0.obj_proto` is a valid object, which then receives the call |
+| `pass()` | The object that defines the running verb has no parent |
+| Waif | The waif's class is invalid, and the property is not `owner`, `class`, `wizard` or `programmer` |
+| Some builtins | `object_bytes(#99999)`, `locations(#99999)`, `owned_objects(#99999)` |
 
-**Test cases needed:**
-```yaml
-- name: invind_property
-  code: '#99999.name'
-  expect:
-    error: E_INVIND
-
-- name: invind_verb
-  code: '#99999:test()'
-  expect:
-    error: E_INVIND
-```
+`parent(#99999)`, `children(#99999)`, `properties(#99999)` and
+`move(#99999, #0)` raise E_INVARG instead. `valid(#99999)` returns 0.
 
 ---
 
 ### 2.9 E_RECMOVE (8) - Recursive Move
 
-**Description:** Attempted to move object into itself or descendant.
-
-**Trigger conditions:**
-
 | Context | Example |
 |---------|---------|
-| move() | `move(obj, obj)` |
-| move() | `move(obj, child_of_obj)` |
-
-**Test cases needed:**
-```yaml
-- name: recmove_self
-  permission: wizard
-  statement: |
-    obj = create($nothing);
-    move(obj, obj);
-  expect:
-    error: E_RECMOVE
-```
+| `move()` | Into itself, or into an object that it contains at any depth |
+| `chparent()`, `chparents()` | To itself or to one of its descendants |
+| Waif property write | The new value is, or contains, the waif itself |
 
 ---
 
-### 2.10 E_MAXREC (9) - Maximum Recursion
+### 2.10 E_MAXREC (9) - Too Many Verb Calls
 
-**Description:** Call stack depth exceeded limit.
+A verb call, `pass()` or `eval()` would exceed the task's
+maximum stack depth. The limit is `$server_options.max_stack_depth`; the default
+is 50, and a smaller setting has no effect. A change
+applies to tasks that start after `load_server_options()`, not to the running one.
 
-**Trigger conditions:**
-- Verb calling itself too deeply
-- Mutual recursion exceeding limit
-- Stack overflow
-
-**Default limit:** Typically 50-100 levels (server-configurable)
-
-**Test cases needed:**
-```yaml
-- name: maxrec_direct
-  statement: |
-    // Requires setup of recursive verb
-    recursive_verb();
-  expect:
-    error: E_MAXREC
-```
+`pcre_match()` raises it when a global match reaches
+`$server_options.pcre_match_max_iterations` matches. With that option at 100, the message is
+`Too many iterations of matching loop: 100`.
 
 ---
 
 ### 2.11 E_RANGE (10) - Range Error
 
-**Description:** Index or value out of valid range.
-
-**Trigger conditions:**
-
 | Context | Example |
 |---------|---------|
-| List index | `list[0]` (1-based) |
-| List index | `list[length+1]` |
-| String index | `str[0]` |
-| Sublist range | `list[5..3]` (end < start) |
-| Builtin range | `random(0)` |
+| List or string index | `{1, 2, 3}[0]`, `{1, 2, 3}[4]`, `"abc"[0]` |
+| Range | `{1, 2, 3}[1..5]`, `{1, 2, 3}[0..2]` |
+| Map lookup | `["a" -> 1]["b"]` |
+| `^` or `$` on an empty map | `[][$]` |
+| Indexed assignment | `x = {}; x[1] = 5;` |
+| Builtins | `listdelete({}, 1)`, `listset({1}, 2, 5)`, `mapdelete([1 -> 2], 3)` |
 
-**Test cases needed:**
-```yaml
-- name: range_list_zero
-  code: '{1,2,3}[0]'
-  expect:
-    error: E_RANGE
-
-- name: range_list_overflow
-  code: '{1,2,3}[4]'
-  expect:
-    error: E_RANGE
-
-- name: range_string_zero
-  code: '"abc"[0]'
-  expect:
-    error: E_RANGE
-
-- name: range_negative
-  code: 'random(-1)'
-  expect:
-    error: E_RANGE
-```
+A range whose end is before its start is empty, not an error:
+`{1, 2, 3}[5..3]` is `{}`.
 
 ---
 
-### 2.12 E_ARGS (11) - Wrong Argument Count
-
-**Description:** Function/verb called with wrong number of arguments.
-
-**Trigger conditions:**
+### 2.12 E_ARGS (11) - Incorrect Number of Arguments
 
 | Context | Example |
 |---------|---------|
-| Too few args | `length()` |
-| Too many args | `length(a, b)` |
-| Verb mismatch | Verb expects different arity |
+| Builtin, too few or too many | `length()`, `length("a", "b")` |
+| Scatter assignment | `{a, b} = {1}`, `{a} = {1, 2}` |
 
-**Test cases needed:**
-```yaml
-- name: args_too_few
-  code: 'length()'
-  expect:
-    error: E_ARGS
-
-- name: args_too_many
-  code: 'length("a", "b")'
-  expect:
-    error: E_ARGS
-```
+A verb call never raises E_ARGS itself, whatever the number of arguments;
+the scatter on `args` inside the verb does.
 
 ---
 
-### 2.13 E_NACC (12) - Not Accessible
+### 2.13 E_NACC (12) - Move Refused by Destination
 
-**Description:** Value cannot be accessed in current context.
-
-**Trigger conditions:**
-
-| Context | Example |
-|---------|---------|
-| Clear property | Reading cleared property |
-| Protected value | Accessing protected data |
-
-**Less common than E_PERM; specifically for value accessibility.**
+| Context | Condition |
+|---------|-----------|
+| `move()` | The programmer is not a wizard and the destination's `:accept` verb returned a false value or does not exist |
+| `memory_usage()` | `/proc/self/statm` cannot be parsed |
 
 ---
 
 ### 2.14 E_INVARG (13) - Invalid Argument
 
-**Description:** Argument value is invalid for the operation.
-
-**Trigger conditions:**
+An argument has the right type but not an acceptable value.
 
 | Context | Example |
 |---------|---------|
-| Invalid parent | `create(recycled_obj)` |
-| Invalid mode | `file_open(path, "invalid")` |
-| Invalid format | `parse_json("not json")` |
-| Out of domain | `sqrt(-1)` (returns NaN or error) |
+| Invalid object | `parent(#99999)`, `create(#99999)` |
+| Fork delay | `fork (-1)` |
+| Shift count | `1 << 65`, or a negative count |
+| String element assignment | `s[1] = "ab"`; the new value must be one character |
+| File mode | `file_open(path, "r")` |
+| Parsing | `parse_json("not json")` |
+| Math domain | `sqrt(-1.0)`, `asin(2.0)`, `acos(1.5)` |
+| `random()` | `random(0)`, `random(-1)` |
+| `exec()` | `exec({"no_such_program"})`, message "Does not exist" |
 
-**Test cases needed:**
-```yaml
-- name: invarg_create
-  permission: wizard
-  code: 'create(#-1)'
-  expect:
-    error: E_INVARG
-
-- name: invarg_json
-  code: 'parse_json("not valid json")'
-  expect:
-    error: E_INVARG
-```
+`create(#-1)` is valid: it makes an object without a parent.
 
 ---
 
-### 2.15 E_QUOTA (14) - Quota Exceeded
+### 2.15 E_QUOTA (14) - Resource Limit Exceeded
 
-**Description:** Resource quota limit reached.
+| Context | Condition |
+|---------|-----------|
+| `fork`, `suspend()` | The programmer already has as many queued tasks as `queued_task_limit` allows (tasks.md) |
+| String, list and map building | The result would exceed `$server_options.max_string_concat`, `max_list_value_bytes` or `max_map_value_bytes`, and `$server_options.max_concat_catchable` is true |
+| `file_open()` | As many files are open as `$server_options.file_io_max_files` allows (default 256); message "Too many files open" |
+| `sqlite_open()` | As many databases are open as `$server_options.sqlite_max_handles` allows (default 20); message "Too many database connections open." |
+| `exec()` | 256 processes are already running |
+| Builtins run in background threads | As many calls are queued as `$server_options.max_background_threads` allows (default 20) |
+| `listen()` | The address cannot be bound |
+| `create()`, `recreate()` | The owner's `ownership_quota` is used up; only in a server compiled with `OWNERSHIP_QUOTA`, which is off by default |
 
-**Trigger conditions:**
-
-| Context | Example |
-|---------|---------|
-| Object creation | Too many objects owned |
-| Property creation | Too many properties |
-| Memory | Allocation limit exceeded |
-
-**Test cases needed:**
-```yaml
-- name: quota_objects
-  permission: player
-  statement: |
-    // Create objects until quota hit
-    while (1)
-      create($nothing);
-    endwhile
-  expect:
-    error: E_QUOTA
-```
+When `max_concat_catchable` is false, the default, building too large a string, list or map aborts
+the task as out of seconds instead.
 
 ---
 
-### 2.16 E_FLOAT (15) - Float Error
+### 2.16 E_FLOAT (15) - Floating-Point Arithmetic Error
 
-**Description:** Invalid floating-point operation.
-
-**Trigger conditions:**
+The result of a FLOAT operation is not a finite number.
 
 | Context | Example |
 |---------|---------|
-| NaN result | `0.0 / 0.0` |
-| Infinity overflow | `1e308 * 10` |
-| Domain error | `asin(2.0)` |
-
-**Note:** Some operations return NaN/Infinity instead of raising E_FLOAT.
-
-**Test cases needed:**
-```yaml
-- name: float_nan
-  code: '0.0 / 0.0'
-  expect:
-    error: E_FLOAT  # or check for NaN
-
-- name: float_domain
-  code: 'asin(2.0)'
-  expect:
-    error: E_FLOAT
-```
+| Overflow | `1e308 * 10.0`, `2.0 ^ 5000`, `exp(1000.0)` |
+| Undefined result | `-8.0 ^ 0.5` |
+| Infinite result | `0.0 ^ -1`, `log(0.0)` |
 
 ---
 
 ### 2.17 E_FILE (16) - File Error
 
-**Description:** File I/O operation failed.
-
-**Trigger conditions:**
-
-| Context | Example |
-|---------|---------|
-| File not found | `file_open("missing.txt", "r")` |
-| Permission denied | Opening protected file |
-| Read error | Corrupted file |
-| Write error | Disk full |
-
-**Test cases needed:**
-```yaml
-- name: file_not_found
-  code: 'file_open("/nonexistent/path", "r")'
-  expect:
-    error: E_FILE
-```
+A file operation failed in the operating system. The message is the system's error
+text: `file_open("missing.txt", "r-tn")` raises `{E_FILE, "No such file or directory",
+"file_open"}` and `file_remove("missing.txt")` raises `{E_FILE, "No such file or directory",
+"missing.txt"}` (builtins/fileio.md). `memory_usage()` raises E_FILE when
+`/proc/self/statm` cannot be opened.
 
 ---
 
 ### 2.18 E_EXEC (17) - Exec Error
 
-**Description:** External process execution failed.
-
-**Trigger conditions:**
-
-| Context | Example |
-|---------|---------|
-| Command not found | `exec({"nonexistent_cmd"})` |
-| Execution failed | Process couldn't start |
-| Timeout | Process exceeded time limit |
-
-**Test cases needed:**
-```yaml
-- name: exec_not_found
-  code: 'exec({"definitely_not_a_command"})'
-  expect:
-    error: E_EXEC
-```
+`exec()` could not create the process or its pipes, or could not
+write the given input to it, for example because the input does not fit in the
+pipe and the program has not read it.
 
 ---
 
 ### 2.19 E_INTRPT (18) - Interrupted
 
-**Description:** An operation was interrupted by the server.
-
-**Trigger conditions (Toast source):**
-
 | Context | Behavior |
 |---------|----------|
-| Interrupted task restored from a database | The task resumes as a suspended task and the suspending call returns `E_INTRPT` (`tasks.cc` interrupted-task loading) |
-| `curl()` aborted by server shutdown | Returns an `E_INTRPT` error map, "Transfer aborted: server is shutting down" (`curl.cc`) |
+| Interrupted task restored from a database | A task that was waiting in `read()`, `read_http()`, `exec()` or a background thread when the database was written resumes after the restart, and the call raises `E_INTRPT` |
+| `curl()` aborted by server shutdown | Returns an `E_INTRPT` error map, "Transfer aborted: server is shutting down" |
 
 ---
 
@@ -553,109 +318,105 @@ identifiers only: `e_type` and `E_Type` are `E_TYPE`, while `E_TYPEx` and
 
 ### 3.0 Raising Versus Returning
 
-Whether an error raised by an operation unwinds the task depends on the
+Whether an operation's error is raised depends on the
 running verb's `d` (debug) flag. In a verb with the flag, the error is raised:
-it propagates to the nearest matching handler or aborts the task. In a verb
-without the flag, the error code is pushed as the value of the failing
-operation and execution continues with the next operation (Toast
-`execute.cc` `PUSH_ERROR` / `RAISE_ERROR`, gated on the activation's `debug`
-field set from `VF_DEBUG`).
+it goes to the nearest matching handler or aborts the task (Section 3.3). In a verb
+without the flag, the error code becomes the value of the failing
+operation and the verb goes on with the next operation.
 
 Only the failing operation is replaced; the surrounding expression is intact.
 In a non-debug verb, `return {99, this.no_such_prop["k"], 77};` returns
 `{99, E_TYPE, 77}`: the missing property yields `E_PROPNF` as a value, indexing
-that error value yields `E_TYPE`, and the list is still built. A caller of that
-verb receives the list as an ordinary return value (conformance
-`language/nondebug_keyed_property_error.yaml`).
+that error value yields `E_TYPE`, and the list is still built.
+
+Further consequences in a non-debug verb:
+
+- `try`/`except` and catch expressions do not see the verb's own errors:
+  `` `1/0 ! ANY => 5' `` is `E_DIV`, not 5.
+- `raise()` and other builtins return the error code as their value.
+- A `for` loop over a wrong type, and a `fork` with a bad delay, are skipped.
+- A failed scatter assigns nothing. A failed indexed assignment puts the error in
+  the variable: after `x = {1}; y = (x[5] = 3);`, `x` is `E_RANGE` and `y` is 3.
+- An error raised in a verb that has the flag still propagates through the
+  non-debug verb that called it, and can be caught there.
+
+Code run by `eval()` always has the flag on.
 
 ### 3.1 Try/Except
 
 ```moo
 try
-  risky_operation();
+  this:risky_operation();
 except e (E_TYPE, E_RANGE)
-  // Handle specific errors
+  /* e is {code, message, value, traceback} */
 except (ANY)
-  // Handle all other errors
+  /* every other error */
 endtry
 ```
+
+See statements.md Section 9.
 
 ### 3.2 Catch Expression
 
 ```moo
-result = `risky() ! E_TYPE => default_value`;
+result = `this:risky() ! E_TYPE => default_value';
 ```
+
+Without `=> default_value` the result is the error code.
+
+See [operators.md](operators.md).
 
 ### 3.3 Error Propagation
 
-Unhandled errors propagate up the call stack until:
-1. Caught by try/except or catch expression
-2. Reach top level (task aborts)
+A raised error goes to the innermost handler whose codes contain it, in the
+running verb first and then in its callers. Finally blocks between the error and
+the handler run first, innermost first.
 
----
+If there is no handler, all pending finally blocks run (statements.md Section 10) and the task is aborted:
 
-## 4. Error Testing Matrix
+1. `#0:handle_uncaught_error(code, message, value, stack, traceback)` is called.
+   `traceback` is the printed text below as a list of strings.
+2. If that verb does not exist, or returns a false value, the traceback is
+   printed to the task's player.
 
-For comprehensive coverage, each error code should have tests for:
+A task that runs out of ticks or seconds cannot catch that.
+`#0:handle_task_timeout("ticks" or "seconds", stack,
+traceback)` is called in the same way.
 
-| Category | Test Type |
-|----------|-----------|
-| Direct trigger | Operation that raises error |
-| Catch handling | Error caught and handled |
-| Propagation | Error bubbles up correctly |
-| Edge cases | Boundary conditions |
+### 3.4 Caught Errors and Stack Frames
 
-**Target: 5+ tests per error code = 90+ error tests**
+The `except` variable is `{code, message, value, traceback}`. `traceback` is a
+list of frames, from the frame where the error was raised to the frame that
+handles it; the `stack` argument of the hooks has the same form and covers the
+whole stack.
 
----
+- A verb frame is `{this, verb name, programmer, verb location, player, line}`.
+- A builtin that called a verb or `eval()` has its own frame, `{#-1, builtin
+  name, #-1, #-1, player, n}`, where `n` is not a line number.
+- If `$server_options.include_rt_vars` is true (default false), each frame has a
+  seventh element, a map of the frame's variables.
 
-## 5. Go Implementation
+Line numbers refer to the program as `verb_code()` lists it, which can differ
+from the text that was compiled.
 
-```go
-type ErrorCode int
+The printed form has one line per frame:
 
-const (
-    E_NONE   ErrorCode = 0
-    E_TYPE   ErrorCode = 1
-    E_DIV    ErrorCode = 2
-    E_PERM   ErrorCode = 3
-    E_PROPNF ErrorCode = 4
-    E_VERBNF ErrorCode = 5
-    E_VARNF  ErrorCode = 6
-    E_INVIND ErrorCode = 7
-    E_RECMOVE ErrorCode = 8
-    E_MAXREC ErrorCode = 9
-    E_RANGE  ErrorCode = 10
-    E_ARGS   ErrorCode = 11
-    E_NACC   ErrorCode = 12
-    E_INVARG ErrorCode = 13
-    E_QUOTA  ErrorCode = 14
-    E_FLOAT  ErrorCode = 15
-    E_FILE   ErrorCode = 16
-    E_EXEC   ErrorCode = 17
-)
-
-var errorNames = map[ErrorCode]string{
-    E_NONE:   "E_NONE",
-    E_TYPE:   "E_TYPE",
-    // ... etc
-}
-
-func (e ErrorCode) String() string {
-    return errorNames[e]
-}
+```
+#14:inner, line 2:  Division by zero
+... called from #-1:Input to EVAL (this == #-1), line 1
+... called from built-in function eval()
+... called from #15:mid (this == #15), line 1
+... called from #12:test (this == #12), line 2
+(End of traceback)
 ```
 
----
+`(this == X)` is printed when `this` equals the object that defines the verb.
+Code run by `eval()` appears as the verb `Input to EVAL` on `#-1`. Aborted tasks
+use the same form with the message `Task ran out of ticks` or `Task ran out of
+seconds`.
 
-## 6. Error Message Guidelines
+### 3.5 Raising Errors
 
-When raising errors, include context:
-
-```go
-// Good
-return fmt.Errorf("%w: cannot add STR and INT", E_TYPE)
-
-// Better
-return fmt.Errorf("%w: operator '+' requires matching types, got STR and INT", E_TYPE)
-```
+`raise(code [, message [, value]])` raises any value as an error, not only ERR
+values: `raise("foo")` is caught by `except ("foo")`. The default message is
+`tostr(code)` and the default value is 0 (builtins/tasks.md).

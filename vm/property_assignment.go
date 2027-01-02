@@ -8,10 +8,10 @@ import (
 	"github.com/MongooseMoo/barn/types"
 )
 
-// propertyAssignment decodes the temporary loads and stores of one assignment
+// propertyAssignment decodes the temporary loads and stores of one local or property assignment
 // (compiler/lower_assignments.go). No control flow, callbacks or expressions
 // with side effects participate. Each execution reads the current operands,
-// edits the current value and publishes a single write to the transaction.
+// edits the current value and stores the result back in the local or property.
 type propertyAssignment struct {
 	program          *bytecode.Program
 	pc, end          int
@@ -25,6 +25,9 @@ type propertyAssignment struct {
 	rhs              slotop.Operand
 	path             []propertyIndex
 	edits            types.ListEdits
+	rangePair        bool
+	endKey           byte
+	upper, second    slotop.Operand
 }
 
 type propertyIndex struct {
@@ -94,6 +97,85 @@ func (a *propertyAssignment) decode(f *StackFrame, pc int) {
 		}
 		return -1
 	}
+	// Each additional level saves the indexed child as the next base.
+	path := func(base byte) bool {
+		for {
+			x := propertyIndex{base: base}
+			if !operand(&x.index) || !temp(&x.key) {
+				return false
+			}
+			a.path = append(a.path, x)
+			if ip+1 >= len(c) || c[ip] != byte(bytecode.OP_GET_VAR) || c[ip+1] != base {
+				return true
+			}
+			ip += 2
+			if keyed || !local(bytecode.OP_GET_VAR, x.key) || !take(bytecode.OP_PUSH_REF) || !temp(&base) {
+				return false
+			}
+		}
+	}
+	if take(bytecode.OP_GET_VAR) {
+		// prepareCollectionBase emits a tick-free check of the base.
+		// Only accept a complete chain back to that same local.
+		if ip >= len(c) || int(c[ip]) >= len(f.Locals) {
+			return
+		}
+		a.object = c[ip]
+		ip++
+		if !take(bytecode.OP_POP) {
+			return
+		}
+		temps[a.object] = true
+		if !path(a.object) || len(a.path) < 2 || !operand(&a.rhs) {
+			return
+		}
+		if !take(bytecode.OP_DUP) {
+			// A nested range with a two-element list literal.
+			a.upper, a.rhs = a.rhs, slotop.Operand{}
+			if !temp(&a.endKey) || !operand(&a.rhs) || !local(bytecode.OP_MAKE_LIST, 1) ||
+				!operand(&a.second) || !take(bytecode.OP_LIST_APPEND) || !take(bytecode.OP_DUP) {
+				return
+			}
+			a.rangePair = true
+		}
+		for i := len(a.path) - 1; i >= 0; i-- {
+			x := &a.path[i]
+			if !local(bytecode.OP_GET_VAR, x.key) {
+				return
+			}
+			if a.rangePair && i == len(a.path)-1 {
+				if !local(bytecode.OP_GET_VAR, a.endKey) || !local(bytecode.OP_RANGE_SET, x.base) {
+					return
+				}
+			} else {
+				if i == 0 && !local(bytecode.OP_TICKS, 2) {
+					return
+				}
+				if !local(bytecode.OP_INDEX_SET, x.base) {
+					return
+				}
+			}
+			if i > 0 && !local(bytecode.OP_GET_VAR, x.base) {
+				return
+			}
+		}
+		a.discard = take(bytecode.OP_POP)
+		if a.rangePair && !a.discard {
+			return
+		}
+		// The outer INDEX_SET has a two-tick prefix replacing its
+		// normal one-tick charge. All other instructions use defaults.
+		for at := pc; at < ip; at += bytecode.InstructionLength(c, at) {
+			if bytecode.OpCode(c[at]) == bytecode.OP_TICKS {
+				a.ticks += bytecode.PrefixTicks(c[at+1])
+				at += 2
+				continue
+			}
+			a.ticks += bytecode.InstructionTicks(bytecode.OpCode(c[at]), c, at)
+		}
+		a.end = ip
+		return
+	}
 	if !temp(&a.object) {
 		return
 	}
@@ -106,22 +188,9 @@ func (a *propertyAssignment) decode(f *StackFrame, pc int) {
 		} else {
 			read = property(bytecode.OP_GET_PROP, bytecode.OP_GET_PROP_WIDE)
 		}
-		if read < 0 {
+		var base byte
+		if read < 0 || !temp(&base) || !path(base) {
 			return
-		}
-		for {
-			var x propertyIndex
-			if !temp(&x.base) || !operand(&x.index) || !temp(&x.key) {
-				return
-			}
-			a.path = append(a.path, x)
-			if ip+1 >= len(c) || c[ip] != byte(bytecode.OP_GET_VAR) || c[ip+1] != x.base {
-				break
-			}
-			ip += 2
-			if keyed || !local(bytecode.OP_GET_VAR, x.key) || !take(bytecode.OP_PUSH_REF) {
-				return
-			}
 		}
 	}
 	if !operand(&a.rhs) {
@@ -178,6 +247,118 @@ func (a *propertyAssignment) decode(f *StackFrame, pc int) {
 	a.end = ip
 }
 
+func assignmentOperand(f *StackFrame, source slotop.Operand) types.Value {
+	if source.Slot != 0 {
+		return f.Locals[source.Slot-1]
+	}
+	return source.Value
+}
+
+// executeLocal stages each edited collection before changing any local.
+// Fallback therefore starts at the original instruction, including when a
+// parent quota fails after a child was built.
+func (a *propertyAssignment) executeLocal(vm *VM, f *StackFrame, pc int, base types.Value) int {
+	if a.pc != pc || a.program != f.Program {
+		a.decode(f, pc)
+	}
+	t := vm.Ticks + a.ticks
+	if a.end == 0 || t >= vm.TickLimit || t>>10 != vm.Ticks>>10 || f.argsOnStack || base.MayHoldFinalizable() {
+		return 0
+	}
+	rhs := assignmentOperand(f, a.rhs)
+	if rhs.IsUnbound() || rhs.MayHoldFinalizable() {
+		return 0
+	}
+	last := len(a.path) - 1
+	for i := range a.path {
+		x := &a.path[i]
+		if f.Locals[x.key].MayHoldFinalizable() || (i != 0 && f.Locals[x.base].MayHoldFinalizable()) {
+			return 0
+		}
+		x.list = base
+		x.at = assignmentOperand(f, x.index)
+		switch base.Type() {
+		case types.TYPE_LIST:
+			if !x.at.IsInt() {
+				return 0
+			}
+			if i < last {
+				if x.at.Int() < 1 || x.at.Int() > int64(base.Len()) {
+					return 0
+				}
+				base = base.Get(int(x.at.Int()))
+			}
+		case types.TYPE_MAP:
+			if x.at.IsUnbound() || !types.IsValidMapKey(x.at) || x.at.MayHoldFinalizable() {
+				return 0
+			}
+			if i < last {
+				var ok bool
+				base, ok = base.MapGet(x.at)
+				if !ok || x.at.IsNaNFloat() {
+					return 0
+				}
+			}
+		default:
+			return 0
+		}
+	}
+	limit := vm.Builtins.ListValueLimitForTask(vm.Context)
+	value := rhs
+	var upper types.Value
+	if a.rangePair {
+		x := &a.path[last]
+		upper = assignmentOperand(f, a.upper)
+		second := assignmentOperand(f, a.second)
+		if base.Type() != types.TYPE_LIST || !upper.IsInt() || !rhs.IsInt() || !second.IsInt() ||
+			f.Locals[a.endKey].MayHoldFinalizable() || x.at.Int() > int64(base.Len())+1 || upper.Int() < 0 ||
+			(limit > 0 && types.ListBytes([]types.Value{rhs, second}) > limit) {
+			return 0
+		}
+		prefix := int(max(1, x.at.Int()) - 1)
+		suffix := listRangeSuffixOffset(upper.Int(), base.Len())
+		if prefix == 0 && suffix == base.Len() {
+			return 0
+		}
+		value = base.ReplaceListRangeWithIntPair(prefix, suffix, rhs.Int(), second.Int())
+		if limit > 0 && value.ByteSize() > limit {
+			return 0
+		}
+		x.list = value
+		last--
+	}
+	for i := last; i >= 0; i-- {
+		x := &a.path[i]
+		if x.list.Type() == types.TYPE_LIST {
+			var ok bool
+			value, ok = a.edits.Set(x.list, int(x.at.Int()), value, limit)
+			if !ok {
+				return 0
+			}
+		} else {
+			var err types.ErrorCode
+			value, err = setAtIndex(vm.Builtins, vm.Context, x.list, x.at, value)
+			if err != types.E_NONE {
+				return 0
+			}
+		}
+		x.list = value
+	}
+	for i := range a.path {
+		x := &a.path[i]
+		f.setLocal(int(x.base), x.list)
+		f.setLocal(int(x.key), x.at)
+	}
+	if a.rangePair {
+		f.Locals[a.endKey] = upper
+	}
+	if !a.discard {
+		vm.Push(rhs)
+	}
+	vm.Ticks = t
+	return a.end
+}
+
 func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Value) int {
 	if a.pc != pc || a.program != f.Program {
 		a.decode(f, pc)
@@ -195,10 +376,7 @@ func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Va
 	name := a.name
 	var dynamic types.Value
 	if a.dynamic {
-		dynamic = a.nameSource.Value
-		if a.nameSource.Slot != 0 {
-			dynamic = f.Locals[a.nameSource.Slot-1]
-		}
+		dynamic = assignmentOperand(f, a.nameSource)
 		if dynamic.Type() != types.TYPE_STR || f.Locals[a.nameSlot].CouldHoldFinalizable() {
 			return 0
 		}
@@ -207,10 +385,7 @@ func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Va
 			return 0
 		}
 	}
-	rhs := a.rhs.Value
-	if a.rhs.Slot != 0 {
-		rhs = f.Locals[a.rhs.Slot-1]
-	}
+	rhs := assignmentOperand(f, a.rhs)
 	if rhs.IsUnbound() || rhs.MayHoldFinalizable() {
 		return 0
 	}
@@ -226,10 +401,7 @@ func (a *propertyAssignment) execute(vm *VM, f *StackFrame, pc int, obj types.Va
 				return 0
 			}
 			x.list = base
-			x.at = x.index.Value
-			if x.index.Slot != 0 {
-				x.at = f.Locals[x.index.Slot-1]
-			}
+			x.at = assignmentOperand(f, x.index)
 			if !x.at.IsInt() {
 				return 0
 			}

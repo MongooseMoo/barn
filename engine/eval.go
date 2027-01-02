@@ -71,7 +71,7 @@ func (s *Runtime) StartEval(player types.ObjID, source []string, complete func(E
 			if running != nil {
 				running.TakeOnComplete()
 				running.TakeOnFailure()
-				s.taskManager.RemoveTask(running.ID)
+				s.taskManager.RemoveTaskIf(running.ID, running)
 			}
 			complete(out)
 		})
@@ -167,7 +167,7 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 			}
 			if time.Since(indefiniteSince) >= indefinitePatience {
 				running.Kill()
-				s.taskManager.RemoveTask(running.ID)
+				s.taskManager.RemoveTaskIf(running.ID, running)
 				return EvalOutcome{Result: types.Err(types.E_INVARG)}
 			}
 		} else {
@@ -202,7 +202,7 @@ func (s *Runtime) Eval(player types.ObjID, source []string) EvalOutcome {
 			return out
 		case <-s.ctx.Done():
 			running.Kill()
-			s.taskManager.RemoveTask(running.ID)
+			s.taskManager.RemoveTaskIf(running.ID, running)
 			return EvalOutcome{Panic: s.ctx.Err()}
 		case <-changed:
 		case <-timerC:

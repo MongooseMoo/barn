@@ -1,0 +1,7 @@
+single: l = {1, 2}; for i in [1..200000] l[2] = i; endfor return l;
+double: l = {1, {2, 3}}; for i in [1..200000] l[2][1] = i; endfor return l;
+triple: l = {{1, {2, 3}}, {4, {5, 6}}}; for i in [1..200000] l[2][2][1] = i; endfor return l;
+five: l = {{{{{1}}}}}; for i in [1..200000] l[1][1][1][1][1] = i; endfor return l;
+list_map: l = {["b" -> 1]}; for i in [1..200000] l[1]["b"] = i; endfor return l;
+map_map: l = ["a" -> ["b" -> 1]]; for i in [1..200000] l["a"]["b"] = i; endfor return l;
+range: l = {{1, 2, 3}}; for i in [1..200000] l[1][2..3] = {i, i}; endfor return l;

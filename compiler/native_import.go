@@ -109,6 +109,9 @@ func (c *Compiler) compileNativeVector(source []string, languageVersion, vector 
 			}
 		}
 	}
+	// The saved pcs and stack fit the source as the saving server compiled it,
+	// so the source keeps the calls and only their code changes.
+	opts.unknownCalls = true
 	elseIfArms := parser.ElseIfArms(text, program)
 	lower, compiled, err := lowerProgram(c.builtinIDs, numberStatements(program, elseIfArms), &ir.Program{Statements: selected.Body}, opts)
 	if err != nil {

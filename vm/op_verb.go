@@ -166,7 +166,7 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		thisValue = objVal // "this" = the waif itself
 		isWaif = true
 	default:
-		// Check for primitive prototype dispatch (str, int, float, list, map, err, bool)
+		// Check for primitive prototype dispatch (str, int, float, list, map, err)
 		if vm.Store != nil {
 			protoID := getVerbPrototypeFromStore(vm.Context.StoreTxn, objVal)
 			if protoID != types.ObjNothing {
@@ -367,7 +367,8 @@ func (vm *VM) startVerbCallResolved(objVal types.Value, verbName string, nameVal
 		}
 	}
 	if bindings == 0 || bindings&bytecode.BindCallLocals != 0 {
-		if prog.BuiltinSlots.Verb != 0 && nameValue.IsNone() {
+		// Toast drops a leading ':' for any receiver (execute.cc call_verb2).
+		if prog.BuiltinSlots.Verb != 0 && (nameValue.IsNone() || strings.HasPrefix(lookupVerbName, ":")) {
 			nameValue = types.NewStr(strings.TrimPrefix(lookupVerbName, ":"))
 		}
 		callerValue := currentFrame.ThisValue
@@ -653,13 +654,9 @@ func (vm *VM) startPass(passArgs []types.Value, passList types.Value, borrowedAr
 	newFrame.trackVerbFinalization()
 
 	// Pre-populate built-in variables
-	localVerbName := verbName
-	if passThis.Type() == types.TYPE_WAIF {
-		localVerbName = strings.TrimPrefix(verbName, ":")
-	}
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.This, passThis)
 	if prog.BuiltinSlots.Verb != 0 {
-		SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(localVerbName))
+		SetLocalBySlot(newFrame, prog.BuiltinSlots.Verb, types.NewStr(strings.TrimPrefix(verbName, ":")))
 	}
 	SetLocalBySlot(newFrame, prog.BuiltinSlots.Caller, passThis)
 	setArgsLocal(newFrame, passArgs, passList)
@@ -976,7 +973,8 @@ func (vm *VM) frameBuiltins(i int) *types.FrameBuiltins {
 	verb := frame.Verb
 	if this.IsNone() {
 		this = types.NewObj(frame.This)
-	} else if this.Type() == types.TYPE_WAIF {
+	}
+	if i > 0 || this.Type() == types.TYPE_WAIF {
 		verb = strings.TrimPrefix(verb, ":")
 	}
 	player := frame.Player
