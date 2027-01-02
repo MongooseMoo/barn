@@ -213,6 +213,12 @@ func builtinAcos(ctx *Execution, args []types.Value) types.Result {
 	return mathFuncResult(numberFloat(args[0]), mathAcos)
 }
 
+// mathAtan2 takes the sign from y because Go's quadrant test cannot
+// distinguish +0 from -0 when y/x underflows with negative x.
+func mathAtan2(y, x float64) float64 {
+	return math.Copysign(math.Atan2(y, x), y)
+}
+
 // builtinAtan returns arc tangent
 // atan(value) -> float
 // atan(y, x) -> float (two-argument form)
@@ -221,7 +227,7 @@ func builtinAtan(ctx *Execution, args []types.Value) types.Result {
 		return finiteResult(math.Atan(numberFloat(args[0])))
 	}
 	y, x := numberFloat(args[0]), numberFloat(args[1])
-	result := math.Atan2(y, x)
+	result := mathAtan2(y, x)
 	if result == 0 && y != 0 && !math.IsInf(x, 0) {
 		// glibc's atan2 sets ERANGE when a nonzero y underflows to a zero
 		// result (subnormal results do not), and Toast's bf_atan raises
@@ -252,12 +258,17 @@ func builtinTanh(ctx *Execution, args []types.Value) types.Result {
 // builtinExp returns e raised to power
 // exp(value) -> float
 func builtinExp(ctx *Execution, args []types.Value) types.Result {
-	x := numberFloat(args[0])
-	if !math.IsInf(x, -1) && mathExp(x) == 0 {
-		// The C library sets ERANGE when exp underflows to zero.
-		return types.Err(types.E_FLOAT)
+	return finiteResult(expValue(numberFloat(args[0])))
+}
+
+// Both dispatch paths reject nonfinite results. Treat underflow to zero
+// the same way, except for exp(-Inf), whose zero is exact.
+func expValue(x float64) float64 {
+	result := mathExp(x)
+	if result == 0 && !math.IsInf(x, -1) {
+		return math.NaN()
 	}
-	return mathFuncResult(x, mathExp)
+	return result
 }
 
 // builtinLog returns natural logarithm
@@ -350,7 +361,7 @@ func builtinAtan2(ctx *Execution, args []types.Value) types.Result {
 	if math.IsNaN(y) {
 		return types.Ok(types.NewFloat(y))
 	}
-	return types.Ok(types.NewFloat(math.Atan2(y, x)))
+	return types.Ok(types.NewFloat(mathAtan2(y, x)))
 }
 
 func builtinCbrt(ctx *Execution, args []types.Value) types.Result {
@@ -624,7 +635,7 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	xy := math.Atan2(headingY, headingX) * 57.2957795130823
+	xy := mathAtan2(headingY, headingX) * 57.2957795130823
 	if xy < 0.0 {
 		xy += 360.0
 	}
@@ -637,7 +648,7 @@ func builtinRelativeHeading(ctx *Execution, args []types.Value) types.Result {
 	if math.IsNaN(dx) || math.IsNaN(dy) {
 		horizontal = math.NaN() // math.Hypot ignores a NaN beside an infinity
 	}
-	z := math.Atan2(dz, horizontal) * 57.2957795130823
+	z := mathAtan2(dz, horizontal) * 57.2957795130823
 
 	return types.Ok(types.NewList2(types.NewInt(int64(cInt(xy))), types.NewInt(int64(cInt(z)))))
 }

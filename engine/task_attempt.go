@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/MongooseMoo/barn/builtins"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/internal/isolationprobe"
@@ -68,6 +66,12 @@ var taskSlicePool = sync.Pool{New: func() any {
 
 func (slice *taskSliceExecution) sharedWait(wait time.Duration, blocked bool) {
 	observeSharedCommitWait(slice.scope, slice.id, slice.waits, wait, blocked)
+}
+
+// reset clears a finished slice and returns it to the pool.
+func (slice *taskSliceExecution) reset() {
+	*slice = taskSliceExecution{beforeEffect: slice.beforeEffect, preempt: slice.preempt, observeSharedWait: slice.observeSharedWait}
+	taskSlicePool.Put(slice)
 }
 
 // Failed attempts keep their transaction until the next attempt has
@@ -159,16 +163,10 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		}
 		// Taken before the attempt runs: its ticks count from the attempt's
 		// start, which the launch records (sliceGate.attach).
-		t.doing.Store(doingWaitGate)
-		gateWait, err := gate.acquire(taskCtx, s.store, cause, "", gateTicksAtLaunch)
-		t.doing.Store(doingRun)
-		metrics.ObserveRuntime(metrics.CommitGate, id, gateWait, 0)
-		scope.Waited(gateWait)
-		if err != nil {
+		if err := slice.takeGate(cause); err != nil {
 			t.SetState(task.TaskKilled)
 			return false, err
 		}
-		tl.noteGate(gate.detail, gateWait)
 	}
 	if attempt > 0 {
 		slice.returnAttempt()
@@ -210,11 +208,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	if attempt == 0 && retryState.canRetry && !gate.held() && s.replayDir == "" && t.playback == nil && tl == nil {
 		prediction = s.readHints.predict(t)
 	}
-	slice.startTxn = s.store.BeginRuntimeSnapshot(prediction.hint)
-	ctx.StoreTxn = slice.startTxn
-	ctx.StoreTxn.BindCommitControl(&slice.commitControl)
-	ctx.StoreTxn.SetConflictOrigin(t.VerbLoc, attempt+1)
-	ctx.StoreTxn.SetConflictTask(t.ID)
+	slice.openAttempt(ctx, prediction.hint)
 	ctx.SliceContext = taskCtx
 	var capture *replayAttempt
 	if s.replayDir != "" || t.playback != nil {
@@ -235,16 +229,6 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		s.session.Coverage().Adopt(ownRow.By, t.ID, ownRow.CoverageSession)
 		t.SetWakeValue(ownRow.Value)
 	}
-	if gate.held() {
-		// Snapshot taken while holding the gate exclusively: no ordinary commit
-		// can interleave before this attempt's own commit, so it cannot lose
-		// validation to one. The txn must skip the shared gate or it would
-		// deadlock against our own exclusive hold.
-		gate.bind(ctx.StoreTxn)
-	}
-	ctx.LiveStoreMutated = false
-	ctx.IrreversibleSideEffect = false
-	ctx.ConflictRetryRequested = false
 	ctx.Coverage = s.session.Coverage().Begin(t.ID)
 	// Split I/O publishes an independent prefix, then establishes a new
 	// checkpoint for the suffix. For other irreversible effects, the first
@@ -272,7 +256,6 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 	// gate for this attempt's commit and then losing validation if it read
 	// anything this attempt wrote, so none of them commits on that view.
 	ctx.BeforeIrreversibleEffect = slice.beforeEffect
-	ctx.RuntimeOptions = s.options
 
 	// A task resuming after suspend runs under background limits: Toast treats
 	// resumed tasks as background tasks, and time spent suspended does not count
@@ -359,149 +342,39 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 			!ctx.ConflictRetryRequested && result.Flow != types.FlowSuspend &&
 			!ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect)
 	}
-	if ctx.ConflictRetryRequested {
-		// Discard the unpublished attempt on cancellation. On validation loss
-		// the first irreversible effect has not run, so retry. Release the gate
-		// before any retry, which may commit before it reaches its own boundary.
-		ctx.ConflictRetryRequested = false
-		cancelErr := taskCtx.Err()
-		if cancelErr != nil {
-			tl.endAttempt("canceled-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
-		} else {
-			metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
-			ctx.StoreTxn.NoteDiscardedAttempt(attemptTicks)
-			tl.endAttempt("lost-at-boundary", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
+	atBoundary := ctx.ConflictRetryRequested
+	outcome := slice.publish(&result, ownRow, hasOwnRow, vmElapsed, attemptTicks)
+	switch outcome {
+	case attemptLost:
+		if !atBoundary && ctx.StoreTxn.ReadOnlyFallback() {
+			prediction.record(false)
 		}
-		gate.release(ctx.StoreTxn)
-		s.discardCreatedForks(t)
-		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-		if cancelErr != nil {
-			t.SetState(task.TaskKilled)
-			return false, cancelErr
-		}
-		if ctx.StoreTxn.ReadOnlyFallback() {
-			return true, nil
-		}
-		slice.rerunTicks += attemptTicks
-		slice.rerunVMWall += vmElapsed
-		slice.lostAttemptTicks = attemptTicks
-		s.store.NoteCommitRetry()
 		return true, nil
+	case attemptCanceled:
+		t.SetState(task.TaskKilled)
+		return false, taskCtx.Err()
+	case attemptKilled:
+		t.Kill()
+		return false, context.Canceled
 	}
-
-	if hasOwnRow {
-		// Only a renewal can need a new published observation. The original
-		// transaction already validates its first read at commit.
-		row, staged := ctx.StoreTxn.StagedTaskRow(t.ID)
-		if ctx.StoreTxn != startTxn && !staged {
-			row, _ = s.readOwnRow(t, ctx.StoreTxn)
-		}
-		if row.Status == dbstore.TaskRowKilled {
-			s.discardCreatedForks(t)
-			builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-			t.Kill()
-			return false, context.Canceled
-		}
-		ctx.StoreTxn.StageTaskRow(t.ID, ownEndRow(t, ownRow, result))
-		if result.Flow == types.FlowSuspend {
-			s.stageSuspended(t, ctx.StoreTxn, slice.bcVM)
-		}
-	}
-	committed := true
-	if ctx.StoreTxn.HasWrites() || result.Flow == types.FlowAbortAttempt {
-		if result.Flow == types.FlowSuspend {
-			ctx.StoreTxn.SetConflictCommitPoint(dbstore.CommitSuspend)
-		}
-		t.doing.Store(doingCommit)
-		errCode := ctx.StoreTxn.Commit()
-		t.doing.Store(doingRun)
-		if errCode != types.E_NONE {
-			if ctx.StoreTxn.ReadOnlyFallback() {
-				prediction.record(false)
-				s.discardCreatedForks(t)
-				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-				return true, nil
-			}
-			if hasOwnRow && ctx.StoreTxn.ValidationFailed() && s.ownRowKilled(t) {
-				// kill_task() of this task committed during the slice: it stops
-				// here, publishing nothing.
-				s.discardCreatedForks(t)
-				builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-				t.Kill()
-				return false, context.Canceled
-			}
-			// A conflict surfaces as E_INVARG (a read-set version moved) OR E_INVIND (a
-			// read-set object was recycled/renumbered out from under us since the
-			// snapshot). Both set validationFail, and only the read-set validators set
-			// it, so gating on ValidationFailed() plus these two codes retries exactly
-			// the conflict cases — never a genuine execution-time E_INVIND (that never
-			// sets validationFail). Re-running reproduces the correct builtin-level
-			// error deterministically. Without the E_INVIND arm, a create-under-P racing
-			// a recycle-of-P would surface a raw E_INVIND no serial ordering produces.
-			if (errCode == types.E_INVARG || errCode == types.E_INVIND) && ctx.StoreTxn.ValidationFailed() && !ctx.LiveStoreMutated && !ctx.IrreversibleSideEffect && retryState.canRetry && attempt < maxConflictRetryAttempts {
-				metrics.ObserveRuntime(metrics.RetryWaste, id, vmElapsed, attemptTicks)
-				ctx.StoreTxn.NoteDiscardedAttempt(attemptTicks)
-				tl.endAttempt("lost", vmElapsed, attemptTicks, ctx.StoreTxn, waits)
-				slice.rerunTicks += attemptTicks
-				slice.rerunVMWall += vmElapsed
-				slice.lostAttemptTicks = attemptTicks
-				s.discardCreatedForks(t)
-				if isolationprobe.Fault("pending-effect-retry") {
-					// Elle build only: publish the lost attempt's deferred effects
-					// (the Jepsen effects lane's negative control).
-					builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
-				} else {
-					builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-				}
-				s.store.NoteCommitRetry() // Phase A: count each actual conflict retry (observation-only)
-				if debugRetry {
-					slog.Warn("DEBUG-RETRY",
-						slog.Int64("task_id", t.ID),
-						slog.String("verb", t.VerbName),
-						slog.Int64("this", int64(t.This)),
-						slog.Int64("player", int64(t.Owner)),
-						slog.Int("attempt", attempt),
-						slog.String("error", types.NewErr(errCode).String()))
-				}
-				return true, nil
-			}
-			if ctx.StoreTxn.ValidationFailed() {
-				// A conflict this attempt cannot answer by re-running: the error
-				// reaches the task as an uncatchable exception no serial execution
-				// would produce, so leave a trail for whoever reads the traceback.
-				slog.Warn("commit conflict not retryable; surfacing as task error",
-					slog.Int64("task_id", t.ID),
-					slog.Int64("this", int64(t.This)),
-					slog.String("verb", t.VerbName),
-					slog.String("error", types.NewErr(errCode).String()),
-					slog.Bool("retryable_task", retryState.canRetry),
-					slog.Bool("live_store_mutated", ctx.LiveStoreMutated),
-					slog.Bool("irreversible_side_effect", ctx.IrreversibleSideEffect),
-					slog.Int("attempt", attempt),
-					slog.String("stale_reads", ctx.StoreTxn.StaleReads(8)))
-			}
-			result = types.Err(errCode)
-			t.Result = result
-			committed = false
-			isolationprobe.MarkFailed(ctx)
-		} else if hasOwnRow && result.Flow != types.FlowSuspend {
-			t.rowFinished.Store(true)
-		}
+	committed := outcome == attemptCommitted
+	if !committed {
+		t.Result = result
 	}
 	slice.unpublished = !committed
 	if tl != nil {
-		outcome := "commit"
+		ending := "commit"
 		switch {
 		case !committed && ctx.StoreTxn.ValidationFailed():
-			outcome = "lost-final"
+			ending = "lost-final"
 		case !committed:
-			outcome = "error"
+			ending = "error"
 		case result.Flow == types.FlowSuspend:
-			outcome = "suspend"
+			ending = "suspend"
 		case result.Flow == types.FlowException:
-			outcome = "exception"
+			ending = "exception"
 		}
-		tl.endAttempt(outcome, vmElapsed, attemptTicks, ctx.StoreTxn, waits)
+		tl.endAttempt(ending, vmElapsed, attemptTicks, ctx.StoreTxn, waits)
 	}
 	// Counted only with census tracking on.
 	s.store.NoteSliceAttempts(dbstore.ConflictLabel{Obj: t.VerbLoc, Verb: t.VerbName}, attempt+1, slice.executedTicks, slice.rerunTicks)
@@ -513,17 +386,7 @@ func (s *Runtime) runSliceAttempt(t *Task, slice *taskSliceExecution, attempt in
 		}
 	}
 	slice.bcVM.ReleaseRetryCheckpoint()
-	// Replay uses captured effect inputs, not this attempt's read cache. Release
-	// its timestamp before blocked output can hold back the history floor.
-	ctx.StoreTxn.Release()
-	slice.releaseRetry()
-	if committed {
-		t.CreatedForks = nil
-		builtins.FlushPendingEffects(s.session.NewExecution(ctx, &t.State))
-	} else {
-		s.discardCreatedForks(t)
-		builtins.DiscardPendingEffects(s.session.NewExecution(ctx, &t.State))
-	}
+	slice.deliver(committed)
 	// Completion hooks and finalizers own their transactions. A suspended VM
 	// gets its next snapshot at the start of its next attempt.
 	slice.returnAttempt()

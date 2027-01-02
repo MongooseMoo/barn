@@ -68,12 +68,6 @@ func (s *Runtime) AdmissionStats() admission.Stats { return s.admission.Snapshot
 // Successful runtime shared acquisitions are visible under their task or hook.
 // An admitted owner excludes the wait from its principal's execution service.
 // waits, when not nil, also accumulates them for the task's timeline.
-func sharedCommitWaitObserver(scope *admission.Scope, id metrics.Identity, waits *attemptWaits) func(time.Duration, bool) {
-	return func(wait time.Duration, blocked bool) {
-		observeSharedCommitWait(scope, id, waits, wait, blocked)
-	}
-}
-
 func observeSharedCommitWait(scope *admission.Scope, id metrics.Identity, waits *attemptWaits, wait time.Duration, blocked bool) {
 	metrics.ObserveRuntime(metrics.SharedCommitGate, id, wait, 0)
 	if scope != nil {

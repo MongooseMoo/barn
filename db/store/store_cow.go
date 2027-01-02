@@ -49,8 +49,8 @@ type objectWrites struct {
 	defines         []propertyDefine   // in the object's property order
 	props           []propertyWriteKey // read at apply time: the map-key rebase rewrites values
 	propDeletes     []string
-	verbCode        []verbCodeWrite
-	verbDeletes     []int // verb-list indexes, in staged order
+	verbs           []verbIDWrite
+	verbEdits       []verbListEdit // in staged order
 	recycle         bool
 	// propShape is set by applyTailWrites when a value write changes where a
 	// property walk stops on this object: it adds a slot or flips one's clear
@@ -64,10 +64,9 @@ type objectWrites struct {
 	publication *publication.Record
 }
 
-type verbCodeWrite struct {
-	id      uint64
-	code    []string
-	install *types.CodeInstall
+type verbIDWrite struct {
+	id uint64
+	verbWrite
 }
 
 // writeSet holds one objectWrites per object a commit publishes an image for.
@@ -182,12 +181,15 @@ func (tx *StoreTxn) writesByObject() writeSet {
 			w.propDeletes = append(w.propDeletes, actualName)
 		}
 		for key, write := range st.verbWrites {
+			if write.added && !write.hasCode && write.info == nil && write.args == nil {
+				continue // its verbEdits entry adds it as it is
+			}
 			w := at(key.objID)
-			w.verbCode = append(w.verbCode, verbCodeWrite{id: key.id, code: write.code, install: write.install})
+			w.verbs = append(w.verbs, verbIDWrite{key.id, write})
 		}
-		for _, deletion := range st.verbDeletes {
-			w := at(deletion.objID)
-			w.verbDeletes = append(w.verbDeletes, deletion.index)
+		for _, edit := range st.verbEdits {
+			w := at(edit.objID)
+			w.verbEdits = append(w.verbEdits, edit)
 		}
 		for id, recycle := range st.recycleWrites {
 			at(id).recycle = recycle
@@ -248,7 +250,7 @@ func (s *Store) ownImage(id types.ObjID, w *objectWrites, ts uint64, renames []p
 	if len(w.defines)+len(renames) > 0 {
 		img.propOrder = slices.Clone(live.propOrder)
 	}
-	if len(w.verbCode)+len(w.verbDeletes) > 0 {
+	if len(w.verbs)+len(w.verbEdits) > 0 {
 		img.verbList = sharedVerbList(live.verbList)
 	}
 	w.img = &img
@@ -381,24 +383,34 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 		}
 		img.propertyVersion = ts
 	}
-	for _, write := range w.verbCode {
+	for _, edit := range w.verbEdits {
+		if edit.added != nil {
+			edit.added.version = ts
+		}
+		edit.apply(img)
+		img.verbVersion = ts
+	}
+	reindex := len(w.verbEdits) > 0
+	for i := range w.verbs {
 		// A commit's preflight found the verb; a renumber replay
-		// (ApplyStagedObjectWrites) can meet a live image without it. A code edit
-		// leaves aliases and positions, and so the verb index, unchanged.
-		for index, verb := range img.verbList {
-			if verb.id == write.id {
-				verb = ownVerbAt(img, index)
-				verb.setCodeCopy(write.code)
-				verb.install = write.install
-				verb.version = ts
-				img.verbVersion = ts
-				break
-			}
+		// (ApplyStagedObjectWrites) can meet a live image without it.
+		write := &w.verbs[i]
+		if index := img.verbPosition(write.id); index >= 0 {
+			verb := ownVerbAt(img, index)
+			write.apply(verb)
+			verb.version = ts
+			img.verbVersion = ts
+			reindex = reindex || write.info != nil
 		}
 	}
-	for _, index := range w.verbDeletes {
-		deleteVerbAtIndex(img, index)
-		img.verbVersion = ts
+	if reindex {
+		// The transaction's view has the same verbs under the same names: each
+		// edit marked the list it read, and the commit validated that.
+		if view := tx.objects.value(w.id); view != nil && view != img && view.verbIdx != nil && view.verbIdx.n == len(img.verbList) {
+			img.verbIdx = view.verbIdx
+		} else {
+			img.rebuildVerbIndex()
+		}
 	}
 	if w.recycle {
 		// The tombstone goes last and overrides the object's own writes; its
@@ -484,7 +496,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 	s := tx.store
 	st := tx.staged
 	dirtyHolders := 0
-	verbShapeDirty := st != nil && (len(st.verbWrites) > 0 || len(st.verbDeletes) > 0)
+	verbShapeDirty := st != nil && (len(st.verbWrites) > 0 || len(st.verbEdits) > 0)
 	// A definition change, or a slot deleted, moves where some property walk
 	// stops; so do the per-object events found below.
 	propShapeDirty := st != nil && len(st.propertyDefines)+len(st.propertyDefinitionDeletes)+len(st.propertyRenames)+len(st.propertyDeletes) > 0
@@ -663,17 +675,6 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		tx.pruneAfterPublication(writes, trimNumberedHistory)
 	}
 	return trimNumberedHistory
-}
-
-// buildImageForVerbArgs detaches every non-verb facet as a full clone would, but
-// shares unchanged verb nodes whose backing arrays have already been copied.
-// The returned target is always fresh; the caller stamps/edits only that node
-// under store.mu.Lock. Args do not alter alias spellings/order or the index's
-// list positions, so the image keeps old's verb index.
-func buildImageForVerbArgs(old *Object, target *Verb) (*Object, *Verb) {
-	img := cloneObjectSharingVerbs(old)
-	index := slices.Index(old.verbList, target)
-	return img, ownVerbAt(img, index)
 }
 
 // Install every candidate before competing for a timestamp. The clock CAS

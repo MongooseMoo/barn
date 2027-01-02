@@ -316,7 +316,6 @@ func formatVerbCode(sourceLines []string, fullyParen, unindented bool) types.Val
 // info: {owner, perms, names}
 // args: {dobj, prep, iobj}
 func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
 
 	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
@@ -380,25 +379,11 @@ func builtinAddVerb(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	// The checks above read only the task's view, so a failing call never
-	// takes the commit gate (#1298).
-	if res, ok := beforeCoarse(ctx, "add_verb"); !ok {
-		return res
-	}
-
-	// Create the verb
-	verb := dbstore.NewVerbWithNamesString(names, ownerID, perms, argSpec, nil)
-
-	index, errCode := store.AddVerb(objID, verb)
+	position, errCode := readTxn(ctx).AddVerb(objID, dbstore.NewVerbWithNamesString(names, ownerID, perms, argSpec, nil))
 	if errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	markLiveStoreMutated(ctx)
-	if errCode := readTxn(ctx).AdoptLiveVerbs(objID); errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-
-	return types.Ok(types.NewInt(int64(index)))
+	return types.Ok(types.NewInt(int64(position)))
 }
 
 // builtinDeleteVerb: delete_verb(object, name) → none
@@ -460,8 +445,6 @@ func builtinDeleteVerb(ctx *Execution, args []types.Value) types.Result {
 // Changes verb metadata
 // info: {owner, perms, names}
 func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
 	}
@@ -502,21 +485,9 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	// The checks above read only the task's view, so a failing call never
-	// takes the commit gate (#1298).
-	if res, ok := beforeCoarse(ctx, "set_verb_info"); !ok {
-		return res
-	}
-
-	errCode = store.SetVerbInfoByIndexWithNamesString(objID, index, ownerID, perms, names)
-	if errCode != types.E_NONE {
+	if errCode := readTxn(ctx).SetVerbInfo(objID, index, ownerID, perms, names); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	markLiveStoreMutated(ctx)
-	if errCode := readTxn(ctx).AdoptLiveVerbs(objID); errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-
 	return types.Ok(types.NewInt(0))
 }
 
@@ -524,8 +495,6 @@ func builtinSetVerbInfo(ctx *Execution, args []types.Value) types.Result {
 // Changes verb argument specification
 // args: {dobj, prep, iobj}
 func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 3 {
 		return types.Err(types.E_ARGS)
 	}
@@ -564,21 +533,9 @@ func builtinSetVerbArgs(ctx *Execution, args []types.Value) types.Result {
 		return types.Err(types.E_PERM)
 	}
 
-	// The checks above read only the task's view, so a failing call never
-	// takes the commit gate (#1298).
-	if res, ok := beforeCoarse(ctx, "set_verb_args"); !ok {
-		return res
-	}
-
-	errCode = store.SetVerbArgsByIndex(objID, index, argSpec)
-	if errCode != types.E_NONE {
+	if errCode := readTxn(ctx).SetVerbArgs(objID, index, argSpec); errCode != types.E_NONE {
 		return types.Err(errCode)
 	}
-	markLiveStoreMutated(ctx)
-	if errCode := readTxn(ctx).AdoptLiveVerbs(objID); errCode != types.E_NONE {
-		return types.Err(errCode)
-	}
-
 	return types.Ok(types.NewInt(0))
 }
 
@@ -859,10 +816,10 @@ func verbsDescriptors() []Descriptor {
 		function("verb_info", Ambient, builtinVerbInfo, 2, 2, -1, -1).repeatable(),
 		function("verb_args", Ambient, builtinVerbArgs, 2, 2, -1, -1).repeatable(),
 		function("verb_code", Ambient, builtinVerbCode, 2, 4, -1, -1, -1, -1),
-		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4).gated(),
+		function("add_verb", Ambient, builtinAddVerb, 3, 3, -1, 4, 4),
 		function("delete_verb", Ambient, builtinDeleteVerb, 2, 2, -1, -1),
-		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4).gated(),
-		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4).gated(),
+		function("set_verb_info", Ambient, builtinSetVerbInfo, 3, 3, -1, -1, 4),
+		function("set_verb_args", Ambient, builtinSetVerbArgs, 3, 3, -1, -1, 4),
 		function("set_verb_code", Ambient, builtinSetVerbCode, 3, 3, -1, -1, 4),
 		function("disassemble", Ambient, builtinDisassemble, 2, 2, -1, -1),
 	}

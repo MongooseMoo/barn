@@ -207,8 +207,9 @@ func (tx *StoreTxn) FindLiveProperty(objID types.ObjID, name string) (PropertyVi
 // and the clear state of the receiver's slot in one object image. It depends on
 // those, not on the property's value, so the view it returns holds none.
 func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name string) (PropertyView, bool, types.ErrorCode) {
-	if entry := tx.accessRecord(objID, name); entry != nil && entry.exists {
-		return clearStateView(entry.key, entry.prop, entry.slotClear, entry.ec)
+	query := propResolveKey{objID: objID, name: name, kind: resolveMetadata}
+	if entry := tx.accessRecord(query); entry != nil {
+		return clearStateView(entry.key, entry.prop, entry.ec)
 	}
 	obj, ec := tx.existingObject(objID)
 	if ec != types.E_NONE {
@@ -216,18 +217,47 @@ func (tx *StoreTxn) FindLivePropertyWithClearState(objID types.ObjID, name strin
 	}
 	if obj.anonymous {
 		prop, key, ec := tx.findPropertyFrom(objID, obj, name)
-		return clearStateView(key, prop, slotIsClear(obj, key), ec)
+		prop.clear = slotIsClear(obj, key)
+		return clearStateView(key, prop, ec)
 	}
-	prop, key, slotClear, ec := tx.resolveAccess(objID, obj, name, true)
-	return clearStateView(key, prop, slotClear, ec)
+	// Each inherited definition installs its own slot on the receiver.
+	// Clearing changes where the value comes from, not whose access bits
+	// apply. A clear slot still needs its version mark: markPropertyAccess
+	// validates only non-clear slots.
+	key, prop, found := obj.properties.find(name)
+	var steps []propWalkStep
+	if found && (!prop.clear || tx.inheritedMetadataKnown(obj, key, prop)) {
+		if prop.clear || !tx.markPropertyAccess(objID, key, prop) {
+			tx.markPropertyReadKey(objID, key, prop)
+		}
+		steps = []propWalkStep{{id: objID, obj: obj, version: prop.version, valid: true, found: true}}
+	} else {
+		// A sparse checkpoint may omit a slot or contain a surplus clear
+		// placeholder without any definition. Preserve the walk's errors.
+		key = propertyNameKey(name)
+		local := propertySlotLookup{prop: prop, found: found}
+		prop, _, ec, steps = tx.walkPropertyFromSlot(objID, obj, key, &local, true)
+		prop.clear = !found || !local.prop.defined && local.prop.clear
+	}
+	prop.value = types.None
+	if !tx.live() {
+		tx.storePropResolve(query, key, steps, nil, prop, ec)
+	}
+	return clearStateView(key, prop, ec)
 }
 
-func clearStateView(key string, prop Property, slotClear bool, ec types.ErrorCode) (PropertyView, bool, types.ErrorCode) {
+// Trace the same provider path when capturing and replaying partial worlds.
+// A surplus positional slot can have a synthetic name even on a child.
+func (tx *StoreTxn) inheritedMetadataKnown(obj *Object, key string, prop Property) bool {
+	return !prop.defined && len(obj.parents) != 0 && !strings.HasPrefix(key, slotPrefix) &&
+		(tx.meta == nil || tx.meta.replayReads == nil) && !tx.store.verifyInheritedSlots.Load()
+}
+
+func clearStateView(key string, prop Property, ec types.ErrorCode) (PropertyView, bool, types.ErrorCode) {
 	if ec != types.E_NONE {
 		return PropertyView{}, false, ec
 	}
-	prop.value = types.None
-	return prop.View(key), slotClear, types.E_NONE
+	return PropertyView{Name: key, Value: types.None, Owner: prop.owner, Perms: prop.perms, Defined: prop.defined}, prop.clear, types.E_NONE
 }
 
 // slotIsClear reports whether obj takes the property from an ancestor.
@@ -237,16 +267,12 @@ func slotIsClear(obj *Object, key string) bool {
 	return !exists || (!local.defined && local.clear)
 }
 
-// resolveAccess resolves name on numbered object obj for a caller that depends
-// on the property's owner, permissions and presence but not on its value, and
-// reports whether obj's own slot is clear. exists says that the transaction
-// has recorded obj's existence.
-func (tx *StoreTxn) resolveAccess(objID types.ObjID, obj *Object, name string, exists bool) (Property, string, bool, types.ErrorCode) {
+// A discarded read still returns the resolved view to ProjectProperty.
+func (tx *StoreTxn) resolveDiscardedProperty(objID types.ObjID, obj *Object, name string) (Property, string, types.ErrorCode) {
 	key, first, found := obj.properties.find(name)
 	if !found {
 		key = propertyNameKey(name)
 	}
-	slotClear := !found || (!first.defined && first.clear)
 	// Follow single parents to the slot that holds the value. Anything else is
 	// left to the general walk, which makes the same marks again.
 	var path [8]propWalkStep
@@ -259,8 +285,8 @@ func (tx *StoreTxn) resolveAccess(objID types.ObjID, obj *Object, name string, e
 				tx.markPropertyReadKey(id, key, slot)
 			}
 			first.value, first.clear = slot.value, false
-			tx.storeAccess(objID, name, key, steps, first, slotClear, types.E_NONE, exists)
-			return first, key, slotClear, types.E_NONE
+			tx.storeDiscard(objID, name, key, steps, first, types.E_NONE)
+			return first, key, types.E_NONE
 		}
 		tx.markPropertyReadKey(id, key, slot)
 		if len(from.parents) != 1 {
@@ -272,19 +298,16 @@ func (tx *StoreTxn) resolveAccess(objID types.ObjID, obj *Object, name string, e
 		}
 	}
 	prop, _, ec, steps := tx.walkPropertyFromSlot(objID, obj, key, nil, true)
-	tx.storeAccess(objID, name, key, steps, prop, slotClear, ec, exists)
-	return prop, key, slotClear, ec
+	tx.storeDiscard(objID, name, key, steps, prop, ec)
+	return prop, key, ec
 }
 
-// storeAccess files an access-only resolution through immutable objects.
-func (tx *StoreTxn) storeAccess(objID types.ObjID, name, nameKey string, steps []propWalkStep, prop Property, slotClear bool, ec types.ErrorCode, exists bool) {
+func (tx *StoreTxn) storeDiscard(objID types.ObjID, name, nameKey string, steps []propWalkStep, prop Property, ec types.ErrorCode) {
 	if tx.live() || len(tx.owned) != 0 && tx.anyPropStepOwned(steps) {
 		return
 	}
-	key := propResolveKey{objID: objID, name: name, access: true}
+	key := propResolveKey{objID: objID, name: name, kind: resolveDiscard}
 	tx.storePropResolve(key, nameKey, steps, nil, prop, ec)
-	entry, _ := tx.propResolve.find(key)
-	entry.exists, entry.slotClear = exists, slotClear
 }
 
 func (tx *StoreTxn) findProperty(objID types.ObjID, name string) (Property, string, types.ErrorCode) {

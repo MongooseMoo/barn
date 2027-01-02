@@ -28,7 +28,7 @@ func TestMoveAcceptCoarseMutationPublishesBeforeEnterfunc(t *testing.T) {
 	addServerVerbTestObject(t, store, 10, 0)
 	addServerVerbTestObject(t, store, 11, 0)
 	addMoveHookTestVerb(t, store, 10, "accept",
-		`add_verb(this, {player, "rxd", "added_by_accept"}, {"this", "none", "this"});`,
+		"chparent(this, #0);",
 		"return 1;",
 	)
 	addMoveHookTestVerb(t, store, 10, "enterfunc", "check_live_move(args[1]);")
