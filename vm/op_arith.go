@@ -390,7 +390,10 @@ func (vm *VM) executePow() error {
 		return nil
 	}
 
-	result := math.Pow(af, bf)
+	result, exactRoot := exactRootPower(af, bf)
+	if !exactRoot {
+		result = math.Pow(af, bf)
+	}
 
 	if math.IsNaN(result) || math.IsInf(result, 0) {
 		return newMooError(types.E_FLOAT, "result is NaN or Inf")
