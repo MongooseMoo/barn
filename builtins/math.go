@@ -252,12 +252,17 @@ func builtinTanh(ctx *Execution, args []types.Value) types.Result {
 // builtinExp returns e raised to power
 // exp(value) -> float
 func builtinExp(ctx *Execution, args []types.Value) types.Result {
-	x := numberFloat(args[0])
-	if !math.IsInf(x, -1) && mathExp(x) == 0 {
-		// The C library sets ERANGE when exp underflows to zero.
-		return types.Err(types.E_FLOAT)
+	return finiteResult(expValue(numberFloat(args[0])))
+}
+
+// Both dispatch paths reject nonfinite results. Treat underflow to zero
+// the same way, except for exp(-Inf), whose zero is exact.
+func expValue(x float64) float64 {
+	result := mathExp(x)
+	if result == 0 && !math.IsInf(x, -1) {
+		return math.NaN()
 	}
-	return mathFuncResult(x, mathExp)
+	return result
 }
 
 // builtinLog returns natural logarithm
