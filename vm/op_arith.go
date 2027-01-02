@@ -367,6 +367,9 @@ func (vm *VM) executePow() error {
 	if aIsInt && bIsFloat && !vm.promoting() {
 		return newMooError(types.E_TYPE, "invalid operands for ^")
 	}
+	if bIsFloat {
+		af, bf = reduceExactPower(af, bf)
+	}
 
 	if aIsInt && bIsInt {
 		// PROMOTE_NUMBERS: int ^ (negative int) returns a raw float pow
