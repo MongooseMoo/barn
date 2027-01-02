@@ -639,21 +639,12 @@ func fixupRecycledOwner(ctx *Execution, objID types.ObjID) (types.Result, bool) 
 	if len(verbs) == 0 {
 		return types.Result{}, true
 	}
-	// Verb metadata is written to the live store, as set_verb_info does.
-	if res, ok := beforeCoarse(ctx, "recycle"); !ok {
-		return res, false
-	}
-	tx = readTxn(ctx)
 	for _, ref := range verbs {
 		verb, ec := tx.VerbByIndex(ref.Object, ref.Index)
 		if ec != types.E_NONE {
 			return types.Err(ec), false
 		}
-		if ec := ctx.Store.SetVerbInfoByIndexWithNamesString(ref.Object, ref.Index, nothing, verb.Perms, verb.NamesString); ec != types.E_NONE {
-			return types.Err(ec), false
-		}
-		markLiveStoreMutated(ctx)
-		if ec := tx.AdoptLiveVerbs(ref.Object); ec != types.E_NONE {
+		if ec := tx.SetVerbInfo(ref.Object, ref.Index, nothing, verb.Perms, verb.NamesString); ec != types.E_NONE {
 			return types.Err(ec), false
 		}
 	}

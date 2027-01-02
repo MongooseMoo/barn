@@ -144,10 +144,10 @@ func TestOptimisticConcurrentSuspendsNoRace(t *testing.T) {
 }
 
 // TestOptimisticDisjointLiveMutatorsDoNotCorrupt stresses the one residual hazard:
-// fresh AST tasks that mutate the live store directly (add_verb) and therefore set
+// fresh AST tasks that mutate the live store directly (chparent) and therefore set
 // LiveStoreMutated. They are co-scheduled optimistically (we cannot know statically
 // that they will live-mutate). Each targets a DISJOINT object, so there is no real
-// conflict; the test asserts every task completes, every verb lands, and — under
+// conflict; the test asserts every task completes, every parent lands, and — under
 // `go test -race` — that concurrent live mutation is data-race free.
 func TestOptimisticDisjointLiveMutatorsDoNotCorrupt(t *testing.T) {
 	cores := runtime.GOMAXPROCS(0)
@@ -179,7 +179,7 @@ func TestOptimisticDisjointLiveMutatorsDoNotCorrupt(t *testing.T) {
 
 	tasks := make([]*Task, n)
 	for k := 0; k < n; k++ {
-		code := fmt.Sprintf("add_verb(#%d, {#3, \"rxd\", \"poked\"}, {\"this\", \"none\", \"none\"}); return verbs(#%d);", ids[k], ids[k])
+		code := fmt.Sprintf("chparent(#%d, #3); return parent(#%d);", ids[k], ids[k])
 		tk := NewTaskFull(int64(6500+k), types.ObjID(3), compileTestProgram(t, s.registry, code), 1<<50, 1e9)
 		s.populateContextDependencies(tk.Context)
 		tk.Programmer = 3
@@ -199,12 +199,12 @@ func TestOptimisticDisjointLiveMutatorsDoNotCorrupt(t *testing.T) {
 		}
 	}
 	for _, id := range ids {
-		names, errCode := store.DirectTxn().VerbNames(id)
+		parents, errCode := store.DirectTxn().Parents(id)
 		if errCode != types.E_NONE {
-			t.Fatalf("VerbNames(#%d) failed: %s", id, errCode)
+			t.Fatalf("Parents(#%d) failed: %s", id, errCode)
 		}
-		if len(names) != 1 || names[0] != "poked" {
-			t.Fatalf("object #%d verb names = %v, want [poked]", id, names)
+		if len(parents) != 1 || parents[0] != 3 {
+			t.Fatalf("object #%d parents = %v, want [#3]", id, parents)
 		}
 	}
 }

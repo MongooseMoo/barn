@@ -136,6 +136,80 @@ func TestMathExpMatchesToast(t *testing.T) {
 	}
 }
 
+func subnormalExpInputs() [160]float64 {
+	var xs [160]float64
+	for i := range xs {
+		xs[i] = -710 - float64(i+1)*0.001
+	}
+	return xs
+}
+
+// The #2749 loop should need no arbitrary precision allocations.
+func TestMathExpSubnormalBatch(t *testing.T) {
+	xs := subnormalExpInputs()
+	for _, x := range xs {
+		if got, want := mathExp(x), expSlow(x); got != want {
+			t.Fatalf("exp(%v) = %x, want %x", x, got, want)
+		}
+	}
+	allocs := testing.AllocsPerRun(5, func() {
+		for _, x := range xs {
+			benchMathSink = mathExp(x)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("160 subnormal exponentials allocated %v times, want 0", allocs)
+	}
+}
+
+func TestMathExpSubnormalRounding(t *testing.T) {
+	check := func(x float64) {
+		if got, want := mathExp(x), expSlow(x); math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("exp(%v) = %x, want %x", x, got, want)
+		}
+	}
+	// Straddle the zero threshold, every subnormal power of two and the
+	// first normal binade with adjacent inputs.
+	for i := -1075; i <= -1021; i++ {
+		x := float64(i) * math.Ln2
+		check(math.Nextafter(x, math.Inf(-1)))
+		check(x)
+		check(math.Nextafter(x, math.Inf(1)))
+	}
+	rng := rand.New(rand.NewPCG(2749, 1))
+	for range 4096 {
+		check(-745.2 + 37.5*rng.Float64())
+	}
+}
+
+func TestMathExpSubnormalMidpoints(t *testing.T) {
+	// hi is exactly halfway between two subnormals. Rounding hi+lo
+	// first would lose which side of the midpoint to take.
+	const err = 0x1p-70
+	for i := range 2 {
+		hi := 1 + float64(2*i+1)*0x1p-52
+		if _, ok := roundExp(hi, err/2, err, -1023); ok {
+			t.Fatal("accepted an interval spanning a midpoint")
+		}
+		for j, lo := range []float64{-0x1p-60, 0x1p-60} {
+			got, ok := roundExp(hi, lo, err, -1023)
+			want := math.Float64frombits(1<<51 + uint64(i+j))
+			if !ok || got != want {
+				t.Fatalf("roundExp(%x, %x) = %x, %v, want %x, true", hi, lo, got, ok, want)
+			}
+		}
+	}
+}
+
+func BenchmarkMathExpSubnormal(b *testing.B) {
+	xs := subnormalExpInputs()
+	for b.Loop() {
+		for _, x := range xs {
+			benchMathSink = mathExp(x)
+		}
+	}
+}
+
 var benchMathSink float64
 
 // BenchmarkMathCR times each correctly rounded function beside Go's math on

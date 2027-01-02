@@ -29,8 +29,8 @@ import (
 //     in float64.
 //   - The result's relative error is below 2^-75. When the float64 rounding of
 //     the result is the same at both ends of a +-2^-70 interval it is the
-//     correctly rounded value (Ziv's rounding test). Otherwise, and for every
-//     subnormal result, expSlow decides the rounding with math/big.
+//     correctly rounded value (Ziv's rounding test). If the interval crosses a
+//     rounding boundary, expSlow decides the rounding with math/big.
 func mathExp(x float64) float64 {
 	switch {
 	case x != x:
@@ -68,20 +68,36 @@ func mathExp(x float64) float64 {
 	hi, e1 := twoSum(th, a)
 	lo := e1 + ae + float64(th*ql) + tl + float64(tl*qh)
 
-	if m < -1021 {
-		// The result may be subnormal, where rounding is at a coarser
-		// quantum than hi + lo's.
-		return expSlow(x)
+	if r, ok := roundExp(hi, lo, 0x1p-70*hi, m); ok {
+		return r
 	}
-	res := hi + lo
-	eps := 0x1p-70 * hi
-	if hi+(lo+eps) != res || hi+(lo-eps) != res {
-		return expSlow(x)
+	return expSlow(x)
+}
+
+// roundExp rounds (hi + lo ± err) * 2^m only when the interval determines
+// a unique result. Both approximations have hi near [1, 2) and |lo| < 2^-14.
+func roundExp(hi, lo, err float64, m int) (float64, bool) {
+	if m <= -1022 {
+		// Subnormals and the first normal binade share a 2^-1074 step.
+		// Scale both parts exactly into these units. The rounded sum may
+		// hit a half-integer, so recover the residual before deciding.
+		scale := math.Float64frombits(uint64(m+1074+1023) << 52)
+		h, l := hi*scale, lo*scale
+		n := math.RoundToEven(h + l)
+		d := (h - n) + l
+		// |d| <= 1 up to rounding. h-n is exact by Sterbenz when n >= 2,
+		// trivial for n == 0 and at most 2^-53 off for n == 1. Allow
+		// 2^-50 for both operations and the comparison around ±1/2.
+		if math.Abs(math.Abs(d)-0.5) <= err*scale+0x1p-50 {
+			return 0, false
+		}
+		return math.Float64frombits(uint64(n + math.RoundToEven(d))), true
 	}
+	res, ok := zivRound(hi, lo, err)
 	if m > 1023 {
-		return res * 2 * math.Float64frombits(uint64(m-1+1023)<<52)
+		return res * 2 * math.Float64frombits(uint64(m-1+1023)<<52), ok
 	}
-	return res * math.Float64frombits(uint64(m+1023)<<52)
+	return res * math.Float64frombits(uint64(m+1023)<<52), ok
 }
 
 const expTableSize = 64

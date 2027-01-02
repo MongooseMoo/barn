@@ -21,12 +21,8 @@ func TestLocateByNameSeesStagedObjectChanges(t *testing.T) {
 			}
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
-			boundaries := 0
 			ctx.BeforeIrreversibleEffect = func(name string) bool {
-				if name != "locate_by_name" {
-					t.Errorf("boundary name = %q", name)
-				}
-				boundaries++
+				t.Errorf("%s took the commit gate", name)
 				return false
 			}
 
@@ -60,26 +56,18 @@ func TestLocateByNameSeesStagedObjectChanges(t *testing.T) {
 			if got.IsError() || !got.Val.Equal(want) {
 				t.Errorf("locate_by_name = %+v, want %v", got, want)
 			}
-			if boundaries != 1 {
-				t.Errorf("coarse boundary crossings = %d, want 1", boundaries)
-			}
-			if operation == "rename" {
-				if name, err := store.DirectTxn().ObjectName(1); err != types.E_NONE || name != "Original" {
-					t.Errorf("staged name was published by the scan: %q, %v", name, err)
-				}
+			if name, err := store.DirectTxn().ObjectName(1); err != types.E_NONE || name != "Original" || store.DirectTxn().MaxObject() != 1 {
+				t.Errorf("the scan published staged changes: %q, %v", name, err)
 			}
 		})
 	}
 }
 
-func TestLocateByNameChecksPermissionBeforeCoarseBoundary(t *testing.T) {
-	ctx, _, crossings := coarseValidationContext(t)
+func TestLocateByNameNeedsAWizard(t *testing.T) {
+	ctx, _, _ := coarseValidationContext(t)
 	defer func() { ctx.StoreTxn.Release() }()
 	result := builtinLocateByName(ctx, []types.Value{types.NewStr("visible")})
 	if !result.IsError() || result.Error != types.E_PERM {
 		t.Fatalf("nonwizard locate_by_name = %+v, want E_PERM", result)
-	}
-	if *crossings != 0 || !ctx.StoreTxn.HasStagedTopology() {
-		t.Fatal("denied name scan crossed the boundary or flushed a staged create")
 	}
 }
