@@ -1329,6 +1329,9 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 	i := 0
 	atomStart := 0
 	var groupStarts []int
+	// A forwarded backslash can quote the opening bracket after
+	// percent translation has already copied the whole bracket span.
+	verbatimUntil := 0
 	for i < len(pattern) {
 		if strings.ContainsRune("*+?", rune(pattern[i])) {
 			if beginning {
@@ -1360,7 +1363,7 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 			beginning = false
 			continue
 		}
-		if pattern[i] == '%' {
+		if pattern[i] == '%' && i >= verbatimUntil {
 			if i+1 == len(pattern) {
 				return "", false, errors.New("trailing % in pattern")
 			}
@@ -1426,7 +1429,8 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 				case '[':
 					// Toast's translation copies the class verbatim, so the
 					// forwarded backslash quotes its '['.
-					if !mooPatternClassCloses(pattern, i+2) {
+					verbatimUntil = mooPatternClassEnd(pattern, i+2)
+					if verbatimUntil < 0 {
 						return "", false, errors.New("unclosed character class in MOO pattern")
 					}
 					result = append(result, `\[`...)
@@ -1541,9 +1545,9 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 	return translated, extended, nil
 }
 
-// mooPatternClassCloses reports whether Toast's pattern translation finds the
-// ']' that closes the character class opened at pattern[start].
-func mooPatternClassCloses(pattern string, start int) bool {
+// mooPatternClassEnd returns the exclusive end of a bracket expression
+// in the percent translation pass, or -1 when it is unterminated.
+func mooPatternClassEnd(pattern string, start int) int {
 	i := start + 1
 	if i < len(pattern) && pattern[i] == '^' {
 		i++
@@ -1551,7 +1555,11 @@ func mooPatternClassCloses(pattern string, start int) bool {
 	if i < len(pattern) && pattern[i] == ']' {
 		i++
 	}
-	return strings.IndexByte(pattern[i:], ']') >= 0
+	end := strings.IndexByte(pattern[i:], ']')
+	if end < 0 {
+		return -1
+	}
+	return i + end + 1
 }
 
 func appendMOORegexpClass(result []byte, pattern string, start int, caseSensitive bool) ([]byte, int, error) {
