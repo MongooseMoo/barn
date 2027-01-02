@@ -1,4 +1,8 @@
 <!-- codex-stop: 01a2d447-a9f9-7012-a676-2ee101f1d96f -->
+- [x] Reproduce the reported managed workload and fail the 128-element structural regression on baseline. | Evidence: before1.log and toast1.log in .tmp/2773. TestIndexedListSingleInteger failed at length 128 with "integer edit copied the dense list".
+- [x] Implement immutable list edit transitions, lazy sizes and the owned batch copy. | Evidence: TestIndexedListSingleInteger, TestIndexedListIntegerTransitions and TestRegisterIndexedListBatch passed.
+- [x] Exercise branches, equality, quotas, concurrency, consumers and checkpoint restoration. | Evidence: Focused tests in types, vm and builtins passed. Saved aliases matched across nine managed sessions with admission. Final race measurements below.
+- [x] Compare the crossover and the original task and record evidence in the implementation commit. | Evidence: Final managed series, paired Go controls, race checks and retained heap measurements below.
 - [x] Trace the edits and the consumers that determine their cost and correctness. | Evidence: Compiler, VM, builtin, store and serialization paths below, including the independent batch limit.
 - [x] Compare designs and record the recommendation, edge cases and evidence. | Evidence: Transition table, ownership and size invariants, version-switch and path-copy alternatives below.
 - [x] Specify implementation order, regression coverage and crossover measurements. | Evidence: Four ordered steps, exact issue loop and measurement matrix below.
@@ -11,7 +15,7 @@ A 128-element list should survive repeated writes to one integer with no copy of
 
 ## State
 
-Planning only. The baseline is [#2773](https://github.com/MongooseMoo/barn/issues/2773). Its two sessions reported 1,693 vs 154 µs and 664 vs 137 µs for 200 assignments, Barn vs stock ToastStunt. Those are elapsed times in a wizard task. No new timings or profiles establish a crossover, a CPU attribution or a player-latency effect. The issue revision and the inspected remote master have no diff under `types`, `vm` or `builtins`.
+Implemented locally. [#2773](https://github.com/MongooseMoo/barn/issues/2773) reported 1,693 vs 154 µs and 664 vs 137 µs for 200 assignments. The final managed medians here were 704 µs before, 64 µs after and 96 µs on stock ToastStunt. These are wizard task elapsed times. Local raw vectors, XML and admission evidence are under `.tmp/2773`. The first oracle attempt passed but the observer watched the wrapper and missed the output. Subsequent runs recorded results at the inner test call.
 
 ## Surprises that change the design
 
@@ -39,7 +43,7 @@ Keep `Value.Set` responsible for bounds, tiny lists, exact no-ops and finalizati
 | One slot, same position | Compare to the physical base at that position. If restored, return the base. Otherwise replace only the header, including across type changes. |
 | One slot, another position, both differences integer over integer | Where map sharing wins, build the two entries together with `NewMap` over the **same base**. No call to `sliceList()`, no intermediate one-key map. Where copying wins, apply both changes to one owned copy and return dense. |
 | Several integer differences, integer over integer | Update the persistent map. Delete a key when restoring its base value. Normalize cardinality zero to the base and one to the surviving slot. Keep the just-written index as the witness on every new indexed result. |
-| Moving a slot with a boxed replacement, replacing a non-integer, or leaving the map for a non-integer | Apply prior edits to one fresh slice. Keep the target integer if already safe, otherwise clear the target reference there. Publish the new base with the incoming slot. Normalize if the incoming value equals the cleared integer. |
+| Moving a slot with a boxed replacement, replacing a non-integer, or leaving the map for a non-integer | Apply prior edits to one fresh slice. In this private copy always clear the target to integer zero, even if it previously held an integer. This keeps a single rebasing path and lets a zero write return the copy directly. Publish the new base with the incoming slot otherwise. |
 | Input or replacement may hold a WAIF or anonymous object | Keep the finalizer-aware dense semantics. For a clean indexed input receiving such a value, apply its edits and the replacement to one owned copy, without publishing an intermediate cache. |
 
 Here “integer over integer” checks actual tags, including the prior slot's replacement and its backing integer. A cleared zero is a real value. Never resurrect the displaced object. A boxed logical value must survive a write elsewhere. For example, after replacing A with a string and changing B to 7, folding A into the fresh base preserves it. After replacing a row at A with 0 the sanitized base already represents that result. Raw Value equality is suitable for the existing no-op check. MOO equality can equate a Boolean and an integer or strings differing in case (`types/value.go:228–253`).
@@ -96,6 +100,104 @@ Compare unchanged master, a lower map threshold alone as an experimental control
 
 Accept when the structural invariant holds, the reported workload improves reproducibly with lower allocation, and the control cases show no unexplained regression. Inspect uncertainty around the crossover with repeated paired runs. No preselected speedup or claim of parity. Keep workload timing separate from diagnostic runs.
 
+## Crossover and implementation decisions
+
+Direct Go medians, ns per edit, three 35 ms repetitions on one logical CPU. The experimental lower-only build changed 256 to 8 on the original implementation. The two single-slot prototypes differed only in whether a second position chose a map at 8 or 256.
+
+| Work | Baseline | Lower only | Slot then fold below 256 | Slot then map from 8 |
+|---|---:|---:|---:|---:|
+| One position, 128 | 1033 | 321.9 | 116 | 116.6 |
+| Alternate, 32 | 446.5 | 320.5 | 257.7 | 580 |
+| Alternate, 64 | 752.6 | 371.2 | 343.4 | 317.1 |
+| Alternate, 128 | 1087 | 315.1 | 594.9 | 350.4 |
+| Sweep, 64 | 712.8 | 1024 | 350.6 | 835.1 |
+| Sweep, 128 | 1059 | 934.2 | 604.8 | 1010 |
+| Sweep, 192 | 1451 | 872.5 | 900.7 | 949.7 |
+| Sweep, 255 | 1838 | 946.8 | 998.8 | 950.6 |
+
+Keep 256 solely for the second distinct integer edit. Alternating two positions favors a map earlier. Sequential updates pay to grow and maintain the map. Their crossover is near the existing threshold on this machine. The gap at 255 is small and these measurements do not justify another cutoff. Leave the VM batch threshold alone.
+
+## First implementation measurements
+
+Debian WSL, Go 1.27.4, stock Test.db. Each cell contains µs for 200 iterations per sample. Each session used the managed command and a fresh server. Execution order was Toast, baseline, candidate, baseline, candidate, Toast, candidate, Toast, baseline. All nine sessions returned the same semantic result and eight passing checks each. The timing case kept the original MOO unchanged. Controls used `v=l=listset(l,i,2)`, bare `l[1]=i` with the type of `l[1]` returned, and `v=listset(l,i,2)` with the same input each time. A local Python observer recorded returned strings after MOO execution.
+
+| Work | Engine | Session 1 | Session 2 | Session 3 | Session medians | Pooled |
+|---|---|---|---|---|---|---|
+| assign | before | 668, 641, 1440, 652, 745, 870, 667 | 831, 1308, 1257, 1068, 1127, 1068, 1168 | 1353, 617, 645, 639, 589, 591, 601 | 668, 1127, 617 | 745 |
+| assign | after | 69, 60, 54, 65, 56, 60, 59 | 134, 106, 132, 140, 134, 112, 247 | 72, 62, 62, 56, 67, 60, 62 | 60, 134, 62 | 65 |
+| assign | toast | 87, 86, 105, 87, 86, 82, 97 | 90, 88, 97, 87, 88, 85, 82 | 129, 82, 82, 83, 83, 82, 82 | 87, 88, 82 | 86 |
+| listset | before | 635, 638, 657, 672, 665, 672, 584 | 983, 885, 884, 793, 806, 762, 674 | 1104, 726, 712, 718, 717, 672, 4733 | 657, 806, 718 | 717 |
+| listset | after | 106, 95, 100, 80, 93, 99, 90 | 100, 1100, 73, 102, 93, 96, 96 | 3069, 127, 89, 83, 81, 88, 81 | 95, 96, 88 | 95 |
+| listset | toast | 211, 194, 179, 185, 190, 186, 207 | 183, 228, 174, 176, 192, 238, 177 | 214, 227, 214, 199, 246, 211, 205 | 190, 183, 214 | 199 |
+| batch | before | 20, 29, 28, 16, 21, 16, 21 | 21, 36, 24, 18, 27, 16, 26 | 19, 32, 28, 16, 24, 16, 24 | 21, 24, 24 | 21 |
+| batch | after | 21, 20, 38, 10, 12, 13, 18 | 23, 22, 20, 14, 17, 14, 20 | 19, 17, 35, 12, 14, 13, 18 | 18, 20, 17 | 18 |
+| batch | toast | 85, 86, 86, 85, 91, 85, 87 | 86, 86, 84, 81, 89, 83, 95 | 80, 79, 78, 76, 78, 85, 78 | 86, 86, 78 | 85 |
+| same_source | before | 1059, 643, 679, 937, 3806, 2795, 203 | 717, 1334, 892, 969, 5752, 1833, 186 | 626, 587, 814, 2384, 15800, 462, 179 | 937, 969, 626 | 892 |
+| same_source | after | 64, 68, 53, 48, 60, 50, 50 | 121, 75, 114, 84, 142, 65, 106 | 81, 57, 55, 118, 51, 58, 48 | 53, 106, 57 | 64 |
+| same_source | toast | 196, 184, 181, 186, 181, 187, 201 | 221, 180, 176, 179, 178, 178, 179 | 223, 188, 179, 184, 180, 193, 181 | 186, 179, 184 | 181 |
+
+The original loop fell by 680 µs (11.46×). The second candidate session took 134 µs vs 88 µs on Toast and 1,127 µs on baseline. Concurrent local work during this series is a confounder. Its effect on individual samples is unknown. The observations include every slow sample. The measurements do not establish general engine performance.
+
+The first implementation also showed slower string edits (189.6 to 264.6 ns) and forced materialization (1,122 to 1,307 ns). The revised code reads a single replacement directly on a same-position write, bypassing the lookup of a contiguous cache. It uses the existing dense set operation to materialize a single change.
+
+## Revised implementation
+
+Five paired Go samples with one CPU. Same-position edits at 128 fell from 1,255 to 123.4 ns, 3,248 to 64 B/op and two allocations to one. Replacing strings measured 157.2 vs 155.8 ns. The 1,000-row boxed control measured 268.9 vs 274.8 ns with unchanged allocation. Demanding Elements after every edit still needs the full array plus a header, 1,263 vs 1,347 ns and 3,248 vs 3,312 B/op. This is a 6.7% time cost for that pattern. No attempt is made to predict the next read.
+
+Focused race runs passed in types (1.291 s), vm (4.319 s) and builtins (1.121 s), including canonical VM comparisons, quota, cache publication, branch history and checkpoint tests.
+
+For 10,000 simultaneously live versions of a 128-integer list with a different first element, median retained heap growth was 32,476,064 bytes before vs 639,344 after. Three one-CPU samples per build, preallocated handle slice, GC and ReadMemStats before and after, KeepAlive after the second measurement. This local diagnostic used Go test overlays in `.tmp/2773`. A separate alloc_space profile over 100,000 updates attributed 299.41 MB flat to sliceList.set before and 5,632.34 kB to indexedListValue after. The profiles are samples, separate from the paired benchmarks.
+
+### Final managed series
+
+Session order was before/direct/Toast, direct/Toast/before, Toast/before/direct. Here direct is the revised implementation. All nine XML reports have eight passes each, zero failures, errors or skips, and separate admission artifacts. The untimed result was `[200, 128, 1, 100, 200, 100, 128, 128, 128, 999]` throughout. These are the focused checks, not the entire packaged suite.
+
+| Work | Engine | Session 4 | Session 5 | Session 6 | Session medians | Pooled |
+|---|---|---|---|---|---|---|
+| assign | before | 801, 1812, 1298, 1095, 1639, 659, 640 | 1489, 873, 826, 620, 704, 18409, 709 | 642, 644, 686, 626, 629, 624, 618 | 1095, 826, 629 | 704 |
+| assign | direct | 78, 64, 62, 59, 53, 59, 53 | 79, 84, 67, 60, 64, 66, 51 | 81, 79, 64, 57, 52, 75, 69 | 59, 66, 69 | 64 |
+| assign | toast | 96, 90, 94, 98, 96, 98, 97 | 84, 107, 116, 292, 155, 83, 83 | 91, 89, 106, 93, 96, 99, 91 | 96, 107, 93 | 96 |
+| listset | before | 887, 794, 835, 702, 718, 1095, 1299 | 752, 868, 832, 811, 741, 713, 699 | 997, 748, 760, 728, 775, 922, 686 | 835, 752, 760 | 775 |
+| listset | direct | 136, 115, 119, 74, 137, 145, 68 | 96, 75, 68, 69, 64, 71, 74 | 94, 68, 70, 96, 76, 70, 69 | 119, 71, 70 | 74 |
+| listset | toast | 201, 229, 231, 238, 230, 305, 207 | 171, 223, 199, 210, 199, 213, 224 | 189, 192, 186, 186, 222, 187, 185 | 230, 210, 187 | 207 |
+| batch | before | 32, 48, 33, 354, 28, 15, 31 | 20, 25, 20, 15, 20, 15, 21 | 20, 28, 21, 16, 21, 16, 29 | 32, 20, 21 | 21 |
+| batch | direct | 19, 23, 40, 15, 18, 10, 19 | 21, 23, 47, 13, 17, 22, 20 | 57, 34, 43, 32, 42, 34, 42 | 19, 21, 42 | 23 |
+| batch | toast | 86, 88, 92, 98, 95, 117, 89 | 105, 82, 82, 82, 82, 82, 83 | 85, 85, 85, 85, 85, 85, 85 | 92, 82, 85 | 85 |
+| same_source | before | 2169, 1391, 1189, 7021, 4676, 6957, 245 | 675, 670, 1291, 2852, 3501, 7882, 328 | 1012, 663, 605, 662, 4175, 334, 421 | 2169, 1291, 662 | 1189 |
+| same_source | direct | 64, 52, 47, 62, 52, 47, 57 | 82, 51, 52, 44, 55, 45, 55 | 78, 51, 44, 50, 62, 69, 69 | 52, 52, 62 | 52 |
+| same_source | toast | 195, 185, 185, 193, 213, 208, 210 | 191, 206, 178, 180, 179, 181, 181 | 200, 205, 186, 187, 188, 203, 188 | 195, 181, 188 | 188 |
+
+The original workload saved 640 µs per 200 writes (11×). All three revised medians beat both comparators. Rebinding listset saved 701 µs (10.47×). The bare batch went from 21 to 23 µs pooled. Its last session rose to 42 µs, while the separate compiled batch control below showed unchanged allocations and similar time. The exact cause of individual slow samples, including the 18,409 µs baseline, is unknown. The first round overlapped verification activity.
+
+### Paired Go controls
+
+Three samples each, one CPU, order before/after then after/before then before/after. The first five rows measure Value.Set directly, the next group runs compiled programs including construction, and the last four exercise local property writes. Bytes are from the median-time sample. Compare within each row. Ratio is baseline time divided by revised time.
+
+| Control | Before ns/op | Revised ns/op | Before B/op | Revised B/op | Ratio |
+|---|---:|---:|---:|---:|---:|
+| alternate/128 | 3081 | 693.7 | 3248 | 1655 | 4.44 |
+| sweep/128 | 2052 | 823.6 | 3248 | 1656 | 2.49 |
+| scatter/128 | 3515 | 650.4 | 3248 | 1656 | 5.40 |
+| restore/128 | 2926 | 83.02 | 3248 | 32 | 35.24 |
+| branch/128 | 1363 | 107.6 | 3248 | 64 | 12.67 |
+| assign128 | 547516 | 122603 | 667848 | 34232 | 4.47 |
+| batch128 | 48699 | 47270 | 24568 | 24568 | 1.03 |
+| listset128 | 621570 | 100759 | 672568 | 35704 | 6.17 |
+| append256 | 33611 | 32998 | 24792 | 24792 | 1.02 |
+| append2048 | 179850 | 155894 | 120048 | 120048 | 1.15 |
+| build256_no_sets | 71071 | 66402 | 24456 | 24456 | 1.07 |
+| build2048_no_sets | 486910 | 435769 | 119712 | 119712 | 1.12 |
+| build256_and_set256 | 569793 | 448503 | 225080 | 224168 | 1.27 |
+| build2048_and_set2048 | 4907895 | 4043491 | 1967683 | 1954115 | 1.21 |
+| set2048_read_and_materialize | 5310346 | 4654536 | 2084692 | 2056979 | 1.14 |
+| set_pair10000 | 522626 | 476583 | 23792 | 23792 | 1.10 |
+| list/500 | 1782 | 1789 | 673 | 684 | 1.00 |
+| last/500 | 636.3 | 346.5 | 144 | 64 | 1.84 |
+| list/4000 | 1502 | 1752 | 677 | 712 | 0.86 |
+| last/4000 | 624.6 | 356.8 | 144 | 64 | 1.75 |
+
+The 4,000-element rotation looked slower in the short run. Nine further pairs of 200,000 operations in alternating order gave 1,855 vs 1,720 ns/op. Individual times ranged from 1,591 to 2,558 before and 1,647 to 2,002 after. The sign changed, so there is no stable speed claim for that control.
+
 ## Next step
 
-When implementation is ordered, start with the unchanged probe and the 128-element structural regression. The unresolved empirical choice is when a second distinct integer edit earns a map. No implementation or performance run is part of this plan.
+Local implementation and focused verification complete. Publication, remote CI and merge are outside this delivery.

@@ -601,24 +601,25 @@ func (v Value) Get(index int) Value {
 // Set returns a new list with the 1-based element set (COW).
 func (v Value) Set(index int, value Value) Value {
 	length := v.listLength()
-	if length >= 8 {
-		if index < 1 || index > length {
-			return v
-		}
-		if !value.MayHoldFinalizable() && !v.MayHoldFinalizable() {
-			previous := v.Get(index)
-			if previous == value {
-				return v
-			}
-			if value.Type() != TYPE_INT || previous.Type() != TYPE_INT {
-				return v.setListSlot(index, value)
-			}
-			if length >= indexedListMinLength {
-				return v.setListInteger(index, value)
-			}
-		}
+	if index < 1 || index > length {
+		return v
 	}
-	return listValue(v.sliceList().set(index, value))
+	if v.n != 0 {
+		return v.setIndexedList(index, value)
+	}
+	base := v.denseList()
+	if length < 8 || value.MayHoldFinalizable() || v.MayHoldFinalizable() {
+		return listValue(base.set(index, value))
+	}
+	previous := base.get(index)
+	if previous == value {
+		return v
+	}
+	if !previous.IsInt() {
+		// Do not keep a displaced reference alive under the replacement.
+		base = base.set(index, NewInt(0))
+	}
+	return base.setListSlot(index, value)
 }
 
 // ListEdits allocates short, immutable list versions together. Every Set
