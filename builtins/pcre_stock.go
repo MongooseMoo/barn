@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"regexp/syntax"
 	"strings"
 
 	"github.com/go-regexp/pcre2"
@@ -92,7 +93,7 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 				end := start
 				for end < len(pattern) {
 					c := pattern[end]
-					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128) {
+					if c < 128 && !syntax.IsWordChar(rune(c)) {
 						break
 					}
 					end++
