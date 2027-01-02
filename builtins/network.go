@@ -725,6 +725,7 @@ type httpHeaderParseResult struct {
 	bodyStart     int
 	contentLength int
 	chunked       bool
+	upgrade       bool
 	state         httpHeaderParseState
 }
 
@@ -807,6 +808,8 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 		p.entries[len(p.entries)-1].value.WriteString(value)
 
 		switch rawName {
+		case "upgrade":
+			p.result.upgrade = len(rawValue) != 0 || p.result.upgrade
 		case "content-length":
 			length, ok := parseHTTPContentLength(p.result.contentLength, rawValue)
 			if !ok {
@@ -1027,6 +1030,14 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 	}
 
 	consumed := header.bodyStart
+	// Toast's http_parser hands off at the header boundary for CONNECT
+	// or Upgrade. Any following bytes belong to the next protocol.
+	if header.upgrade || (kind == "request" && p.fields[0][1].Str() == "CONNECT") {
+		pairs := append(p.fields,
+			[2]types.Value{types.NewStr("headers"), types.NewMap(header.headers)},
+			[2]types.Value{types.NewStr("upgrade"), types.NewInt(1)})
+		return types.NewMap(pairs), consumed, true
+	}
 	var body string
 	if header.chunked {
 		if p.chunks.pos == 0 {

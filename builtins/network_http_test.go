@@ -304,6 +304,19 @@ func TestParseHTTPMessageRejectsInvalidChunkFraming(t *testing.T) {
 
 // Toast's read_http() maps carry only method or status, uri, headers and body
 // (src/tasks.cc on_message_complete_callback); no version or reason key.
+func TestHTTPUpgradeStopsAtHeaders(t *testing.T) {
+	for _, message := range []string{
+		"GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+		"GET / HTTP/1.1\r\nuPgRaDe: other\r\n\r\n",
+		"CONNECT example.org:443 HTTP/1.1\r\n\r\n",
+	} {
+		result, used, complete := parseHTTPMessage("request", []byte(message+"extra"))
+		if !complete || used != len(message) || mustIntAt(t, result, "upgrade") != 1 {
+			t.Fatalf("%q consumed %d, complete %v: %v", message, used, complete, result)
+		}
+	}
+}
+
 func TestParseHTTPMessageHasOnlyToastKeys(t *testing.T) {
 	tests := []struct {
 		kind, data string
