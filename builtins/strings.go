@@ -1170,11 +1170,13 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	if matchResult.Get(1).Type() != types.TYPE_INT {
 		return types.Err(types.E_INVARG)
 	}
-	startVal := matchResult.Get(1).Int()
+	// Match markers are signed C int positions, including the unused (0,-1) pair.
+	marker := func(v types.Value) int { return int(int32(v.Int())) }
+	startVal := marker(matchResult.Get(1))
 	if matchResult.Get(2).Type() != types.TYPE_INT {
 		return types.Err(types.E_INVARG)
 	}
-	endVal := matchResult.Get(2).Int()
+	endVal := marker(matchResult.Get(2))
 
 	subs := matchResult.Get(3)
 	if subs.Type() != types.TYPE_LIST || subs.Len() != 9 {
@@ -1193,10 +1195,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		return start >= 1 && start <= subjectLen+1 && end >= 0 && end <= subjectLen && start-1 <= end
 	}
 
-	if !validRange(int(startVal), int(endVal)) {
-		return types.Err(types.E_INVARG)
-	}
-	if subs.Len() != 9 {
+	if !validRange(startVal, endVal) {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1212,8 +1211,8 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		if groupRange.Get(2).Type() != types.TYPE_INT {
 			return types.Err(types.E_INVARG)
 		}
-		start := int(groupRange.Get(1).Int())
-		end := int(groupRange.Get(2).Int())
+		start := marker(groupRange.Get(1))
+		end := marker(groupRange.Get(2))
 		if !validRange(start, end) {
 			return types.Err(types.E_INVARG)
 		}
@@ -1260,7 +1259,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 			case escape == '%':
 				piece = "%"
 			case escape == '0':
-				piece = extract(int(startVal), int(endVal))
+				piece = extract(startVal, endVal)
 			case escape >= '1' && escape <= '9':
 				groupRange := groupRanges[escape-'1']
 				piece = extract(groupRange[0], groupRange[1])
