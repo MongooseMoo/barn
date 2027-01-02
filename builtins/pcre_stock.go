@@ -36,6 +36,24 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 			// The opening brace is part of the escape itself.
 			if i+1 < len(pattern) && pattern[i+1] == '{' && strings.IndexByte("xogkNpPu", kind) >= 0 {
 				i++
+				// Both escape forms require contiguous digits. Stop at
+				// the first non-digit so the compiler still diagnoses
+				// other malformed escapes at their native offsets.
+				if kind == 'x' || kind == 'o' {
+					for j := i + 1; j < len(pattern); j++ {
+						digit := pattern[j]
+						if digit == ' ' || digit == '\t' {
+							rc := pcre2.PCRE2_ERROR_INVALID_HEXADECIMAL
+							if kind == 'o' {
+								rc = pcre2.PCRE2_ERROR_INVALID_OCTAL
+							}
+							return "", nil, &pcreCompileError{rc, uint64(j)}
+						}
+						if kind == 'x' && !isHexDigit(digit) || kind == 'o' && (digit < '0' || digit > '7') {
+							break
+						}
+					}
+				}
 			}
 			continue
 		}
