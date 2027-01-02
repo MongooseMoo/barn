@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 
+	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/types"
 )
 
@@ -390,7 +391,7 @@ func (vm *VM) executePow() error {
 		return nil
 	}
 
-	result := math.Pow(af, bf)
+	result := builtins.FloatPower(af, bf)
 
 	if math.IsNaN(result) || math.IsInf(result, 0) {
 		return newMooError(types.E_FLOAT, "result is NaN or Inf")

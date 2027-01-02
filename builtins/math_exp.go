@@ -43,11 +43,27 @@ func mathExp(x float64) float64 {
 	if r, ok := expFast(x); ok {
 		return r
 	}
+	hi, lo, m := expDD(x)
+	if m < -1021 {
+		return expSlow(x)
+	}
+	res, ok := zivRound(hi, lo, 0x1p-70*hi)
+	if !ok {
+		return expSlow(x)
+	}
+	if m > 1023 {
+		return res * 2 * math.Float64frombits(uint64(m-1+1023)<<52)
+	}
+	return res * math.Float64frombits(uint64(m+1023)<<52)
+}
+
+// expDD returns e^x as (hi + lo) * 2^m before rounding or scaling.
+func expDD(x float64) (hi, lo float64, m int) {
 	const invLn2N = expTableSize / math.Ln2
 	kf := math.RoundToEven(x * invLn2N)
 	k := int(kf)
 	j := k & (expTableSize - 1)
-	m := k >> 6 // floor(k/64)
+	m = k >> 6 // floor(k/64)
 
 	// r = x - k*ln2/64 as rh + rl.
 	r0 := math.FMA(-kf, expLn2NHi, x)
@@ -66,22 +82,8 @@ func mathExp(x float64) float64 {
 	th, tl := expTable[j][0], expTable[j][1]
 	a, ae := twoProd(th, qh)
 	hi, e1 := twoSum(th, a)
-	lo := e1 + ae + float64(th*ql) + tl + float64(tl*qh)
-
-	if m < -1021 {
-		// The result may be subnormal, where rounding is at a coarser
-		// quantum than hi + lo's.
-		return expSlow(x)
-	}
-	res := hi + lo
-	eps := 0x1p-70 * hi
-	if hi+(lo+eps) != res || hi+(lo-eps) != res {
-		return expSlow(x)
-	}
-	if m > 1023 {
-		return res * 2 * math.Float64frombits(uint64(m-1+1023)<<52)
-	}
-	return res * math.Float64frombits(uint64(m+1023)<<52)
+	lo = e1 + ae + float64(th*ql) + tl + float64(tl*qh)
+	return hi, lo, m
 }
 
 const expTableSize = 64
