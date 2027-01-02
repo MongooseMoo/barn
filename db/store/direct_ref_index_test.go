@@ -214,7 +214,7 @@ func TestDirectRefIndexMatchesFullScan(t *testing.T) {
 	step("direct recycle of a holder")
 	requireNoError(t, "recycle anonymous", s.Recycle(x2))
 	step("recycle anonymous")
-	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { _, ec := tx.RecycleObject(b); return ec })
+	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { ec := tx.RecycleObject(b, nil); return ec })
 	step("committed recycle")
 
 	x4 := anon()

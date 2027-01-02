@@ -65,8 +65,8 @@ func TestRecycleBatchedChildren(t *testing.T) {
 		t.Fatalf("old children = %v (%v)", got, ec)
 	}
 	for id, want := range map[types.ObjID][]types.ObjID{
-		left:  {prefix, shared, suffix, first, last},
-		right: {shared, first, last},
+		left:  {prefix, suffix, first, shared, last}, // as Toast, conformance recycle_child_order
+		right: {first, shared, last},
 	} {
 		if got, ec := s.DirectTxn().Children(id); ec != types.E_NONE || !slices.Equal(got, want) {
 			t.Fatalf("children of #%d = %v (%v), want %v", id, got, ec, want)

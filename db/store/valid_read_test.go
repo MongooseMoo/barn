@@ -39,8 +39,8 @@ func TestValidCheckConflictsWithConcurrentRecycle(t *testing.T) {
 			if ec != types.E_NONE || !flag.Equal(types.NewInt(0)) {
 				t.Fatalf("recycler y.flag = %v, %v; want 0", flag, ec)
 			}
-			if handled, ec := recycler.RecycleObject(x); !handled || ec != types.E_NONE {
-				t.Fatalf("RecycleObject: handled=%v ec=%v", handled, ec)
+			if ec := recycler.RecycleObject(x, nil); ec != types.E_NONE {
+				t.Fatalf("RecycleObject: %v", ec)
 			}
 			if ec := recycler.Commit(); ec != types.E_NONE {
 				t.Fatalf("recycler commit: %v", ec)

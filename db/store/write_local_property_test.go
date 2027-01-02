@@ -247,7 +247,7 @@ func TestWriteLocalPropertyMatchesStepwiseWrite(t *testing.T) {
 				if ec != types.E_NONE {
 					t.Fatalf("CreateObject: %v", ec)
 				}
-				if _, ec := s.DirectTxn().RecycleObject(recycled); ec != types.E_NONE {
+				if ec := s.DirectTxn().RecycleObject(recycled, nil); ec != types.E_NONE {
 					t.Fatalf("RecycleObject: %v", ec)
 				}
 				tx := s.BeginSnapshot(0)

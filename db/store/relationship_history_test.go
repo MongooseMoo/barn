@@ -104,7 +104,7 @@ func TestRecycleRetainsOnlyPreOperationImages(t *testing.T) {
 	defer before.Release()
 	priorParent, priorLeaf := s.load(parent), s.load(leaf)
 
-	if err := tx.RecycleLiveObject(target); err != nil {
+	if err := s.Recycle(target); err != nil {
 		t.Fatal(err)
 	}
 	assertRelationshipHistory(t, s, parent, priorParent)
@@ -153,8 +153,8 @@ func TestAncestorsListAfterOwnRecycle(t *testing.T) {
 	defer tx.Release()
 	_, ec = tx.AncestorsList(id, false, types.NewObj(id))
 	requireNone(t, "ancestors", ec)
-	if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
-		t.Fatalf("recycle: %v %v", handled, ec)
+	if ec := tx.RecycleObject(id, nil); ec != types.E_NONE {
+		t.Fatalf("recycle: %v", ec)
 	}
 	if list, ec := tx.AncestorsList(id, false, types.NewObj(id)); ec != types.E_INVIND {
 		t.Fatalf("ancestors of a recycled object: %v %v", list, ec)
@@ -180,7 +180,7 @@ func TestHasAncestorMemoMatchesWalk(t *testing.T) {
 				}
 				plain = nil
 			case 1:
-				if _, ec := tx.RecycleObject(pick()); ec == types.E_NONE {
+				if ec := tx.RecycleObject(pick(), nil); ec == types.E_NONE {
 					plain = nil
 				}
 			case 2:

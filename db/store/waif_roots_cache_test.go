@@ -115,6 +115,6 @@ func TestPersistentWaifRootsRecycleInvalidates(t *testing.T) {
 	w := types.NewWaif(a, 0)
 	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(a, "w", w) })
 	requireRoots(t, s, w)
-	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { _, ec := tx.RecycleObject(a); return ec })
+	commitWrite(t, s, func(tx *StoreTxn) types.ErrorCode { ec := tx.RecycleObject(a, nil); return ec })
 	requireRoots(t, s)
 }

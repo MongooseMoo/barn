@@ -138,7 +138,7 @@ func (w *changingWorld) change() {
 			return code
 		}},
 		{"recycle", func(tx *store.StoreTxn) types.ErrorCode {
-			_, code := tx.RecycleObject(100 + id%200)
+			code := tx.RecycleObject(100+id%200, nil)
 			return code
 		}},
 		{"waif", func(tx *store.StoreTxn) types.ErrorCode {

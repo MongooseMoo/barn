@@ -57,6 +57,21 @@ func applyContentsDeltas(contents []types.ObjID, deltas []contentsDelta) []types
 	for i := 0; i < len(deltas); {
 		d := deltas[i]
 		i++
+		if d.add && d.position == 0 && i < len(deltas) && deltas[i].add && deltas[i].position == 0 {
+			// Consecutive appends look up the members once.
+			members := make(map[types.ObjID]struct{}, len(result))
+			for _, id := range result {
+				members[id] = struct{}{}
+			}
+			for i--; i < len(deltas) && deltas[i].add && deltas[i].position == 0; i++ {
+				id := deltas[i].id
+				if _, present := members[id]; !present {
+					members[id] = struct{}{}
+					result = append(result, id)
+				}
+			}
+			continue
+		}
 		if d.add {
 			// A move within the same room just removed every occurrence.
 			removed := i >= 2 && !deltas[i-2].add && deltas[i-2].id == d.id
@@ -146,10 +161,10 @@ func (tx *StoreTxn) stageContentsDelta(room *Object, d ...contentsDelta) {
 	tx.resourceAccess(ConflictRelationship, room.id, "", true)
 }
 
-func (tx *StoreTxn) stageChildrenDelta(objID types.ObjID, d contentsDelta) {
+func (tx *StoreTxn) stageChildrenDelta(objID types.ObjID, d ...contentsDelta) {
 	st := tx.ensureStage()
 	write := st.relationshipWrites[objID]
-	write.childrenDeltas = append(write.childrenDeltas, d)
+	write.childrenDeltas = append(write.childrenDeltas, d...)
 	tx.resourceAccess(ConflictChildren, objID, "", true)
 	tx.resourceAccess(ConflictRelationship, objID, "", true)
 	lazySet(&st.relationshipWrites, objID, write)

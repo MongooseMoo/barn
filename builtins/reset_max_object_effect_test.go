@@ -41,8 +41,8 @@ func TestResetMaxObjectOwnsCoarseMutationBoundary(t *testing.T) {
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			t.Cleanup(ctx.StoreTxn.Release)
 			if tc.stagedRecycle {
-				if handled, ec := ctx.StoreTxn.RecycleObject(7); !handled || ec != types.E_NONE || !store.DirectTxn().Valid(7) {
-					t.Fatalf("stage recycle: handled=%t error=%v live=%t", handled, ec, store.DirectTxn().Valid(7))
+				if ec := ctx.StoreTxn.RecycleObject(7, nil); ec != types.E_NONE || !store.DirectTxn().Valid(7) {
+					t.Fatalf("stage recycle: error=%v live=%t", ec, store.DirectTxn().Valid(7))
 				}
 			}
 			boundaryCalls := 0

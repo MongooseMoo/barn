@@ -52,7 +52,7 @@ func runWorld(t *testing.T) *store.Store {
 		}))
 	}
 	for _, id := range []types.ObjID{5, objectRunSlots - 1, objectRunSlots, 3 * objectRunSlots} {
-		if _, code := tx.RecycleObject(id); code != types.E_NONE {
+		if code := tx.RecycleObject(id, nil); code != types.E_NONE {
 			t.Fatalf("recycle #%d: %v", id, code)
 		}
 	}

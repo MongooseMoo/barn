@@ -37,8 +37,8 @@ func TestObjectsOwnedByTracksLiveDirectorySlots(t *testing.T) {
 
 	tx := s.BeginSnapshot(0)
 	defer tx.Release()
-	if handled, ec := tx.RecycleObject(63); !handled || ec != types.E_NONE {
-		t.Fatalf("staged recycle: handled = %v, error = %v", handled, ec)
+	if ec := tx.RecycleObject(63, nil); ec != types.E_NONE {
+		t.Fatalf("staged recycle: %v", ec)
 	}
 	created, ec := tx.CreateObject(nil, owner)
 	if ec != types.E_NONE {

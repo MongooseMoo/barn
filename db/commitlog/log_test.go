@@ -383,7 +383,7 @@ func TestLogFirstAnonymousObjectCollected(t *testing.T) {
 		t.Fatal(code)
 	}
 	w.checkpoint()
-	if err := w.store.DirectTxn().RecycleLiveObject(made[0]); err != nil {
+	if err := w.store.Recycle(made[0]); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(w.recover(w.log.options).AnonymousObjs); n != 1 {

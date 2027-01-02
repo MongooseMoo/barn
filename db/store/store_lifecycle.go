@@ -95,14 +95,14 @@ func (s *Store) publishAnonymousMembership(obj *Object, add bool, ts uint64) {
 	}
 }
 
-// Anonymous objects normally have only numbered parents. Leave any extra
-// edges on imported images to the general relationship repair below.
+// recycleAnonymous removes an anonymous object, which nothing can be a child
+// of or inside, and its links from its numbered parents.
 func (s *Store) recycleAnonymous(id types.ObjID) bool {
 	s.mu.RLockShard(uintptr(id))
 	defer s.mu.RUnlockShard(uintptr(id))
 	s.commitMu.Lock()
 	obj := s.anonObjects.load(id)
-	if !validLiveObject(obj) || obj.children.len()+obj.contents.len()+obj.anonymousChildren.len() != 0 || obj.location != types.ObjNothing {
+	if !validLiveObject(obj) {
 		s.commitMu.Unlock()
 		return false
 	}
@@ -116,201 +116,35 @@ func (s *Store) NextID() types.ObjID {
 	return s.highWater() + 1
 }
 
-// Recycle marks an object as recycled.
-// Returns error if object doesn't exist or is already recycled.
+// Recycle recycles a numbered or an anonymous object. It fails if the object
+// does not exist or is already recycled.
 func (s *Store) Recycle(id types.ObjID) error {
-	return s.DirectTxn().RecycleLiveObject(id)
-}
-
-// RecycleLiveObject applies the coarse recycle path and preserves a prior
-// player-set read across this transaction's own membership change.
-func (tx *StoreTxn) RecycleLiveObject(id types.ObjID) error {
-	s := tx.store
-	if id >= AnonymousIdentityBase && s.recycleAnonymous(id) {
+	obj := s.anonObjects.load(id)
+	if obj == nil && !s.ids.anonymousIssued(id) {
+		obj = s.load(id)
+		if validLiveObject(obj) {
+			if ec := s.DirectTxn().RecycleObject(id, nil); ec != types.E_NONE {
+				return fmt.Errorf("recycle object #%d: %s", id, types.NewErr(ec).String())
+			}
+			return nil
+		}
+	} else if s.recycleAnonymous(id) {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Resolve through both maps so recycle() of a valid anonymous value (which
-	// lives in s.anonObjects) finds it. The relationship cleanup below operates
-	// over numbered relatives (an anon's parents are numbered; it has no
-	// children/contents), so it is left numbered-structural.
-	obj := s.liveObjectLocked(id)
-	if obj == nil {
-		if r := s.load(id); r != nil && r.recycled {
-			return fmt.Errorf("object #%d already recycled", id)
-		}
-		if r := s.anonObjects.load(id); (r != nil && r.recycled) || (r == nil && s.ids.anonymousIssued(id)) {
-			return fmt.Errorf("object #%d already recycled", id)
-		}
-		return fmt.Errorf("object #%d does not exist", id)
+	if obj != nil && obj.recycled || obj == nil && s.ids.anonymousIssued(id) {
+		return fmt.Errorf("object #%d already recycled", id)
 	}
-
-	// Keep the retired image live until its children's inherited slots are reseeded.
-
-	outOfBand := s.anonObjects.load(id) == obj
-	ts := s.bumpClockLocked()
-	writable := s.relationshipWritableImages(ts)
-	obj = writable(obj)
-	s.noteWaifRootsChanged()
-	s.noteResolutionShapeChanged()
-	objParents := obj.parents
-	reseed := s.liveSlotReseedLocked(ts, writable)
-	for _, childID := range obj.children.ids() {
-		child := s.load(childID)
-		if !validLiveObject(child) {
-			continue
-		}
-
-		newChildParents := parentsAfterRecycle(child.parents, id, objParents)
-		child = writable(child)
-		oldChildParents := child.parents
-		child.parents = newChildParents
-		// Toast reparents each child through db_change_parents (bf_recycle,
-		// objects.cc), so the child and its descendants lose the slots of the
-		// properties the recycled object defined. Reseed while obj is still
-		// live so its defined names count as lost ancestry.
-		reseed.run(child, oldChildParents)
-		stampObjectRelationship(child, ts)
-		stampObjectParents(child, ts)
-		stampObjectProperties(child, ts)
-	}
-
-	// Reseed anonymous children before retiring the old parent.
-	var anonymousChildren []types.ObjID
-	for _, childID := range obj.anonymousChildren.ids() {
-		child := s.liveObjectLocked(childID)
-		if !validLiveObject(child) {
-			continue
-		}
-		child = writable(child)
-		oldParents := child.parents
-		child.parents = parentsAfterRecycle(oldParents, id, objParents)
-		reseed.run(child, oldParents)
-		stampObjectRelationship(child, ts)
-		stampObjectParents(child, ts)
-		stampObjectProperties(child, ts)
-		stampObjectVerbs(child, ts)
-		anonymousChildren = append(anonymousChildren, childID)
-	}
-	obj.anonymousChildren = anonymousChildSet{}
-
-	for _, contentID := range obj.contents.ids() {
-		content := s.load(contentID)
-		if validLiveObject(content) {
-			content = writable(content)
-			content.location = types.ObjNothing
-			stampObjectRelationship(content, ts)
-		}
-	}
-	obj.contents = objectContents{}
-
-	if obj.location != types.ObjNothing {
-		oldLoc := s.load(obj.location)
-		if validLiveObject(oldLoc) {
-			oldLoc = writable(oldLoc)
-			oldLoc.contents = newContents(oldLoc.contents.edit(contentsDelta{id: id}))
-			stampObjectRelationship(oldLoc, ts)
-		}
-	}
-	obj.location = types.ObjNothing
-
-	obj.properties = newPropTable()
-
-	for _, parentID := range obj.parents {
-		parent := s.load(parentID)
-		if validLiveObject(parent) {
-			parent = writable(parent)
-			if obj.anonymous {
-				parent.anonymousChildren.remove(id)
-			}
-			for _, childID := range anonymousChildren {
-				parent.anonymousChildren.add(childID)
-			}
-			if !outOfBand {
-				s.replaceRecycledChild(parent, obj, ts)
-			}
-			stampObjectRelationship(parent, ts)
-		}
-	}
-
-	// Mark as recycled and invalid
-	if !obj.anonymous && isPlayerImage(obj) {
-		tx.adoptPlayerSetChange(ts)
-		s.setPlayerMembershipLocked(id, 0, ts)
-	}
-	obj.recycled = true
-	obj.flags = obj.flags.Set(FlagRecycled | FlagInvalid)
-	stampObjectAll(obj, ts)
-	if !outOfBand {
-		s.dir.setLive(id, false)
-	}
-
-	if obj.anonymous {
-		s.forgetFinalizerTag(id)
-		if outOfBand {
-			s.anonObjects.remove(id)
-			s.noteObjectChanged(id)
-			s.recordAnonymousRetirement(id, ts)
-			s.pruneAnonymousRetirements()
-		}
-	}
-	s.refreshDirectRefs(id)
-
-	return nil
+	return fmt.Errorf("object #%d does not exist", id)
 }
 
-// replaceRecycledChild keeps existing siblings in order, then appends the
-// retired object's live children in order, skipping shared descendants.
-// Only the incoming IDs need indexing, even for a very large parent.
-func (s *Store) replaceRecycledChild(parent, retired *Object, ts uint64) {
-	if retired.children.len() == 0 {
-		removeNumberedChild(parent, retired.id, ts)
-		return
-	}
-	incoming := retired.children.ids()
-	pending := make(map[types.ObjID]bool, len(incoming))
-	for _, id := range incoming {
-		pending[id] = true
-	}
-	children := make([]types.ObjID, 0, parent.children.len()+len(incoming))
-	changed := false
-	for _, id := range parent.children.ids() {
-		delete(pending, id)
-		if id == retired.id {
-			changed = true
-			continue
-		}
-		children = append(children, id)
-	}
-	for _, id := range incoming {
-		if pending[id] && id != retired.id && validLiveObject(s.load(id)) {
-			children = append(children, id)
-			delete(pending, id)
-			changed = true
-		}
-	}
-	if changed {
-		parent.children = edgesFrom(children)
-		parent.childrenVersion = ts
-	}
-}
-
-// RecycleMayConflict reports whether one of children, whose parent is about to
+// recycleMayConflict reports whether one of children, whose parent is about to
 // be recycled, has two ancestors that define one name. No object may move to
 // parents that give it two (HasDuplicatePropertyInAncestry).
-func (tx *StoreTxn) RecycleMayConflict(children []types.ObjID) bool {
+func (tx *StoreTxn) recycleMayConflict(children []types.ObjID) bool {
 	return slices.ContainsFunc(children, func(id types.ObjID) bool {
 		obj := tx.object(id)
 		return validLiveObject(obj) && len(obj.properties.shadowedNames()) > 0
 	})
-}
-
-// ParentsAfterRecycle returns the parents child gets when its parent id is
-// recycled.
-func (tx *StoreTxn) ParentsAfterRecycle(child, id types.ObjID) []types.ObjID {
-	return parentsAfterRecycle(tx.object(child).parents, id, tx.object(id).parents)
 }
 
 // parentsAfterRecycle substitutes the retired parent's parents in place and

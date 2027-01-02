@@ -92,7 +92,7 @@ func createProbe(tx *dbstore.StoreTxn) types.ErrorCode {
 }
 
 func recycleProbe(tx *dbstore.StoreTxn) types.ErrorCode {
-	_, code := tx.RecycleObject(2)
+	code := tx.RecycleObject(2, nil)
 	return code
 }
 

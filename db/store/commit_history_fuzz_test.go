@@ -296,8 +296,7 @@ func (op *historyOp) applyOne(tx *StoreTxn, forceID func(types.ObjID), caps *[]h
 	case opDeleteDefined:
 		return tx.DeleteDefinedProperty(op.obj, op.name).String()
 	case opRecycle:
-		handled, ec := tx.RecycleObject(op.obj)
-		return fmt.Sprint(handled, ec)
+		return tx.RecycleObject(op.obj, nil).String()
 	case opDeleteVerb:
 		resolved, err := tx.ResolveVerbOnObject(op.obj, op.name)
 		if err != nil {

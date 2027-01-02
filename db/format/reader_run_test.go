@@ -50,7 +50,7 @@ func objectsSection(t *testing.T, objects, padding int) (string, int) {
 	if _, code := s.AddVerb(2, verb); code != types.E_NONE {
 		t.Fatal(code)
 	}
-	if _, code := tx.RecycleObject(types.ObjID(objects / 2)); code != types.E_NONE {
+	if code := tx.RecycleObject(types.ObjID(objects/2), nil); code != types.E_NONE {
 		t.Fatal(code)
 	}
 

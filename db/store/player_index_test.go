@@ -56,8 +56,8 @@ func TestPlayerIndexPrivateMembership(t *testing.T) {
 	created, ec := tx.CreateObject(nil, 0)
 	mustOK(t, ec)
 	mustOK(t, tx.SetObjectFlag(created, FlagUser, true))
-	if handled, ec := tx.RecycleObject(512); !handled || ec != types.E_NONE {
-		t.Fatalf("staged recycle = %t, %v", handled, ec)
+	if ec := tx.RecycleObject(512, nil); ec != types.E_NONE {
+		t.Fatalf("staged recycle = %v", ec)
 	}
 	want := []types.ObjID{0, 1, created}
 	if got := tx.Players(); !slices.Equal(got, want) {

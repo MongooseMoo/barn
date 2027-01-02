@@ -1425,25 +1425,6 @@ func (tx *StoreTxn) VisitFinalizablePropertyValues(objID types.ObjID, visit func
 	return types.E_NONE
 }
 
-// VisitSubtreeFinalizableValues visits the committed property values of an
-// object and its descendants that may hold a WAIF or an anonymous object. A
-// change of parents can drop any of them with the property it belongs to.
-func (s *Store) VisitSubtreeFinalizableValues(objID types.ObjID, visit func(types.Value)) {
-	var images []*Object
-	s.mu.RLock()
-	subtree, _ := inheritanceSubtree(objID, s.liveObjectLocked)
-	for _, id := range subtree {
-		if obj := s.liveObjectLocked(id); obj != nil {
-			images = append(images, obj)
-		}
-	}
-	s.mu.RUnlock()
-	// The images are immutable, and visit may take the engine's locks.
-	for _, obj := range images {
-		visitFinalizableProperties(obj, visit)
-	}
-}
-
 func visitFinalizableProperties(obj *Object, visit func(types.Value)) {
 	for _, prop := range obj.properties.stored() {
 		if prop.value.MayHoldFinalizable() {

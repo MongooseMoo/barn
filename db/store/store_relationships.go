@@ -79,15 +79,6 @@ func (s *Store) ChangeParents(objID types.ObjID, newParents []types.ObjID) types
 	return s.DirectTxn().ChangeParents(objID, newParents, nil)
 }
 
-// removeNumberedChild preserves the numbered version when membership is unchanged.
-func removeNumberedChild(parent *Object, id types.ObjID, ts uint64) {
-	if !parent.children.contains(id) {
-		return
-	}
-	parent.children = parent.children.edit(contentsDelta{id: id})
-	parent.childrenVersion = ts
-}
-
 func removeObjID(slice []types.ObjID, id types.ObjID) []types.ObjID {
 	i := slices.Index(slice, id)
 	if i < 0 {

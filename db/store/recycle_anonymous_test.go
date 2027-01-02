@@ -46,9 +46,6 @@ func TestRecycleReparentsAnonymousChildrenWithOldSnapshot(t *testing.T) {
 	if _, ec := old.PropertyValue(anon, "lost"); ec != types.E_NONE {
 		t.Fatal(ec)
 	}
-	if handled, ec := old.RecycleObject(parent); handled || ec != types.E_NONE {
-		t.Fatalf("staged recycle = %v, %v, want coarse fallback", handled, ec)
-	}
 	if err := s.Recycle(parent); err != nil {
 		t.Fatal(err)
 	}

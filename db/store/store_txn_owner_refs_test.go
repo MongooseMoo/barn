@@ -48,7 +48,7 @@ func TestRecyclingObjectsThatOwnNothingSearchesNothing(t *testing.T) {
 	for range n {
 		id, ec := tx.CreateNumberedObject([]types.ObjID{1}, 1, false)
 		mustOK(t, ec)
-		if _, ec := tx.RecycleObject(id); ec != types.E_NONE {
+		if ec := tx.RecycleObject(id, nil); ec != types.E_NONE {
 			t.Fatal(ec)
 		}
 		tx.OwnerReferences(id)

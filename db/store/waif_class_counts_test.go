@@ -42,7 +42,7 @@ func TestWaifOfARecycledClassCountsUnderNothingOnceAccessed(t *testing.T) {
 	read, unread := types.NewWaif(57, 0), types.NewWaif(57, 0)
 	s.RegisterWaif(57, read)
 	s.RegisterWaif(57, unread)
-	if err := s.DirectTxn().RecycleLiveObject(57); err != nil {
+	if err := s.Recycle(57); err != nil {
 		t.Fatal(err)
 	}
 	check := func(tx *StoreTxn, want map[types.ObjID]int) {

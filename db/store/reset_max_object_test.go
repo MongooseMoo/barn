@@ -31,8 +31,8 @@ func TestResetMaxObjectKeepsRecycledIDsConsistent(t *testing.T) {
 			if recycleInTransaction {
 				tx := s.BeginSnapshot(0)
 				defer tx.Release()
-				if handled, ec := tx.RecycleObject(highest); !handled || ec != types.E_NONE {
-					t.Fatalf("stage recycle: handled=%v, error=%v", handled, ec)
+				if ec := tx.RecycleObject(highest, nil); ec != types.E_NONE {
+					t.Fatalf("stage recycle: %v", ec)
 				}
 				if ec := tx.Commit(); ec != types.E_NONE {
 					t.Fatalf("commit recycle: %v", ec)

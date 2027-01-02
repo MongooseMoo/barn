@@ -144,8 +144,8 @@ func runWrapperCase(t *testing.T, tc wrapperCase, ordinary, remove bool, start, 
 			for id := range types.ObjID(5) {
 				tx := store.BeginSnapshot(0)
 				if remove && id != 1 && id != 2 {
-					if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
-						t.Fatal(handled, ec)
+					if ec := tx.RecycleObject(id, nil); ec != types.E_NONE {
+						t.Fatal(ec)
 					}
 				} else {
 					tx.SetObjectOwner(id, 3)

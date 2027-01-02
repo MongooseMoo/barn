@@ -443,39 +443,40 @@ func (tx *StoreTxn) MaxObject() types.ObjID {
 	return tx.maxObjID
 }
 
-// RecycleObject stages recycling of a SIMPLE numbered object (no children, no contents)
-// on the decentralized path: it removes the object from its location's contents and its
-// parents' children (commutative deltas) and stages the recycled tombstone. It records a
-// relationship read on the object — the conflict guard: a concurrent move-into or
-// create-under it must conflict this recycle (so do NOT ForgetObject). Returns
-// handled=false for an object with numbered or anonymous children or contents, so the caller falls
-// back to the coarse store.Recycle (which reparents children). Anonymous objects are not
-// routed here.
-func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorCode) {
+// RecycleObject stages recycling a numbered object, as Toast's bf_recycle
+// (objects.cc) ends: its contents move to #-1, each child gets the object's
+// parents in its place, one child at a time, and the object becomes a
+// tombstone. It stops with E_INVARG at a child those parents would give two
+// properties of one name, leaving the object valid and the earlier children
+// moved. release is ChangeParents's.
+//
+// The children and contents it read, none included, are the guard against a
+// concurrent create under the object or move into it.
+func (tx *StoreTxn) RecycleObject(id types.ObjID, release func(types.Value)) types.ErrorCode {
 	if tx.direct {
-		return false, types.E_NONE
+		return tx.store.writeNow(func(w *StoreTxn) types.ErrorCode { return w.RecycleObject(id, release) })
 	}
 	obj := tx.object(id)
-	if !validLiveObject(obj) {
-		return false, types.E_INVIND
+	if !validLiveObject(obj) || id >= AnonymousIdentityBase {
+		return types.E_INVIND
 	}
 	tx.markObjectRelationshipRead(id, obj)
-	if obj.children.len() > 0 || obj.anonymousChildren.len() > 0 || obj.contents.len() > 0 {
-		return false, types.E_NONE // complex: caller uses coarse recycle
-	}
-	oldLoc := obj.location
-	if oldLoc != types.ObjNothing {
-		if loc := tx.object(oldLoc); validLiveObject(loc) {
-			m := tx.mutableFacetsOf(oldLoc, loc, 0)
-			tx.stageContentsDelta(m, contentsDelta{id: id})
+	for _, content := range obj.contents.copyIDs() {
+		if ec := tx.MoveObject(content, types.ObjNothing, 0); ec != types.E_NONE {
+			return ec
 		}
+	}
+	children := append(obj.children.copyIDs(), obj.anonymousChildren.ids()...)
+	if ec := tx.reparentRecycledChildren(id, children, release); ec != types.E_NONE {
+		return ec
+	}
+
+	obj = tx.object(id)
+	if loc := tx.object(obj.location); obj.location != types.ObjNothing && validLiveObject(loc) {
+		tx.stageContentsDelta(tx.mutableFacetsOf(obj.location, loc, 0), contentsDelta{id: id})
 	}
 	for _, parentID := range obj.parents {
-		if p := tx.object(parentID); validLiveObject(p) {
-			m := tx.mutableObject(parentID)
-			m.children = m.children.edit(contentsDelta{id: id})
-			tx.stageChildrenDelta(parentID, contentsDelta{add: false, id: id})
-		}
+		tx.stageChildEdge(parentID, obj, false, nil)
 	}
 
 	// Stage the tombstone and reflect it in the cache (read-your-writes).
@@ -490,7 +491,38 @@ func (tx *StoreTxn) RecycleObject(id types.ObjID) (handled bool, ec types.ErrorC
 	m.properties = newPropTable()
 	m.recycled = true
 	m.flags = m.flags.Set(FlagRecycled | FlagInvalid)
-	return true, types.E_NONE
+	return types.E_NONE
+}
+
+// reparentRecycledChildren gives each child of id the parents of id in its
+// place.
+func (tx *StoreTxn) reparentRecycledChildren(id types.ObjID, children []types.ObjID, release func(types.Value)) types.ErrorCode {
+	if len(children) == 0 {
+		return types.E_NONE
+	}
+	moves := &childMoves{edges: make(map[types.ObjID]struct{ removed, added []contentsDelta })}
+	defer func() { tx.stageChildEdges(moves) }()
+	mayConflict := tx.recycleMayConflict(children)
+	for _, childID := range children {
+		child := tx.object(childID)
+		if !validLiveObject(child) {
+			continue
+		}
+		parents := parentsAfterRecycle(child.parents, id, tx.object(id).parents)
+		if mayConflict {
+			conflict, ec := tx.HasDuplicatePropertyInAncestry(parents)
+			if ec != types.E_NONE {
+				return ec
+			}
+			if conflict {
+				return types.E_INVARG
+			}
+		}
+		if ec := tx.changeParents(childID, parents, release, moves); ec != types.E_NONE {
+			return ec
+		}
+	}
+	return types.E_NONE
 }
 
 // IsRecycled reports whether id resolves to a recycled numbered tombstone in this txn's

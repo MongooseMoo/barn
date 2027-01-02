@@ -44,9 +44,8 @@ func TestLocateByNameSeesStagedObjectChanges(t *testing.T) {
 				}
 				want = types.NewList([]types.Value{types.NewObj(1)})
 			case "recycle":
-				handled, err := ctx.StoreTxn.RecycleObject(1)
-				if !handled || err != types.E_NONE {
-					t.Fatalf("stage recycle = %v, %v", handled, err)
+				if err := ctx.StoreTxn.RecycleObject(1, nil); err != types.E_NONE {
+					t.Fatalf("stage recycle = %v", err)
 				}
 				needle = types.NewStr("original")
 				want = types.NewList(nil)

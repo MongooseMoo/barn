@@ -203,7 +203,7 @@ func TestCoarseBuiltinPermissionRevokedBeforeBoundaryRetries(t *testing.T) {
 			// Only a slot this task recycled sends recreate to the live store.
 			name: "recreate_parent_fertile",
 			fn: func(ctx *Execution, args []types.Value) types.Result {
-				if _, errCode := ctx.StoreTxn.RecycleObject(args[0].ID()); errCode != types.E_NONE {
+				if errCode := ctx.StoreTxn.RecycleObject(args[0].ID(), nil); errCode != types.E_NONE {
 					return types.Err(errCode)
 				}
 				return builtinRecreate(ctx, args)
