@@ -16,7 +16,7 @@ import (
 type mooRegisterProgram struct {
 	prog *syntax.Prog
 	// Positive entries write captures. Negative entries are synthetic
-	// captures that read registers or test the surrounding text.
+	// captures for references, assertions and atomic repeats.
 	slots         []int
 	fold, reverse bool
 }
@@ -35,6 +35,7 @@ const (
 	mooInteriorSlot
 	mooStartSlot
 	mooEndSlot
+	mooAtomicSlot
 )
 
 func mooWordAssertion(slot int, text string, pos int) bool {
@@ -62,7 +63,21 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 	// Skip quoted backslashes, so literal text cannot create a read.
 	var out strings.Builder
 	last := 0
+	inClass := false
 	for i := 0; i+1 < len(pattern); i++ {
+		switch pattern[i] {
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '(':
+			if !inClass && strings.HasPrefix(pattern[i:], "(?>") {
+				out.WriteString(pattern[last:i])
+				out.WriteString("(?P<atomic>")
+				i += 2
+				last = i + 1
+			}
+		}
 		if pattern[i] != '\\' {
 			continue
 		}
@@ -108,6 +123,8 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 			slots[i] = mooStartSlot
 		case "end":
 			slots[i] = mooEndSlot
+		case "atomic":
+			slots[i] = mooAtomicSlot
 		default:
 			slots[i] = -int(name[3] - '0')
 		}
@@ -137,6 +154,7 @@ type mooFailure struct {
 func (p *mooRegisterProgram) find(text string) ([]int, error) {
 	deadline := time.Now().Add(pcreMatchTimeout)
 	var failures []mooFailure
+	var repeatBase int
 	var loc [20]int
 	var open [10]int
 	start := 0
@@ -178,6 +196,17 @@ func (p *mooRegisterProgram) find(text string) ([]int, error) {
 				continue
 			case syntax.InstCapture:
 				slot := p.slots[inst.Arg/2]
+				if slot == mooAtomicSlot {
+					// The translator commits only straight-line repeats, so
+					// these groups never nest. On exit discard just the
+					// repeat's choices, leaving outer alternatives available.
+					if inst.Arg%2 == 0 {
+						repeatBase = len(failures)
+					} else {
+						failures = failures[:repeatBase]
+					}
+					continue
+				}
 				if slot < 0 {
 					if inst.Arg%2 != 0 {
 						continue

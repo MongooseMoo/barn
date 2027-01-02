@@ -7,6 +7,16 @@ import (
 )
 
 func TestRegisterFallback(t *testing.T) {
+	// Exercise the translated form directly so this also checks that an
+	// atomic repeat cannot be shortened to satisfy a later reference.
+	re := compileMOORegisters(`((a)c|ab)(((?>c+))\k<4>|cc)`, false, false)
+	if re == nil {
+		t.Fatal("atomic group disabled register tracking")
+	}
+	loc, err := re.find("abcc")
+	if err != nil || len(loc) < 10 || loc[4] != 0 || loc[5] != 1 || loc[8] != 2 || loc[9] != 4 {
+		t.Fatalf("fallback after greedy repeat: %v, %v", loc, err)
+	}
 	ctx := newTestExecution()
 	reverse := builtinRmatch(ctx, []types.Value{types.NewStr("zab"), types.NewStr("%(%(a%)c%|ab%)")})
 	if !reverse.IsNormal() || reverse.Val.Len() != 4 || reverse.Val.Get(1).Int() != 2 || reverse.Val.Get(3).Get(2).Get(1).Int() != 2 {
