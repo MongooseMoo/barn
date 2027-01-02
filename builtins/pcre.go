@@ -36,7 +36,8 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 	}
 
 	deadline := time.Now().Add(pcreMatchTimeout)
-	re, err := cachedPCREPatternWithOptions(pattern.Str(), caseMatters, pcreTextOptions(subject.Str()))
+	options, ascii := classifyPCREText(subject.Str())
+	re, err := cachedPCREPatternWithOptions(pattern.Str(), caseMatters, options)
 	ctx.Session.runtime.pcre.recordLookup(pattern.Str(), caseMatters, err == nil)
 	if err != nil {
 		return pcreInvalid(err.Error())
@@ -54,7 +55,7 @@ func builtinPcreMatch(ctx *Execution, args []types.Value) types.Result {
 		}
 		return types.Ok(types.NewEmptyList())
 	}
-	return pcreMatch(ctx, re, subject, findAll, deadline)
+	return pcreMatchClassified(ctx, re, subject, findAll, deadline, ascii)
 }
 
 // A short literal or ASCII scan shares a clock check with the adjacent
@@ -64,11 +65,14 @@ const pcreShortScan = 256
 
 // pcreMatch runs pcre_match's match loop for a non-empty subject.
 func pcreMatch(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time) types.Result {
+	return pcreMatchClassified(ctx, re, subject, findAll, deadline, pcreIsASCII(subject.Str()))
+}
+
+func pcreMatchClassified(ctx *Execution, re *pcrePattern, subject types.Value, findAll bool, deadline time.Time, ascii bool) types.Result {
 	text := subject.Str()
 	if len(text) > pcreShortScan && time.Until(deadline) <= 0 {
 		return types.Err(types.E_INVARG)
 	}
-	ascii := pcreIsASCII(text)
 	newline := ascii && (re.prefilterDollar || re.re2Dollar) && strings.IndexByte(text, '\n') >= 0
 	// firstStart is where the first search begins.
 	firstStart := 0
@@ -261,10 +265,20 @@ func pcreInvalid(message string) types.Result {
 // Keep Barn's character semantics for UTF-8 text. Byte strings (including
 // legacy invalid UTF-8) need the 8-bit engine without UTF validation.
 func pcreTextOptions(text string) uint32 {
-	if !pcreIsASCII(text) && utf8.ValidString(text) {
-		return pcre2.PCRE2_UTF
+	options, _ := classifyPCREText(text)
+	return options
+}
+
+// ASCII and malformed UTF-8 both use byte mode, but only ASCII can
+// take the RE2 path. Keep that distinction when consulting the cache.
+func classifyPCREText(text string) (options uint32, ascii bool) {
+	if pcreIsASCII(text) {
+		return 0, true
 	}
-	return 0
+	if utf8.ValidString(text) {
+		return pcre2.PCRE2_UTF, false
+	}
+	return 0, false
 }
 
 // A global search reuses its subject and capture storage. Both engines
