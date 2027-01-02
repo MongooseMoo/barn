@@ -207,6 +207,7 @@ type regexpCacheEntry struct {
 type mooRegexp struct {
 	*regexp.Regexp
 	extended  *regexp2.Regexp
+	registers *mooRegisterProgram
 	rightmost bool
 	// Forward searches run directly on the first use. Only repeated
 	// patterns pay for parsing the program again to derive scan hints.
@@ -228,6 +229,9 @@ type mooRegexp struct {
 }
 
 func (re *mooRegexp) find(subject string) ([]int, error) {
+	if re.registers != nil {
+		return re.registers.find(subject)
+	}
 	if re.extended == nil {
 		if re.deferScan {
 			if !re.used.Load() && !re.used.Swap(true) {
@@ -429,6 +433,9 @@ func compileMOOPattern(pattern string, caseSensitive, anchored bool) regexpCache
 		pat = "\\A(?:" + pat + ")"
 	}
 	entry := compileMOORegexp(pat, extended, false)
+	if entry.err == nil && !anchored {
+		entry.moo.registers = compileMOORegisters(pat, !caseSensitive, false)
+	}
 	if !extended && entry.err == nil {
 		if anchored {
 			setScanFacts(entry.moo, pat, true)
@@ -449,6 +456,9 @@ func compileMOORightmostPattern(pattern string, caseSensitive bool) regexpCacheE
 		pat = "(?i)" + pat
 	}
 
+	if regs := compileMOORegisters(pat, !caseSensitive, true); regs != nil {
+		return regexpCacheEntry{moo: &mooRegexp{registers: regs}}
+	}
 	if extended && !strings.Contains(pattern, "$") {
 		return compileMOORegexp("\\A(?s:.*)(?<rightmost>"+pat+")", true, true)
 	}
