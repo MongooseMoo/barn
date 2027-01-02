@@ -18,8 +18,7 @@ import (
 // (publishStagedLocked). Each object gets one image per commit timestamp, and
 // history keeps the image it replaced. Anonymous objects have separate slots.
 // The direct transaction's writes go through the same applier (writeNow). The
-// coarse store operations that have no transaction form (recycle, chparent,
-// renumber, verb edits) republish a fresh clone and mutate that under
+// coarse store operations that have no transaction form (recycle, renumber) republish a fresh clone and mutate that under
 // store.mu.Lock — see republishForMutation.
 //
 // Coherence:
@@ -52,6 +51,7 @@ type objectWrites struct {
 	verbs           []verbIDWrite
 	verbEdits       []verbListEdit // in staged order
 	recycle         bool
+	reseeded        bool // publish the property table of the txn's view
 	// propShape is set by applyTailWrites when a value write changes where a
 	// property walk stops on this object: it adds a slot or flips one's clear
 	// flag, which moves the property memo's shape clock (publishStagedLocked).
@@ -194,6 +194,9 @@ func (tx *StoreTxn) writesByObject() writeSet {
 		for id, recycle := range st.recycleWrites {
 			at(id).recycle = recycle
 		}
+		for id := range st.reseeded {
+			at(id).reseeded = true
+		}
 	}
 	for key := range tx.propertyWrites {
 		w := at(key.objID)
@@ -202,12 +205,18 @@ func (tx *StoreTxn) writesByObject() writeSet {
 	return writes
 }
 
+// onlyReseeded reports whether w changes nothing but inherited slots.
+func (w *objectWrites) onlyReseeded() bool {
+	return w.reseeded && w.created == nil && !w.hasScalar && !w.hasRelationship && !w.recycle &&
+		len(w.defDeletes)+len(w.defines)+len(w.props)+len(w.propDeletes)+len(w.verbs)+len(w.verbEdits) == 0
+}
+
 // Take over the transaction's existing COW image for a plain property
-// update. A later update to any facet requires a fresh merge against live.
+// update, or for an object whose inherited slots alone changed. A later update to any facet requires a fresh merge against live.
 // A changed clear flag or a replaced reference needs the original slot in
 // applyTailWrites, so leave those, map rebases and structural edits to it.
 func (tx *StoreTxn) takePropertyImage(w *objectWrites) bool {
-	if tx.staged != nil || len(tx.mapKeys) != 0 || !tx.singleSnapshot() ||
+	if tx.staged != nil && (!w.onlyReseeded() || len(tx.renamesOf(w.id)) != 0) || len(tx.mapKeys) != 0 || !tx.singleSnapshot() ||
 		tx.owned[w.id] != facetObject|facetProperties {
 		return false
 	}
@@ -312,6 +321,17 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 			img.children = img.children.apply(rel.childrenDeltas)
 			img.childrenVersion = ts
 		}
+		for _, d := range rel.anonymousDeltas {
+			img.anonymousChildren.edit(d)
+		}
+		if rel.parentsSet {
+			img.parents = rel.parents
+			// A verb or property walk that scanned img went on to its parents;
+			// its scan mark is what fails the walker's commit.
+			stampObjectParents(img, ts)
+			stampObjectVerbs(img, ts)
+			stampObjectProperties(img, ts)
+		}
 		img.relationshipVersion = ts
 	}
 	applyPropertyDeletes(img, w, ts)
@@ -349,6 +369,9 @@ func applyHeadWrites(img *Object, w *objectWrites, renames []propertyRename, ts 
 // which the caller owns. A replaced value matters as much as the new one when
 // deciding whether to refresh this object's direct references.
 func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, refsDirty bool) bool {
+	if w.reseeded {
+		refsDirty = tx.publishReseededSlots(img, w, ts) || refsDirty
+	}
 	for _, writeKey := range w.props {
 		write := tx.propertyWrites[writeKey]
 		key, prop, ok := img.properties.find(write.name)
@@ -423,6 +446,48 @@ func (tx *StoreTxn) applyTailWrites(img *Object, w *objectWrites, ts uint64, ref
 		stampObjectAll(img, ts)
 	}
 	return refsDirty
+}
+
+// publishReseededSlots gives img, which already has w's definition changes, the
+// property table of the transaction's view. Validation found the object's
+// properties as the transaction read them, so the view holds every slot; those
+// the transaction changed get version ts. It reports whether a value that may
+// hold a reference came or went.
+func (tx *StoreTxn) publishReseededSlots(img *Object, w *objectWrites, ts uint64) bool {
+	view := tx.objects.value(w.id)
+	old, slots := img.properties, view.properties
+	if img == view { // takePropertyImage
+		old = w.old.properties
+	}
+	// The view gives its table away. A later write of the transaction copies it.
+	delete(tx.owned, w.id)
+	refs := false
+	for _, prop := range old.stored() {
+		refs = refs || prop.value.MayHoldFinalizable()
+	}
+	version := func(key string, prop Property) uint64 {
+		refs = refs || prop.value.MayHoldFinalizable()
+		if prop.version != slotRewritten {
+			if before, ok := old.lookup(key); ok && prop.version == before.version {
+				return prop.version
+			}
+		}
+		return ts
+	}
+	if slots.sharesBase(old) {
+		slots.restamp(version)
+	} else {
+		for key, prop := range slots.all() {
+			if v := version(key, prop); v != prop.version {
+				prop.version = v
+				slots.put(key, prop)
+			}
+		}
+	}
+	img.properties = slots
+	stampObjectProperties(img, ts)
+	w.propShape = true
+	return refs
 }
 
 // commitImages serves the store-side walk a commit holding store.mu.Lock runs:
@@ -562,7 +627,7 @@ func (tx *StoreTxn) publishStagedLocked(writes *writeSet, ts uint64, walkLive bo
 		if w.propShape || validityChanged || numberedCreation {
 			propShapeDirty = true
 		}
-		if numberedCreation || validityChanged {
+		if numberedCreation || validityChanged || w.relationship.parentsSet {
 			verbShapeDirty = true
 		}
 		if w.created != nil {

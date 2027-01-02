@@ -138,6 +138,29 @@ func (c *propChunk[K]) privateSlot(edit *propEdit, key K) *Property {
 	return &c.slots[i].prop
 }
 
+func (c *propChunk[K]) restamp(edit *propEdit, version func(K, Property) uint64) *propChunk[K] {
+	if c == nil {
+		return nil
+	}
+	if c.left != nil {
+		if left, right := c.left.restamp(edit, version), c.right.restamp(edit, version); left != c.left || right != c.right {
+			c = c.editable(edit)
+			c.left, c.right = left, right
+		}
+		return c
+	}
+	for i := range c.slots {
+		if c.slots[i].removed {
+			continue
+		}
+		if v := version(c.slots[i].idx, c.slots[i].prop); v != c.slots[i].prop.version {
+			c = c.editable(edit)
+			c.slots[i].prop.version = v
+		}
+	}
+	return c
+}
+
 func (c *propChunk[K]) put(edit *propEdit, slot propSlot[K]) (*propChunk[K], bool, bool) {
 	if c == nil {
 		c = &propChunk[K]{edit: edit, height: 1, slots: []propSlot[K]{slot}}

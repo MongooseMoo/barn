@@ -50,9 +50,6 @@ type Object struct {
 	// append). nil means "scan".
 	verbIdx *verbIndex
 
-	// chparentChildren records the numbered children attached via chparent().
-	chparentChildren map[types.ObjID]bool
-
 	// anonymousChildren tracks anonymous children created from this parent
 	// Used for invalidation when parent hierarchy changes
 	anonymousChildren anonymousChildSet
@@ -262,16 +259,15 @@ func (o *Object) nameValue() types.Value {
 // NewObject creates a new object with defaults
 func NewObject(id types.ObjID, owner types.ObjID) *Object {
 	return &Object{
-		id:               id,
-		nameVal:          types.NewStr(""),
-		owner:            owner,
-		parents:          []types.ObjID{},
-		children:         orderedEdges{flat: []types.ObjID{}},
-		contents:         objectContents{orderedEdges: orderedEdges{flat: []types.ObjID{}}},
-		location:         types.ObjNothing,
-		lastMove:         types.NewEmptyMap(),
-		properties:       newPropTable(),
-		flags:            0, // Default: not readable or writable (MOO semantics)
-		chparentChildren: make(map[types.ObjID]bool),
+		id:         id,
+		nameVal:    types.NewStr(""),
+		owner:      owner,
+		parents:    []types.ObjID{},
+		children:   orderedEdges{flat: []types.ObjID{}},
+		contents:   objectContents{orderedEdges: orderedEdges{flat: []types.ObjID{}}},
+		location:   types.ObjNothing,
+		lastMove:   types.NewEmptyMap(),
+		properties: newPropTable(),
+		flags:      0, // Default: not readable or writable (MOO semantics)
 	}
 }

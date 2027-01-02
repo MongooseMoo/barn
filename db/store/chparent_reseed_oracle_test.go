@@ -12,10 +12,10 @@ import (
 // (db_properties.cc:950-976): a property whose definer is in both the old and
 // new ancestry keeps the slot the object had; any other gets a clear slot with
 // the definer's perms, owned by the object's owner under the c flag and by the
-// definer's owner otherwise. On the txn path the values are written in the
-// same txn as the move.
+// definer's owner otherwise. On the txn and staged paths the values are written
+// in the same txn as the move, which goes to the live store or is staged too.
 func TestChangeParentsReseedMatchesToastRule(t *testing.T) {
-	for _, path := range []string{"direct", "txn"} {
+	for _, path := range []string{"direct", "txn", "staged"} {
 		t.Run(path, func(t *testing.T) {
 			s := NewStore()
 			direct := s.DirectTxn()
@@ -86,7 +86,7 @@ func TestChangeParentsReseedMatchesToastRule(t *testing.T) {
 				oldParents := append([]types.ObjID(nil), live(move.obj).parents...)
 				tx := s.BeginSnapshot(0)
 				read := live
-				if path == "txn" {
+				if path != "direct" {
 					read = tx.object
 				}
 				// Write every inherited slot of the subtree, so kept and dropped
@@ -98,7 +98,7 @@ func TestChangeParentsReseedMatchesToastRule(t *testing.T) {
 						}
 						value++
 						target := direct
-						if path == "txn" {
+						if path != "direct" {
 							target = tx
 						}
 						if code := target.SetPropertyValue(id, name, types.NewInt(value)); code != types.E_NONE {
@@ -113,7 +113,13 @@ func TestChangeParentsReseedMatchesToastRule(t *testing.T) {
 					oldAncestry[id] = ancestry(id)
 				}
 
-				if code := s.ChangeParents(move.obj, move.parents); code != types.E_NONE {
+				change := s.ChangeParents
+				if path == "staged" {
+					change = func(obj types.ObjID, parents []types.ObjID) types.ErrorCode {
+						return tx.ChangeParents(obj, parents, nil)
+					}
+				}
+				if code := change(move.obj, move.parents); code != types.E_NONE {
 					t.Fatalf("step %d: ChangeParents: %v", step, code)
 				}
 				if path == "txn" {

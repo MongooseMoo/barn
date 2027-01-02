@@ -165,8 +165,7 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		}
 		// A published image's parents, children, contents and child sets are
 		// immutable: writers replace them whole (orderedEdges.edit and
-		// applyContentsDeltas copy, attachChildToParentsLocked and ChangeParents
-		// clone chparentChildren) or edit a clone (renumber), so the view
+		// applyContentsDeltas copy) or edit a clone (renumber), so the view
 		// shares live's instead of copying them.
 		obj.location = live.location
 		obj.lastMove = live.lastMove
@@ -174,7 +173,6 @@ func (tx *StoreTxn) AdoptLiveRelationships(objIDs ...types.ObjID) types.ErrorCod
 		obj.children = live.children
 		obj.contents = live.contents
 		obj.anonymousChildren = live.anonymousChildren
-		obj.chparentChildren = live.chparentChildren
 		obj.relationshipVersion = live.relationshipVersion
 		obj.parentsVersion = live.parentsVersion
 		obj.childrenVersion = live.childrenVersion
@@ -231,6 +229,7 @@ func (tx *StoreTxn) ForgetObject(objID types.ObjID) {
 	if st := tx.staged; st != nil {
 		delete(st.scalarWrites, objID)
 		delete(st.relationshipWrites, objID)
+		delete(st.reseeded, objID)
 		for key := range st.propertyDefines {
 			if key.objID == objID {
 				delete(st.propertyDefines, key)

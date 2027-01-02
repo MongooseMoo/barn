@@ -23,9 +23,10 @@ func TestGenericCoarseBuiltinPropagatesFailedLegacyTopologyFlush(t *testing.T) {
 		t.Fatalf("Recycle staged topology target: %v", err)
 	}
 
-	result := builtinChparent(ctx, []types.Value{types.NewObj(0), types.NewObj(1)})
+	setProgrammerWizard(ctx.Context, true)
+	result := builtinRenumber(ctx, []types.Value{types.NewObj(1)})
 	if !result.IsError() || result.Error != types.E_INVIND {
-		t.Fatalf("chparent after failed legacy topology flush = %+v, want E_INVIND", result)
+		t.Fatalf("renumber after failed legacy topology flush = %+v, want E_INVIND", result)
 	}
 	if ctx.LiveStoreMutated {
 		t.Error("failed legacy topology flush marked the task live-mutated")
@@ -33,7 +34,7 @@ func TestGenericCoarseBuiltinPropagatesFailedLegacyTopologyFlush(t *testing.T) {
 	if got, errCode := store.DirectTxn().ObjectName(0); errCode != types.E_NONE || got != "" {
 		t.Errorf("failed legacy topology flush changed live name = %q, %v; want empty, E_NONE", got, errCode)
 	}
-	if parents, errCode := store.DirectTxn().Parents(0); errCode != types.E_NONE || len(parents) != 0 {
+	if !store.DirectTxn().Valid(1) {
 		t.Error("coarse builtin ran after its topology flush failed")
 	}
 	if got, errCode := ctx.StoreTxn.ObjectName(0); errCode != types.E_NONE || got != "private" {

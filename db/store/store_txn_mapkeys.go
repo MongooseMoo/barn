@@ -111,9 +111,10 @@ func (tx *StoreTxn) keyedSlot(objID types.ObjID, name string, forWrite bool) (st
 		return "", Property{}, false
 	}
 	// A slot this transaction defined, or on an object it created, is its own:
-	// reading it depends on nothing in the live store.
+	// reading it depends on nothing in the live store. It has read every slot
+	// of an object whose inherited slots it rebuilt.
 	if st := tx.staged; st != nil {
-		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil {
+		if _, defined := st.propertyDefines[propertyWriteKey(rkey)]; defined || st.createdObjects[objID] != nil || st.reseeded[objID] {
 			return "", Property{}, false
 		}
 	}

@@ -76,6 +76,11 @@ type txnStagedWrites struct {
 	createdOver    map[types.ObjID]*Object // numbered tombstones the staged creates may replace
 	createdWaifs   []types.WeakWaif
 	recycleWrites  map[types.ObjID]bool
+	// reseeded holds the objects whose inherited slots this txn rebuilt after
+	// a change of parents. It read each one's properties whole, and its commit
+	// publishes the table in its private view (publishReseededSlots), so none
+	// of their earlier slot writes stay staged.
+	reseeded map[types.ObjID]bool
 	// lastMoves holds the last_move maps this txn's moves built, by second
 	// and source. A map value is immutable, so a move in the same second
 	// from the same source shares the earlier one's equal map.
@@ -109,7 +114,7 @@ func (s *txnStagedWrites) lastMove(at int64, source types.ObjID) types.Value {
 func (s *txnStagedWrites) hasObjectWrites() bool {
 	return len(s.scalarWrites) > 0 || len(s.relationshipWrites) > 0 || len(s.propertyDefines) > 0 ||
 		len(s.propertyDefinitionDeletes) > 0 || len(s.propertyRenames) > 0 || len(s.propertyDeletes) > 0 ||
-		len(s.verbWrites) > 0 || len(s.verbEdits) > 0 || len(s.createdObjects) > 0 || len(s.recycleWrites) > 0
+		len(s.verbWrites) > 0 || len(s.verbEdits) > 0 || len(s.createdObjects) > 0 || len(s.recycleWrites) > 0 || len(s.reseeded) > 0
 }
 
 func (s *txnStagedWrites) hasTopology() bool {
@@ -121,7 +126,7 @@ func (s *txnStagedWrites) hasTopology() bool {
 func (s *txnStagedWrites) stagedEntries() int {
 	return len(s.createdObjects) + len(s.scalarWrites) + len(s.relationshipWrites) +
 		len(s.propertyDefinitionDeletes) + len(s.propertyRenames) + len(s.propertyDefines) +
-		len(s.propertyDeletes) + len(s.verbWrites) + len(s.verbEdits) + len(s.recycleWrites)
+		len(s.propertyDeletes) + len(s.verbWrites) + len(s.verbEdits) + len(s.recycleWrites) + len(s.reseeded)
 }
 
 func (s *txnStagedWrites) clear() {
@@ -138,6 +143,7 @@ func (s *txnStagedWrites) clear() {
 	clear(s.createdOver)
 	s.createdWaifs = nil
 	clear(s.recycleWrites)
+	clear(s.reseeded)
 }
 
 // txnMeta holds cold per-transaction metadata (escalation grants, commit hooks,

@@ -1352,6 +1352,9 @@ func (tx *StoreTxn) VisitPrivatePropertyValues(visit func(types.Value)) {
 		for _, define := range tx.staged.propertyDefines {
 			visit(define.prop.value)
 		}
+		for id := range tx.staged.reseeded {
+			visitFinalizableProperties(tx.objects.value(id), visit)
+		}
 	}
 	for _, obj := range tx.objects.all {
 		if obj != nil && obj.anonymous {

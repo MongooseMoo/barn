@@ -36,7 +36,7 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 					t.Fatal(code)
 				}
 			}
-			if err := store.Add(dbstore.NewObject(2, 0)); err != nil {
+			if err := store.Add(dbstore.NewObject(9, 0)); err != nil {
 				t.Fatal(err)
 			}
 			rt := engine.NewRuntimeWithOptions(store, config.Options{AdmissionLimit: 1})
@@ -74,7 +74,7 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 			}
 			source := "#0.committed = 42; #1.committed = 42; return #1.committed;"
 			if writer == "coarse" {
-				source = `chparent(#2, #1); ` + source
+				source = `renumber(#9); ` + source
 			}
 			committed := make(chan engine.EvalOutcome, 1)
 			go func() { committed <- rt.Eval(0, []string{source}) }()
@@ -92,8 +92,8 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 					t.Fatalf("live object %d: %v, %v", id, value, code)
 				}
 			}
-			if parents, code := store.DirectTxn().Parents(2); writer == "coarse" && (code != types.E_NONE || len(parents) != 1) {
-				t.Fatalf("live parent: %v, %v", parents, code)
+			if writer == "coarse" && !store.DirectTxn().Valid(2) {
+				t.Fatal("the live object was not renumbered")
 			}
 			release()
 			err := <-done
@@ -115,8 +115,8 @@ func TestCheckpointMaterializationAllowsRuntimeCommit(t *testing.T) {
 					t.Fatalf("captured object %d: %v, %v", id, value, code)
 				}
 			}
-			if parents, code := restored.DirectTxn().Parents(2); code != types.E_NONE || len(parents) != 0 {
-				t.Fatalf("captured the parent set after the boundary: %v, %v", parents, code)
+			if tx := restored.DirectTxn(); tx.Valid(2) || !tx.Valid(9) {
+				t.Fatal("captured the object renumbered after the boundary")
 			}
 		})
 	}

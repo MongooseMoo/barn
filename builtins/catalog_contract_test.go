@@ -53,7 +53,8 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// locate_by_name, owned_objects, recycled_objects and next_recycled_object
 	// became Transactional: they read the task's snapshot, and its commit checks
 	// that their answers still hold.
-	const expected = "37b160d2e077791c7dba0f003d76fcd390edfca342202218815abcf705bdedab"
+	// chparent and chparents became Transactional.
+	const expected = "148e86f5b3205541d9d47ae132dd7cc387af8736ec7aad5a3f9b16a54201577f"
 	type contract struct {
 		Name       string
 		Signature  *Signature

@@ -11,8 +11,8 @@ import (
 
 // A task that calls a verb (resolved through the cross-transaction dispatch
 // memo once another task has warmed it) and then runs a coarse builtin such as
-// chparent must complete, as must one that stages a verb edit. The coarse builtin moves the verb-shape clock itself;
-// that must not read as a conflict, because a task that has mutated the live
+// renumber must complete, as must one that stages a verb edit or a change of
+// parents. The coarse builtin moves the verb-shape clock itself; that must not read as a conflict, because a task that has mutated the live
 // store cannot retry and the conflict would surface to MOO as E_INVARG. This is
 // the shape of every conformance step that programs a verb on #0 or on an
 // object it just created.
@@ -70,13 +70,13 @@ func TestVerbCallThenCoarseBuiltinCommits(t *testing.T) {
 			`set_verb_code(h, "on_created", {"return 3;"});`,
 			"return h:on_created();",
 		}},
-		{"create then chparent (staged topology flushed by the coarse op)", []string{
+		{"create then chparent", []string{
 			"#0:probe();",
 			"h = create(#-1);",
 			"chparent(h, #0);",
 			"return h:probe();",
 		}},
-		{"add_verb then chparent (staged verb committed before the coarse op)", []string{
+		{"add_verb then chparent", []string{
 			"#0:probe();",
 			"h = create(#-1);",
 			`add_verb(h, {#0, "rxd", "mine"}, {"this", "none", "this"});`,
@@ -84,10 +84,17 @@ func TestVerbCallThenCoarseBuiltinCommits(t *testing.T) {
 			"chparent(h, #0);",
 			"return h:mine() + h:probe();",
 		}},
+		{"chparent then renumber (staged topology committed before the coarse op)", []string{
+			"#0:probe();",
+			"h = create(#-1);",
+			"chparent(h, #0);",
+			"h = renumber(h);",
+			"return h:probe();",
+		}},
 	}
 	for i, tc := range cases {
 		got := run(tc.name, strings.Join(tc.code, "\n"))
-		want := []string{"2", "3", "1", "5"}[i]
+		want := []string{"2", "3", "1", "5", "1"}[i]
 		if got.Flow != types.FlowReturn || got.Val.String() != want {
 			t.Fatalf("%s: result = %+v, want return %s", tc.name, got, want)
 		}

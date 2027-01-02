@@ -32,6 +32,12 @@ type objectRelationshipWrite struct {
 	// commute. (The child's own `parents` list, by contrast, is a whole-list write with
 	// a read, so two recycles of different parents of one child correctly conflict.)
 	childrenDeltas []contentsDelta
+	// anonymousDeltas are the same edits for anonymous children, whose parent
+	// keeps them apart from the numbered ones.
+	anonymousDeltas []contentsDelta
+	// parents replaces the object's parent list when parentsSet (ChangeParents).
+	parents    []types.ObjID
+	parentsSet bool
 }
 
 // contentsDelta is one commutative edit to a relationship list: add id (at a MOO

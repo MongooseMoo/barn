@@ -28,7 +28,7 @@ func TestMoveAcceptCoarseMutationPublishesBeforeEnterfunc(t *testing.T) {
 	addServerVerbTestObject(t, store, 10, 0)
 	addServerVerbTestObject(t, store, 11, 0)
 	addMoveHookTestVerb(t, store, 10, "accept",
-		"chparent(this, #0);",
+		"reset_max_object();",
 		"return 1;",
 	)
 	addMoveHookTestVerb(t, store, 10, "enterfunc", "check_live_move(args[1]);")

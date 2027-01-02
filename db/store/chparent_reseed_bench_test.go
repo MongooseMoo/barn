@@ -9,7 +9,7 @@ import (
 
 // BenchmarkChparentReseed moves a class with n descendants between two
 // siblings under the ancestor that defines 100 properties, the way the
-// chparent builtin does: live ChangeParents, then the txn reseed and commit.
+// chparent builtin does: staged in a transaction, then committed.
 // Every descendant keeps the 100 slots, and loses the 10 of the sibling it
 // leaves and gains the 10 of the one it joins.
 func BenchmarkChparentReseed(b *testing.B) {
@@ -48,17 +48,10 @@ func BenchmarkChparentReseed(b *testing.B) {
 
 			b.ResetTimer()
 			for i := range b.N {
-				from, to := sides[i%2], sides[(i+1)%2]
+				to := sides[(i+1)%2]
 				tx := s.BeginSnapshot(0)
-				if code := s.ChangeParents(class, []types.ObjID{to}); code != types.E_NONE {
+				if code := tx.ChangeParents(class, []types.ObjID{to}, nil); code != types.E_NONE {
 					b.Fatalf("ChangeParents: %v", code)
-				}
-				tx.MarkLiveMutated()
-				if code := tx.AdoptLiveRelationships(class, from, to); code != types.E_NONE {
-					b.Fatalf("AdoptLiveRelationships: %v", code)
-				}
-				if code := tx.ReseedInheritedProperties(class, []types.ObjID{from}); code != types.E_NONE {
-					b.Fatalf("ReseedInheritedProperties: %v", code)
 				}
 				if code := tx.Commit(); code != types.E_NONE {
 					b.Fatalf("Commit: %v", code)

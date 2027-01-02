@@ -544,7 +544,7 @@ func TestRenewalAccountsForEveryTxnField(t *testing.T) {
 		"scalarWrites": declines, "relationshipWrites": declines, "propertyDefines": declines,
 		"propertyDefinitionDeletes": declines, "propertyRenames": declines, "propertyDeletes": declines,
 		"verbWrites": declines, "verbEdits": declines, "verbShape": declines, "createdObjects": declines, "createdOver": declines,
-		"recycleWrites": declines, "createdWaifs": declines,
+		"recycleWrites": declines, "reseeded": declines, "createdWaifs": declines,
 		"lastMoves": fresh, // A memo of built last_move maps, not staged state; the renewed transaction starts its own.
 	})
 	checkStruct("txnMeta", reflect.TypeFor[txnMeta](), map[string]string{
