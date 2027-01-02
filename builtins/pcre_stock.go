@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"regexp/syntax"
 	"strings"
 
 	"github.com/go-regexp/pcre2"
@@ -30,6 +31,11 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 		if c == '\\' && i+1 < len(pattern) {
 			i++
 			kind := pattern[i]
+			if !class && (kind == 'g' || kind == 'k') && i+1 < len(pattern) && pattern[i+1] == '{' {
+				if err := stockReferenceError(pattern, i+2, kind); err != nil {
+					return "", nil, err
+				}
+			}
 			if kind == 'Q' {
 				quoted = true
 			}
@@ -137,6 +143,34 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 		pattern = out.String()
 	}
 	return compilePCRESource(pattern, options, inserted)
+}
+
+// Stock PCRE distinguishes a missing name from a number with a
+// malformed terminator. Neither production skips horizontal space.
+func stockReferenceError(pattern string, start int, kind byte) *pcreCompileError {
+	if start == len(pattern) {
+		return nil
+	}
+	numeric := kind == 'g' && (isDigitByte(pattern[start]) || pattern[start] == '+' || pattern[start] == '-')
+	for i := start; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == ' ' || c == '\t' {
+			if i == start {
+				return &pcreCompileError{pcre2.PCRE2_ERROR_SUBPATTERN_NAME_EXPECTED, uint64(i)}
+			}
+			if numeric {
+				return &pcreCompileError{pcre2.PCRE2_ERROR_BACKSLASH_G_SYNTAX, uint64(start - 1)}
+			}
+			return &pcreCompileError{pcre2.PCRE2_ERROR_MISSING_NAME_TERMINATOR, uint64(i)}
+		}
+		if i == start && numeric && (c == '-' || c == '+') {
+			continue
+		}
+		if numeric && !isDigitByte(c) || c < 128 && !syntax.IsWordChar(rune(c)) {
+			break
+		}
+	}
+	return nil
 }
 
 // inserted contains positions in the compiled spelling. Map failures
