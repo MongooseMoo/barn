@@ -449,11 +449,8 @@ func builtinLocateByName(ctx *Execution, args []types.Value) types.Result {
 		}
 	}
 
-	if res, ok := beforeCoarse(ctx, "locate_by_name"); !ok {
-		return res
-	}
 	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
-		return readTxn(ctx).CoarseObjectIDsByNameSubstring(needleStr, caseSensitive, ids)
+		return readTxn(ctx).ObjectIDsByNameSubstring(needleStr, caseSensitive, ids)
 	}))
 }
 
@@ -524,12 +521,8 @@ func builtinOwnedObjects(ctx *Execution, args []types.Value) types.Result {
 	if !validForRead(ctx, owner.ID()) {
 		return types.Err(types.E_INVIND)
 	}
-	// Flush staged topology before scanning the live numbered directory.
-	if res, ok := beforeCoarse(ctx, "owned_objects"); !ok {
-		return res
-	}
 	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
-		return readTxn(ctx).CoarseObjectsOwnedBy(owner.ID(), ids)
+		return readTxn(ctx).ObjectsOwnedBy(owner.ID(), ids)
 	}))
 }
 
@@ -547,29 +540,18 @@ func objectListFromScratch(fill func([]types.ObjID) []types.ObjID) types.Value {
 }
 
 func builtinRecycledObjects(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) != 0 {
 		return types.Err(types.E_ARGS)
 	}
-	// This scans committed live state; flush any staged decentralized recycle/create so a
-	// recycle this task just performed is reflected. Rare introspection builtin — the flush
-	// (which makes the task coarse) is not on any hot path.
-	if res, ok := beforeCoarse(ctx, "recycled_objects"); !ok {
-		return res
+	tx := readTxn(ctx)
+	if tx.RequireReadTracking() {
+		ctx.ConflictRetryRequested = true
+		return abortedAttempt()
 	}
-	return types.Ok(objectListFromScratch(func(ids []types.ObjID) []types.ObjID {
-		store.VisitRecycledObjects(0, func(id types.ObjID) bool {
-			ids = append(ids, id)
-			return true
-		})
-		return ids
-	}))
+	return types.Ok(objectListFromScratch(tx.RecycledObjects))
 }
 
 func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result {
-	store := ctx.Store
-
 	if len(args) > 1 {
 		return types.Err(types.E_ARGS)
 	}
@@ -591,16 +573,6 @@ func builtinNextRecycledObject(ctx *Execution, args []types.Value) types.Result 
 	if tx.RequireReadTracking() {
 		ctx.ConflictRetryRequested = true
 		return abortedAttempt()
-	}
-	// A prior coarse read (for example recycled_objects) can own the
-	// exclusive gate without having mutated live state. Flush topology and
-	// read the live directory under that hold. A later reset_max_object in
-	// this same task must not invalidate an already serialized answer.
-	if ctx.LiveStoreMutated || tx.IsCommitGateExempt() {
-		if res, ok := beforeCoarse(ctx, "next_recycled_object"); !ok {
-			return res
-		}
-		tx = store.DirectTxn()
 	}
 	id, ec := tx.NextRecycledID(start, ctx.RuntimeOptions.ProtectWaifSlots)
 	if ec != types.E_NONE {
@@ -769,11 +741,11 @@ func objectsHierarchyDescriptors() []Descriptor {
 		function("isa", Snapshot, builtinIsa, 2, 3, -1, -1, argFlag).frameless(),
 		function("chparent", Ambient, builtinChparent, 2, 2, -1, 1).gated(),
 		function("chparents", Ambient, builtinChparents, 2, 2, -1, 4).gated(),
-		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag).gated(),
+		function("locate_by_name", Ambient, builtinLocateByName, 1, 2, 2, argFlag),
 		function("locations", Snapshot, builtinLocations, 1, 3, 1, 1, argFlag).repeatable(),
-		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1).gated(),
-		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1).repeatable().gated(),
-		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0).gated(),
+		function("owned_objects", Ambient, builtinOwnedObjects, 1, 1, 1),
+		function("next_recycled_object", Ambient, builtinNextRecycledObject, 0, 1, 1).repeatable(),
+		function("recycled_objects", Ambient, builtinRecycledObjects, 0, 0),
 		function("recreate", Ambient, builtinRecreate, 2, 3, 1, 1, 1).gated(),
 		function("waif_stats", Ambient, builtinWaifStats, 0, 0),
 		function("waif_owner_count", Ambient, builtinWaifOwnerCount, 1, 1, 1).withCapability(config.BarnExtensions),

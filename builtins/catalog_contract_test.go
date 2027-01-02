@@ -50,7 +50,10 @@ func TestNativeCatalogPreservesHistoricalContract(t *testing.T) {
 	// reset_max_object among them, and every effect outside the store now names
 	// its Boundary.
 	// add_verb, set_verb_info and set_verb_args became Transactional.
-	const expected = "bfe05b28f37a577ad384f5160996f9a98940c7038e934435eea364a4dc7e68bc"
+	// locate_by_name, owned_objects, recycled_objects and next_recycled_object
+	// became Transactional: they read the task's snapshot, and its commit checks
+	// that their answers still hold.
+	const expected = "37b160d2e077791c7dba0f003d76fcd390edfca342202218815abcf705bdedab"
 	type contract struct {
 		Name       string
 		Signature  *Signature

@@ -143,7 +143,8 @@ func (s *txnStagedWrites) clear() {
 // txnMeta holds cold per-transaction metadata (escalation grants, commit hooks,
 // memo hit lists, conflicts, and conflict labels) lazily.
 type txnMeta struct {
-	recycledReads []recycledRead
+	recycledReads  []recycledRead
+	directoryScans []directoryScan
 	// playersReadThrough advances across this transaction's own coarse player
 	// mutations without replacing the timestamp used to read other objects.
 	playersReadThrough uint64
@@ -560,7 +561,7 @@ func (tx *StoreTxn) HasWrites() bool {
 // transaction whose own attempt holds the gate (gateExempt) is exempt: nothing
 // else commits before it.
 func (tx *StoreTxn) mustValidateReads() bool {
-	return tx.readOnlyEscalated || tx.externalRead || tx.ioPrefix || tx.hasRecycledReads() || (tx.overlapsHold && !tx.gateExempt && tx.readPublishedAfter(tx.holdClockVal()))
+	return tx.readOnlyEscalated || tx.externalRead || tx.ioPrefix || tx.hasRecycledReads() || (tx.overlapsHold && !tx.gateExempt && (tx.hasDirectoryScans() || tx.readPublishedAfter(tx.holdClockVal())))
 }
 
 // readPublishedAfter reports whether any read recorded in the read set saw a
