@@ -1521,6 +1521,14 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 			result = append(result, pattern[i:i+size]...)
 			beginning = false
 			i += size
+			// The line anchor has lower precedence than repetition.
+			// The following operators have an empty operand at their
+			// own level, so they leave the assertion mandatory.
+			if c == '^' {
+				for i < len(pattern) && strings.ContainsRune("*+?", rune(pattern[i])) {
+					i++
+				}
+			}
 		}
 	}
 	translated := string(result)
