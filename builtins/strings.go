@@ -1317,6 +1317,36 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 	return translateMOORegexp(pattern, caseSensitive, false)
 }
 
+// The stock compiler can keep a single failure point for a straight-line
+// loop if the following start map is disjoint from its first character.
+// A register reference contributes no character to that map, even when
+// reached through capture closes. A branch or nested repeat needs its own
+// failure points and must retain normal backtracking.
+func mooCommitBeforeReference(atom []byte, tail string) bool {
+	for strings.HasPrefix(tail, "%)") {
+		tail = tail[2:]
+	}
+	if len(tail) < 2 || tail[0] != '%' || tail[1] < '1' || tail[1] > '9' {
+		return false
+	}
+	inClass := false
+	for i := 0; i < len(atom); i++ {
+		switch atom[i] {
+		case '\\':
+			i++
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '*', '+', '?', '|':
+			if !inClass {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // For the reverse search's first-byte map, word assertions consume nothing
 // and a reachable backreference admits the terminating zero byte. Project
 // these extended constructs to RE2 only for that analysis.
@@ -1339,6 +1369,15 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 			end := i + 1
 			for end < len(pattern) && strings.ContainsRune("*+?", rune(pattern[end])) {
 				end++
+			}
+			if !firstBytesOnly && end == i+1 && pattern[i] != '?' && mooCommitBeforeReference(result[atomStart:], pattern[end:]) {
+				// An atomic group commits the last successful iteration
+				// without adding a numbered capture.
+				result = slices.Insert(result, atomStart, '(', '?', '>')
+				result = append(result, pattern[i], ')')
+				extended = true
+				i = end
+				continue
 			}
 			// Each additional quantifier applies greedily to the preceding
 			// expression, including its quantifier.
