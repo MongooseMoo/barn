@@ -223,12 +223,19 @@ type verbWalkRecord struct {
 	err error
 }
 
+type propResolution uint8
+
+const (
+	resolveDiscard propResolution = iota + 1 // zero is an ordinary value lookup
+	resolveMetadata
+)
+
 type propResolveKey struct {
 	objID types.ObjID
 	name  string
-	// access keys a resolution that recorded only that the value can be read
-	// (accessReads), not a dependency on the value.
-	access bool
+	// Metadata has a receiver existence mark and may have no provider
+	// dependency. A discarded read has a resolved value but no existence mark.
+	kind propResolution
 }
 
 type propResolveEntry struct {
@@ -241,8 +248,6 @@ type propResolveEntry struct {
 	// exists is set once a caller that had recorded the receiver's existence
 	// was answered from this record.
 	exists bool
-	// slotClear is the receiver's own clear state, in an access record.
-	slotClear bool
 	// Writers can reuse the immutable path after recording its exact marks.
 	// Unowned bindings stay unchanged until invalidateResolveCaches.
 	memo  *propMemoEntry
@@ -302,9 +307,7 @@ func (cache *propResolveCache) clear() {
 func (cache *propResolveCache) find(key propResolveKey) (*propResolveEntry, uint64) {
 	mask := uint64(len(cache.slots) - 1)
 	h := (maphash.String(resolveSeed, key.name) ^ uint64(key.objID)) * 0x9e3779b97f4a7c15
-	if key.access {
-		h = ^h
-	}
+	h ^= uint64(key.kind) * 0x9e3779b97f4a7c15
 	for at := h >> 32 & mask; ; at = (at + 1) & mask {
 		i := cache.slots[at]
 		if i == 0 {
@@ -339,12 +342,12 @@ func (tx *StoreTxn) liveProperty(objID types.ObjID, name string) (PropertyView, 
 
 // accessRecord returns the transaction's current record of an access-only
 // resolution, or nil.
-func (tx *StoreTxn) accessRecord(objID types.ObjID, name string) *propResolveEntry {
+func (tx *StoreTxn) accessRecord(key propResolveKey) *propResolveEntry {
 	cache := tx.propResolve
 	if cache == nil || tx.live() {
 		return nil
 	}
-	entry, _ := cache.find(propResolveKey{objID: objID, name: name, access: true})
+	entry, _ := cache.find(key)
 	if entry == nil || !entry.current(tx, nil) {
 		return nil
 	}

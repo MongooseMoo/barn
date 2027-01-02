@@ -280,3 +280,232 @@ func TestAccessRecordsMatchFreshResolution(t *testing.T) {
 		t.Fatalf("recorded %d access and %d value reads, want 1 and 0", n, tx.propertyReads.len())
 	}
 }
+
+func metadataChain(t testing.TB, tx *StoreTxn, depth int) types.ObjID {
+	t.Helper()
+	id, ec := tx.CreateNumberedObject(nil, 0, false)
+	if ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	if ec = tx.DefineProperty(id, "p", NewProperty(types.NewInt(1), 0, PropRead|PropWrite, false, true)); ec != types.E_NONE {
+		t.Fatal(ec)
+	}
+	for range depth {
+		id, ec = tx.CreateNumberedObject([]types.ObjID{id}, 0, false)
+		if ec != types.E_NONE {
+			t.Fatal(ec)
+		}
+	}
+	return id
+}
+
+func TestMetadataChain(t *testing.T) {
+	s := NewStore()
+	tx := s.BeginSnapshot(0)
+	leaf := metadataChain(t, tx, 60)
+	check := func(tx *StoreTxn) {
+		t.Helper()
+		before := tx.propertyReads.len()
+		for range 60 {
+			info, clear, ec := tx.FindLivePropertyWithClearState(leaf, "p")
+			want := PropertyView{Name: "p", Value: types.None, Owner: 0, Perms: PropRead | PropWrite}
+			if ec != types.E_NONE || !clear || info != want {
+				t.Fatalf("metadata = %+v, clear=%v, error=%v", info, clear, ec)
+			}
+		}
+		if added := tx.propertyReads.len() - before; added != 1 || tx.accessReads.len() != 0 {
+			t.Fatalf("metadata added %d slot reads and %d access reads, want only the receiver", added, tx.accessReads.len())
+		}
+		if _, ok := tx.propertyReads.get(propertyReadKey{leaf, "p"}); !ok {
+			t.Fatal("missing receiver dependency")
+		}
+	}
+	check(tx)
+	mustOK(t, tx.Commit())
+	tx.Release()
+	reader := s.BeginSnapshot(0)
+	defer reader.Release()
+	check(reader)
+	if reader.objects.len() != 1 {
+		t.Fatalf("fetched %d objects for metadata", reader.objects.len())
+	}
+}
+
+func TestMetadataValueDependency(t *testing.T) {
+	for _, order := range []string{"metadata only", "value first", "value last"} {
+		t.Run(order, func(t *testing.T) {
+			s := propMemoStore(t)
+			tx := s.BeginSnapshot(0)
+			defer tx.Release()
+			mustOK(t, tx.SetPropertyValue(3, "w", types.NewInt(1)))
+			read := func() {
+				v, ec := tx.PropertyValue(2, "p")
+				if ec != types.E_NONE || !v.Identical(types.NewStr("root")) {
+					t.Fatalf("value = %v, %v", v, ec)
+				}
+			}
+			if order == "value first" {
+				read()
+			}
+			_, clear, ec := tx.FindLivePropertyWithClearState(2, "P")
+			if ec != types.E_NONE || !clear {
+				t.Fatalf("clear = %v, %v", clear, ec)
+			}
+			if order == "value last" {
+				read()
+			}
+			mustOK(t, s.DirectTxn().SetPropertyValue(1, "p", types.NewInt(7)))
+			ec = tx.Commit()
+			if order == "metadata only" {
+				mustOK(t, ec)
+			} else if ec == types.E_NONE || !tx.ValidationFailed() {
+				t.Fatalf("stale inherited value accepted: %v", ec)
+			}
+		})
+	}
+}
+
+func TestMetadataReceiverChanges(t *testing.T) {
+	for _, change := range []string{"override", "permission", "owner", "delete", "rename", "recycle"} {
+		t.Run(change, func(t *testing.T) {
+			s := propMemoStore(t)
+			tx := s.BeginSnapshot(0)
+			info, clear, ec := tx.FindLivePropertyWithClearState(2, "p")
+			if ec != types.E_NONE || !clear || !tx.AllowsProperty(3, info, PropRead) {
+				t.Fatalf("initial read = %+v %v %v", info, clear, ec)
+			}
+			tx = crossBoundary(t, tx)
+			next := tx.renewAtCurrentClock(nil)
+			if next == nil {
+				t.Fatal("renewal refused before mutation")
+			}
+			defer next.Release()
+			mustOK(t, next.SetPropertyValue(3, "w", types.NewInt(1)))
+			d := s.DirectTxn()
+			switch change {
+			case "override":
+				mustOK(t, d.SetPropertyValue(2, "p", types.NewInt(1)))
+			case "permission":
+				perms := PropWrite
+				mustOK(t, d.SetPropertyInfo(2, "p", nil, &perms))
+			case "owner":
+				owner := types.ObjID(1)
+				mustOK(t, d.SetPropertyInfo(2, "p", &owner, nil))
+			case "delete":
+				mustOK(t, d.DeleteDefinedProperty(0, "p"))
+			case "rename":
+				mustOK(t, d.RenameProperty(0, "p", "q"))
+			case "recycle":
+				if err := s.Recycle(2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ec := next.Commit(); ec == types.E_NONE || !next.ValidationFailed() {
+				t.Fatalf("stale metadata accepted: %v", ec)
+			}
+			if v, ec := d.PropertyValue(3, "w"); ec != types.E_NONE || v != types.NewInt(0) {
+				t.Fatalf("marker = %v, %v", v, ec)
+			}
+			if change == "permission" {
+				after, _, ec := d.FindLivePropertyWithClearState(2, "p")
+				if ec != types.E_NONE || d.AllowsProperty(3, after, PropRead) {
+					t.Fatalf("revoked read allowed: %+v, %v", after, ec)
+				}
+			}
+		})
+	}
+}
+
+func TestMetadataStagedChanges(t *testing.T) {
+	s := propMemoStore(t)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	check := func(name string) {
+		t.Helper()
+		// The independent walk resolves a value even on a clear receiver.
+		want, key, ec, _ := tx.walkProperty(2, nil, propertyNameKey(name))
+		local, present, localEC := tx.LocalProperty(2, name)
+		mustOK(t, localEC)
+		wantClear := ec == types.E_NONE && (!present || !local.Defined && local.Clear)
+		view := want.View(key)
+		view.Value = types.None
+		for range 3 {
+			got, clear, gotEC := tx.FindLivePropertyWithClearState(2, name)
+			if gotEC != ec || clear != wantClear || ec == types.E_NONE && got != view {
+				t.Fatalf("%s: got %+v %v %v, want %+v %v %v", name, got, clear, gotEC, view, wantClear, ec)
+			}
+		}
+		if ec == types.E_NONE {
+			discard, ok := tx.ProjectProperty(2, name, &slotop.Plan{Kind: slotop.Discard}, types.None, types.None)
+			if !ok || !discard.Value.Identical(want.value) {
+				t.Fatalf("discard got %+v, want %v", discard, want.value)
+			}
+		}
+	}
+	check("p")
+	mustOK(t, tx.SetPropertyValue(2, "P", types.NewInt(42)))
+	check("p")
+	mustOK(t, tx.ClearPropertyOverride(2, "p"))
+	check("P")
+	owner, perms := types.ObjID(1), PropWrite
+	mustOK(t, tx.SetPropertyInfo(2, "p", &owner, &perms))
+	check("P")
+	mustOK(t, tx.RenameProperty(0, "p", "renamed"))
+	check("P")
+	check("renamed")
+	mustOK(t, tx.DeleteDefinedProperty(0, "renamed"))
+	check("renamed")
+	mustOK(t, tx.DefineProperty(0, "renamed", NewProperty(types.NewInt(8), 0, PropRead, false, true)))
+	check("renamed")
+}
+
+func TestMetadataReplay(t *testing.T) {
+	s := propMemoStore(t)
+	tx := s.BeginSnapshot(0)
+	trace := tx.TraceReplayReads(nil)
+	want, clear, ec := tx.FindLivePropertyWithClearState(2, "p")
+	mustOK(t, ec)
+	images, err := trace.Images()
+	tx.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world, allowed, err := StoreFromReplayImages(images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := world.BeginSnapshot(0)
+	defer replay.Release()
+	reads := replay.TraceReplayReads(allowed)
+	got, again, ec := replay.FindLivePropertyWithClearState(2, "p")
+	if ec != types.E_NONE || got != want || again != clear || reads.Err() != nil {
+		t.Fatalf("replay: %+v %v %v %v", got, again, ec, reads.Err())
+	}
+}
+
+func TestMetadataInheritedAuthority(t *testing.T) {
+	s := propMemoStore(t)
+	d := s.DirectTxn()
+	mustOK(t, d.DefineProperty(3, "private", NewProperty(types.NewInt(4), 0, PropChown, false, true)))
+	id, ec := d.CreateObject([]types.ObjID{2, 3}, 1)
+	mustOK(t, ec)
+	tx := s.BeginSnapshot(0)
+	defer tx.Release()
+	for range 3 {
+		for _, name := range []string{"private", "p", "PRIVATE"} {
+			info, clear, ec := tx.FindLivePropertyWithClearState(id, name)
+			if ec != types.E_NONE || !clear || !tx.AllowsProperty(1, info, PropRead) {
+				t.Fatalf("%s: %+v %v %v", name, info, clear, ec)
+			}
+			if tx.AllowsProperty(2, info, PropRead) != (name == "p") {
+				t.Fatalf("wrong authority for #2 on %s: %+v", name, info)
+			}
+		}
+	}
+	if err := s.Recycle(3); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ec := d.FindLivePropertyWithClearState(id, "private"); ec != types.E_PROPNF {
+		t.Fatalf("removed inherited property: %v", ec)
+	}
+}
