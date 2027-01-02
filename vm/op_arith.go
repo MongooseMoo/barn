@@ -364,9 +364,12 @@ func (vm *VM) executePow() error {
 
 	// Strict: int ^ float is E_TYPE. Under PROMOTE_NUMBERS, it becomes a legal
 	// float pow (both operands already coerced to af/bf above; falls through to
-	// the math.Pow path below, which returns E_FLOAT on a non-real result).
+	// the floating-point path below, which returns E_FLOAT on a non-real result).
 	if aIsInt && bIsFloat && !vm.promoting() {
 		return newMooError(types.E_TYPE, "invalid operands for ^")
+	}
+	if bIsFloat {
+		af, bf = reduceExactPower(af, bf)
 	}
 
 	if aIsInt && bIsInt {
@@ -375,7 +378,7 @@ func (vm *VM) executePow() error {
 		// (0 ^ -1 -> +Inf as a float) and NO IS_REAL/E_FLOAT rejection.
 		// Non-negative int exponents stay integer (handled below, unchanged).
 		if vm.promoting() && b.Int() < 0 {
-			vm.Push(types.NewFloat(math.Pow(af, bf)))
+			vm.Push(types.NewFloat(builtins.FloatPower(af, bf)))
 			return nil
 		}
 		if b.Int() < 0 {

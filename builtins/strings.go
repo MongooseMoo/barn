@@ -1170,11 +1170,13 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 	if matchResult.Get(1).Type() != types.TYPE_INT {
 		return types.Err(types.E_INVARG)
 	}
-	startVal := matchResult.Get(1).Int()
+	// Match markers are signed C int positions, including the unused (0,-1) pair.
+	marker := func(v types.Value) int { return int(int32(v.Int())) }
+	startVal := marker(matchResult.Get(1))
 	if matchResult.Get(2).Type() != types.TYPE_INT {
 		return types.Err(types.E_INVARG)
 	}
-	endVal := matchResult.Get(2).Int()
+	endVal := marker(matchResult.Get(2))
 
 	subs := matchResult.Get(3)
 	if subs.Type() != types.TYPE_LIST || subs.Len() != 9 {
@@ -1193,10 +1195,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		return start >= 1 && start <= subjectLen+1 && end >= 0 && end <= subjectLen && start-1 <= end
 	}
 
-	if !validRange(int(startVal), int(endVal)) {
-		return types.Err(types.E_INVARG)
-	}
-	if subs.Len() != 9 {
+	if !validRange(startVal, endVal) {
 		return types.Err(types.E_INVARG)
 	}
 
@@ -1212,8 +1211,8 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 		if groupRange.Get(2).Type() != types.TYPE_INT {
 			return types.Err(types.E_INVARG)
 		}
-		start := int(groupRange.Get(1).Int())
-		end := int(groupRange.Get(2).Int())
+		start := marker(groupRange.Get(1))
+		end := marker(groupRange.Get(2))
 		if !validRange(start, end) {
 			return types.Err(types.E_INVARG)
 		}
@@ -1260,7 +1259,7 @@ func builtinSubstitute(ctx *Execution, args []types.Value) types.Result {
 			case escape == '%':
 				piece = "%"
 			case escape == '0':
-				piece = extract(int(startVal), int(endVal))
+				piece = extract(startVal, endVal)
 			case escape >= '1' && escape <= '9':
 				groupRange := groupRanges[escape-'1']
 				piece = extract(groupRange[0], groupRange[1])
@@ -1318,6 +1317,36 @@ func translateMOOPattern(pattern string, caseSensitive bool) (string, bool, erro
 	return translateMOORegexp(pattern, caseSensitive, false)
 }
 
+// The stock compiler can keep a single failure point for a straight-line
+// loop if the following start map is disjoint from its first character.
+// A register reference contributes no character to that map, even when
+// reached through capture closes. A branch or nested repeat needs its own
+// failure points and must retain normal backtracking.
+func mooCommitBeforeReference(atom []byte, tail string) bool {
+	for strings.HasPrefix(tail, "%)") {
+		tail = tail[2:]
+	}
+	if len(tail) < 2 || tail[0] != '%' || tail[1] < '1' || tail[1] > '9' {
+		return false
+	}
+	inClass := false
+	for i := 0; i < len(atom); i++ {
+		switch atom[i] {
+		case '\\':
+			i++
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '*', '+', '?', '|':
+			if !inClass {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // For the reverse search's first-byte map, word assertions consume nothing
 // and a reachable backreference admits the terminating zero byte. Project
 // these extended constructs to RE2 only for that analysis.
@@ -1340,6 +1369,15 @@ func translateMOORegexp(pattern string, caseSensitive, firstBytesOnly bool) (str
 			end := i + 1
 			for end < len(pattern) && strings.ContainsRune("*+?", rune(pattern[end])) {
 				end++
+			}
+			if !firstBytesOnly && end == i+1 && pattern[i] != '?' && mooCommitBeforeReference(result[atomStart:], pattern[end:]) {
+				// An atomic group commits the last successful iteration
+				// without adding a numbered capture.
+				result = slices.Insert(result, atomStart, '(', '?', '>')
+				result = append(result, pattern[i], ')')
+				extended = true
+				i = end
+				continue
 			}
 			// Each additional quantifier applies greedily to the preceding
 			// expression, including its quantifier.
