@@ -1,25 +1,23 @@
 package builtins
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestStockInlineOptions(t *testing.T) {
-	for pattern, want := range map[string]string{
-		"(?r)a":   "PCRE2 compile error at offset 2: unrecognized character after (? or (?-",
-		"(?aD)a":  "PCRE2 compile error at offset 2: unrecognized character after (? or (?-",
-		"(?i-r)a": "PCRE2 compile error at offset 4: unrecognized character after (? or (?-",
-		"(?a:a)":  "PCRE2 compile error at offset 2: unrecognized character after (? or (?-",
-		"(?r:a)":  "PCRE2 compile error at offset 2: unrecognized character after (? or (?-",
+	for pattern, offset := range map[string]uint64{
+		"(?r)a": 2, "(?aD)a": 2, "(?i-r)a": 4, "(?a:a)": 2, "(?r:a)": 2,
 	} {
 		_, err := cachedPCREPattern(pattern, true)
-		if err == nil || err.Error() != want {
-			t.Errorf("%q: %v, want %q", pattern, err, want)
+		e, ok := err.(*pcreCompileError)
+		if !ok || e.offset != offset || e.text() != "unrecognized character after (? or (?-" {
+			t.Errorf("%q: %v, want unknown modifier at %d", pattern, err, offset)
 		}
 	}
-	for _, p := range []string{"(?i:a)", "(?im-s)a", "[(?a)]", "(?#(?r)a", "\\Q(?aD)\\E"} {
-		if _, err := cachedPCREPattern(p, true); err != nil {
-			t.Errorf("%q: %v", p, err)
+	for pattern, subject := range map[string]string{
+		"(?i:a)": "A", "(?im-s)a": "A", "[(?a)]": "a", "(?#(?r)a": "a",
+		"\\Q(?aD)\\E": "(?aD)", "[[:digit:](?a)]": "a",
+	} {
+		if pcreMatchList(t, subject, pattern, 1, 0).Len() != 1 {
+			t.Errorf("%q did not match %q", pattern, subject)
 		}
 	}
 }
