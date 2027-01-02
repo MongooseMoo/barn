@@ -236,10 +236,12 @@ func TestSavedTextIsNotReusedFromAnotherOrDamagedFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(path); err != nil {
+			// Written beside the original, which keeps its inode until the
+			// rename. A copy made after a removal can get the same inode and time.
+			if err := os.WriteFile(path+".copy", text, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, text, 0o600); err != nil {
+			if err := os.Rename(path+".copy", path); err != nil {
 				t.Fatal(err)
 			}
 			return func() {}
