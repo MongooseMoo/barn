@@ -29,6 +29,9 @@ type strRep struct {
 type strBuffer struct {
 	front, back atomic.Int64
 	data        []byte
+	// The reservation moves before copying. Only this published window
+	// proves a sibling's bytes have been fully initialized.
+	published atomic.Pointer[strRep]
 }
 
 // NewStr creates a string value.
@@ -363,11 +366,20 @@ func (v Value) StrAppend(other Value) Value {
 	chars := appendedCharCount(v, other, left, right)
 	n := len(left)
 	needed := n + len(right)
-	if a != nil && a.watermark != nil && cap(a.data) >= needed &&
-		a.watermark.back.CompareAndSwap(int64(a.start+n), int64(a.start+needed)) {
-		data := a.data[:needed]
-		copy(data[n:], right)
-		return strValue(&strRep{data: data, start: a.start, watermark: a.watermark, chars: chars})
+	if a != nil && a.watermark != nil && cap(a.data) >= needed {
+		if a.watermark.back.CompareAndSwap(int64(a.start+n), int64(a.start+needed)) {
+			data := a.data[:needed]
+			copy(data[n:], right)
+			rep := &strRep{data: data, start: a.start, watermark: a.watermark, chars: chars}
+			a.watermark.published.Store(rep)
+			return strValue(rep)
+		}
+		// Equal windows in this buffer already share the prefix. It
+		// suffices to compare the newly requested suffix.
+		if rep := a.watermark.published.Load(); rep != nil && rep.start == a.start &&
+			len(rep.data) == needed && string(rep.data[n:]) == right {
+			return strValue(rep)
+		}
 	}
 	if b != nil && b.watermark != nil && b.start >= n &&
 		b.watermark.front.CompareAndSwap(int64(b.start), int64(b.start-n)) {
