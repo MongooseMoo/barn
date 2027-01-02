@@ -86,8 +86,8 @@ func TestLeafMemoAcrossSlices(t *testing.T) {
 	if _, def, err := tx.FindCallableVerbAt(site, leaf, "look"); err != nil || def != 0 {
 		t.Fatalf("private child resolved #%d %v", def, err)
 	}
-	if ok, ec := tx.RecycleObject(leaf); !ok || ec != types.E_NONE {
-		t.Fatalf("recycle: %v %v", ok, ec)
+	if ec := tx.RecycleObject(leaf, nil); ec != types.E_NONE {
+		t.Fatalf("recycle: %v", ec)
 	}
 	if _, _, err := tx.FindCallableVerbAt(site, leaf, "look"); err == nil {
 		t.Fatal("recycled child dispatched")
@@ -565,7 +565,7 @@ var siteScripts = map[string]func(c *siteCaller){
 			c.t.Fatalf("CreateObject: %v", ec)
 		}
 		c.call(2, "look", 3)
-		if _, ec := c.tx.RecycleObject(3); ec != types.E_NONE {
+		if ec := c.tx.RecycleObject(3, nil); ec != types.E_NONE {
 			c.t.Fatalf("RecycleObject: %v", ec)
 		}
 		c.call(2, "look", 3)

@@ -70,10 +70,7 @@ func TestTxnRecycleSimpleDecentralized(t *testing.T) {
 	}
 
 	tx := s.BeginSnapshot(0)
-	handled, ec := tx.RecycleObject(obj)
-	if !handled || ec != types.E_NONE {
-		t.Fatalf("RecycleObject handled=%v ec=%v", handled, ec)
-	}
+	mustOK(t, tx.RecycleObject(obj, nil))
 	if tx.liveMutated {
 		t.Fatalf("recycle marked liveMutated — took the coarse path")
 	}
@@ -104,10 +101,7 @@ func TestTxnCreateThenRecycleSameTxn(t *testing.T) {
 	if ec != types.E_NONE {
 		t.Fatalf("create: %v", ec)
 	}
-	handled, ec := tx.RecycleObject(o)
-	if !handled || ec != types.E_NONE {
-		t.Fatalf("recycle handled=%v ec=%v", handled, ec)
-	}
+	mustOK(t, tx.RecycleObject(o, nil))
 	if tx.liveMutated {
 		t.Fatalf("create+recycle marked liveMutated — took the coarse path")
 	}

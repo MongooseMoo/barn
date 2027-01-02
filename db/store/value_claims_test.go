@@ -217,10 +217,7 @@ func TestSharedMemoDuringObjectChurn(t *testing.T) {
 		mustOK(t, ec)
 		middle := s.BeginSnapshot(0)
 		writer := s.BeginSnapshot(0)
-		handled, ec := writer.RecycleObject(id)
-		if !handled || ec != types.E_NONE {
-			t.Fatalf("recycle = %v %v", handled, ec)
-		}
+		mustOK(t, writer.RecycleObject(id, nil))
 		mustCommit(t, writer)
 		writer.Release()
 		for _, tx := range []*StoreTxn{middle, before} {

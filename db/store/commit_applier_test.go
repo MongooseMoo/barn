@@ -210,10 +210,7 @@ func TestCommitRoutesPublishSameState(t *testing.T) {
 		{
 			name: "recycle",
 			stage: func(t *testing.T, tx *StoreTxn, _ []types.ObjID) []types.ObjID {
-				handled, ec := tx.RecycleObject(4)
-				if !handled || ec != types.E_NONE {
-					t.Fatalf("recycle handled=%v ec=%v", handled, ec)
-				}
+				mustOK(t, tx.RecycleObject(4, nil))
 				return nil
 			},
 		},

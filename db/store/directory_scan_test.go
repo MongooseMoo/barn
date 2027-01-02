@@ -43,7 +43,7 @@ func TestDirectoryScansMatchTheTransactionsObjects(t *testing.T) {
 			case 1:
 				tx.SetObjectOwner(id, types.ObjID(rng.IntN(3)))
 			case 2:
-				tx.RecycleObject(id)
+				tx.RecycleObject(id, nil)
 			case 3:
 				if _, code := tx.CreateObject(nil, types.ObjID(rng.IntN(3))); code != types.E_NONE {
 					t.Fatal(code)
@@ -126,8 +126,8 @@ func TestDirectoryScanConflicts(t *testing.T) {
 		{"create match", create(1, "thing 1"), "owned named"},
 		{"create other", create(2, "elsewhere"), ""},
 		// #1 is owned by #1 and named Thing 1.
-		{"recycle match", func(tx *StoreTxn) types.ErrorCode { _, code := tx.RecycleObject(1); return code }, "owned named recycled"},
-		{"recycle other", func(tx *StoreTxn) types.ErrorCode { _, code := tx.RecycleObject(2); return code }, "recycled"},
+		{"recycle match", func(tx *StoreTxn) types.ErrorCode { code := tx.RecycleObject(1, nil); return code }, "owned named recycled"},
+		{"recycle other", func(tx *StoreTxn) types.ErrorCode { code := tx.RecycleObject(2, nil); return code }, "recycled"},
 		{"rename away", func(tx *StoreTxn) types.ErrorCode { return tx.SetObjectName(1, "gone") }, "named"},
 		{"rename to match", func(tx *StoreTxn) types.ErrorCode { return tx.SetObjectName(2, "THING 1") }, "named"},
 		{"rename within match", func(tx *StoreTxn) types.ErrorCode { return tx.SetObjectName(1, "another thing 1") }, ""},

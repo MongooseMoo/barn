@@ -51,7 +51,7 @@ func TestStagedParentChangeAgainstAnotherCommit(t *testing.T) {
 			_, code := tx.CreateObject([]types.ObjID{2}, 0)
 			return code
 		}, true},
-		{"new parent recycled", func(tx *StoreTxn) types.ErrorCode { _, code := tx.RecycleObject(3); return code }, true},
+		{"new parent recycled", func(tx *StoreTxn) types.ErrorCode { code := tx.RecycleObject(3, nil); return code }, true},
 		{"value set on the object", func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(1, "a", types.NewInt(9)) }, true},
 		{"value set on a descendant", func(tx *StoreTxn) types.ErrorCode { return tx.SetPropertyValue(2, "b", types.NewInt(9)) }, true},
 		// The new slots copy owners and permissions from the new parent, and a

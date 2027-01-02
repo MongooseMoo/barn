@@ -468,10 +468,6 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		if errCode != types.E_NONE {
 			return types.Err(types.E_INVARG)
 		}
-		// Its children lose their overrides of the properties it defines.
-		for _, child := range request.OldChildren {
-			store.VisitSubtreeFinalizableValues(child, ctx.ReleaseFinalizable)
-		}
 	}
 
 	for _, contentID := range oldContents {
@@ -503,115 +499,36 @@ func FinishRecycleLifecycle(ctx *Execution, request RecycleLifecycleRequest, hoo
 		}
 	}
 
-	// Recycle: decentralized for a SIMPLE, non-player object in a not-yet-live-mutated
-	// task (the common create;recycle build shape); otherwise the coarse store.Recycle,
-	// which reparents children and boots player connections. The anon cascade above
-	// sets liveMutated when it fires, so objects holding anon refs correctly go coarse.
-	isPlayer, _ := hasObjectFlagForRead(ctx, objID, dbstore.FlagUser)
-	isAnon, _ := objectIsAnonymousForRead(ctx, objID)
-	decentralized := false
 	tx = readTxn(ctx) // an exitfunc hook above may have crossed the boundary and renewed the transaction
-	if !ctx.LiveStoreMutated && !isPlayer && !isAnon {
-		// Anonymous objects live out-of-band with no numbered slot, so the decentralized
-		// committer (which publishes into numbered slots) can't tombstone one — they stay
-		// coarse. Players stay coarse too (the connection boot is an irreversible side
-		// effect that must not run on a staged, retryable recycle).
-		handled, ec := tx.RecycleObject(objID)
-		if ec != types.E_NONE {
-			return types.Err(ec)
-		}
-		decentralized = handled
-	}
-	if decentralized {
-		// Staged tombstone; invalidate the verb cache. No player boot (non-player), no
-		// ForgetObject — the reads RecycleObject recorded are the conflict guard against
-		// a concurrent move-into/create-under the dying object.
-		store.NoteVerbCacheClear()
-	} else {
-		// Coarse recycle reads/reparents through the LIVE store, so flush any topology this
-		// task staged decentrally first (e.g. a just-created child of the object being
-		// recycled) — otherwise store.Recycle cannot see it. Mirrors the coarse create path.
+	if request.Object.IsAnonymous() {
 		if res, ok := beforeCoarse(ctx, "recycle"); !ok {
 			return res
 		}
 		tx = readTxn(ctx)
-		children, errCode := tx.Children(objID)
-		if errCode != types.E_NONE {
-			// The hook may already have recycled the target. Report the same
-			// error as the live recycle below for an invalid object.
-			return types.Err(types.E_INVARG)
-		}
-		anonymousChildren, errCode := tx.AnonymousChildren(objID)
-		if errCode != types.E_NONE {
-			return types.Err(types.E_INVARG)
-		}
-		children = append(children, anonymousChildren...)
-		if tx.RecycleMayConflict(children) {
-			// Toast gives the children their new parents one at a time and stops
-			// at the first it cannot, leaving the object valid (bf_recycle,
-			// objects.cc).
-			for _, child := range children {
-				parents := tx.ParentsAfterRecycle(child, objID)
-				conflict, errCode := tx.HasDuplicatePropertyInAncestry(parents)
-				if errCode == types.E_NONE && conflict {
-					errCode = types.E_INVARG
-				}
-				if errCode == types.E_NONE {
-					errCode = tx.ChangeParents(child, parents, ctx.ReleaseFinalizable)
-				}
-				if errCode != types.E_NONE {
-					return types.Err(errCode)
-				}
-			}
-			// The live recycle must find the children under their new parents.
-			if errCode := flushStagedBeforeCoarse(ctx); errCode != types.E_NONE {
-				return types.Err(errCode)
-			}
-			tx = readTxn(ctx)
-			children, anonymousChildren = nil, nil
-		}
-		if err := tx.RecycleLiveObject(objID); err != nil {
+		if err := store.Recycle(objID); err != nil {
 			return types.Err(types.E_INVARG)
 		}
 		markLiveStoreMutated(ctx)
 		tx.ForgetObject(objID)
-		adoptIDs := append([]types.ObjID{}, oldParents...)
-		adoptIDs = append(adoptIDs, children...)
-		adoptIDs = append(adoptIDs, oldContents...)
-		if oldLocation != types.ObjNothing {
-			adoptIDs = append(adoptIDs, oldLocation)
-		}
-		liveAdoptIDs := adoptIDs[:0]
-		for _, id := range adoptIDs {
-			if store.DirectTxn().Valid(id) {
-				liveAdoptIDs = append(liveAdoptIDs, id)
+		for _, parent := range oldParents {
+			if !store.DirectTxn().Valid(parent) {
+				continue
 			}
-		}
-		if errCode := tx.AdoptLiveRelationships(liveAdoptIDs...); errCode != types.E_NONE {
-			return types.Err(errCode)
-		}
-		for _, child := range anonymousChildren {
-			if store.DirectTxn().Valid(child) {
-				if errCode := tx.AdoptLiveVerbs(child); errCode != types.E_NONE {
-					return types.Err(errCode)
-				}
-			}
-		}
-		for _, child := range children {
-			parents, errCode := tx.Parents(child)
-			if errCode != types.E_NONE {
-				continue // Live recycle skips invalid children.
-			}
-			// Recycle replaces the link to the recycled object with links to its
-			// parents. All remaining ancestors were already present, so replay
-			// staged writes to the inherited slots the live reseed kept.
-			if errCode := tx.ReseedInheritedProperties(child, parents); errCode != types.E_NONE {
+			if errCode := tx.AdoptLiveRelationships(parent); errCode != types.E_NONE {
 				return types.Err(errCode)
 			}
 		}
-		closeRecycledConnection(ctx, objID)
-		store.NoteVerbCacheClear()
+	} else {
+		isPlayer, _ := hasObjectFlagForRead(ctx, objID, dbstore.FlagUser)
+		if tx.RecycleObject(objID, ctx.ReleaseFinalizable) != types.E_NONE {
+			// The recycle hook may already have recycled the object.
+			return types.Err(types.E_INVARG)
+		}
+		if isPlayer {
+			closeRecycledConnection(ctx, objID)
+		}
 	}
+	store.NoteVerbCacheClear()
 	if result, ok := fixupRecycledOwner(ctx, objID); !ok {
 		return result
 	}

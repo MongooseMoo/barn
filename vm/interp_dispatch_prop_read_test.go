@@ -351,7 +351,7 @@ func TestPropertyReadRecordsObjectExistence(t *testing.T) {
 			}
 
 			other := store.BeginSnapshot(0)
-			if _, ec := other.RecycleObject(1); ec != types.E_NONE {
+			if ec := other.RecycleObject(1, nil); ec != types.E_NONE {
 				t.Fatalf("RecycleObject: %v", ec)
 			}
 			if ec := other.Commit(); ec != types.E_NONE {

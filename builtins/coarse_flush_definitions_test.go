@@ -43,8 +43,8 @@ func TestRecreateAfterStagedRecycleProtectsWaifSlots(t *testing.T) {
 			ctx.StoreTxn.Release()
 			ctx.StoreTxn = store.BeginSnapshot(0)
 			defer func() { ctx.StoreTxn.Release() }()
-			if handled, ec := ctx.StoreTxn.RecycleObject(1); !handled || ec != types.E_NONE {
-				t.Fatal(handled, ec)
+			if ec := ctx.StoreTxn.RecycleObject(1, nil); ec != types.E_NONE {
+				t.Fatal(ec)
 			}
 			w := types.NewWaif(tc.class, tc.owner)
 			store.RegisterWaif(tc.class, w)
@@ -64,8 +64,8 @@ func TestRecreateAfterStagedRecycleMarksLiveMutationBeforeMove(t *testing.T) {
 	ctx.StoreTxn.Release()
 	ctx.StoreTxn = store.BeginSnapshot(0)
 	defer func() { ctx.StoreTxn.Release() }()
-	if handled, ec := ctx.StoreTxn.RecycleObject(1); !handled || ec != types.E_NONE {
-		t.Fatal(handled, ec)
+	if ec := ctx.StoreTxn.RecycleObject(1, nil); ec != types.E_NONE {
+		t.Fatal(ec)
 	}
 
 	obj, destination := types.NewObj(1), types.NewObj(0)

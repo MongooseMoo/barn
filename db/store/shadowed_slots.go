@@ -352,9 +352,8 @@ func (a movedAncestry) rekey(id types.ObjID, key string) (string, bool) {
 // relayout orders the slots of one name in obj, which were slots, by obj's new
 // ancestry: the slot of a definition obj keeps, and a clear slot for a new one
 // (Toast relayout_properties, db_properties.cc). gained is what a clear slot
-// copies its permissions from. It reports whether a value that may hold a
-// reference went away.
-func (a movedAncestry) relayout(obj *Object, key string, slots []Property, gained Property, ts uint64) bool {
+// copies its permissions from.
+func (a movedAncestry) relayout(obj *Object, key string, slots []Property, gained Property, ts uint64) {
 	before, after := a.definers(obj.id, key, true), a.definers(obj.id, key, false)
 	next := make([]Property, 0, len(after))
 	for _, definer := range after {
@@ -364,12 +363,5 @@ func (a movedAncestry) relayout(obj *Object, key string, slots []Property, gaine
 			next = append(next, inheritedSlot(gained, obj.owner))
 		}
 	}
-	dropped := false
-	for rank, slot := range slots {
-		if slot.value.MayHoldFinalizable() && (rank >= len(before) || !slices.Contains(after, before[rank])) {
-			dropped = true
-		}
-	}
 	obj.properties.putNamed(key, next, ts)
-	return dropped
 }

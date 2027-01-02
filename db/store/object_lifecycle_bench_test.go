@@ -135,8 +135,8 @@ func BenchmarkObjectLifecycle(b *testing.B) {
 							}
 							tx := s.BeginSnapshot(0)
 							defer tx.Release()
-							if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
-								b.Fatalf("recycle: handled=%t error=%v", handled, ec)
+							if ec := tx.RecycleObject(id, nil); ec != types.E_NONE {
+								b.Fatalf("recycle: %v", ec)
 							}
 							if ec := tx.Commit(); ec != types.E_NONE {
 								b.Fatal(ec)

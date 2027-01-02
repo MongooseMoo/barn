@@ -125,8 +125,8 @@ func TestRecycledSelectionStagedTopology(t *testing.T) {
 		t.Fatal(ec)
 	}
 	expectNextSlot(t, tx, id, types.ObjNothing)
-	if handled, ec := tx.RecycleObject(id); !handled || ec != types.E_NONE {
-		t.Fatal(handled, ec)
+	if ec := tx.RecycleObject(id, nil); ec != types.E_NONE {
+		t.Fatal(ec)
 	}
 	expectNextSlot(t, tx, id, id)
 	if ec := tx.Commit(); ec != types.E_NONE {
