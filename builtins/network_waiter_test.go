@@ -258,8 +258,8 @@ func TestHTTPWakeClearsConsumedBackingSlots(t *testing.T) {
 				var wantBuffer []byte
 				if kind == "invalid input" {
 					state.invalidCount = 1
-					state.buffer = []byte("partial")
-					wantBuffer = []byte("partial")
+					state.buffer = []byte("GET /partial")
+					wantBuffer = []byte("GET /partial")
 				} else if survivors {
 					wantBuffer = []byte("GET /unfinished")
 					state.buffer = append(state.buffer, wantBuffer...)

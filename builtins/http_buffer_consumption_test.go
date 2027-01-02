@@ -89,7 +89,7 @@ func TestHTTPBufferedDrainsPreserveMessagesAndIncompleteTail(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/queued=%v", kind, queued), func(t *testing.T) {
 				session := httpBufferSession()
 				input := httpBufferFixture(kind, 5, "body")
-				tail := []byte("unfinished")
+				tail := []byte("H") // Prefix of both HEAD and HTTP/.
 				state := &httpHeldInput{buffer: append(input, tail...)}
 				session.runtime.heldHTTPInput.byPlayer[7] = state
 				var wants []types.Value
@@ -302,7 +302,7 @@ func BenchmarkHTTPBufferDrain(b *testing.B) {
 					var tail []byte
 					if count == 0 {
 						messages, body = 1, strings.Repeat("a", 128<<10)
-						tail = []byte("partial")
+						tail = []byte("H")
 					}
 					fixture := append(httpBufferFixture(kind, messages, body), tail...)
 					waiters := make([]httpReadWaiter, messages)

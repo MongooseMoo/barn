@@ -768,6 +768,18 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 			if len(data) > httpMaxHeaderSize {
 				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersOverflow}
 			}
+			partial := bytes.TrimSuffix(data[p.pos:], []byte{'\r'})
+			if len(partial) > 0 && partial[0] != ' ' && partial[0] != '\t' {
+				name, _, colon := bytes.Cut(partial, []byte{':'})
+				if colon && len(name) == 0 {
+					return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
+				}
+				for _, b := range name {
+					if b != ' ' && !isHTTPTokenByte(b) {
+						return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
+					}
+				}
+			}
 			return httpHeaderParseResult{state: httpHeadersIncomplete}
 		}
 		if next > httpMaxHeaderSize {
@@ -955,6 +967,57 @@ func parseHTTPVersion(version []byte) bool {
 	return true
 }
 
+// A read may be split anywhere, including inside HTTP/ or between CR and
+// LF. Reject a prefix only once no continuation can complete the line.
+func httpStartPrefixError(kind string, data []byte) string {
+	line := bytes.TrimSuffix(bytes.TrimLeft(data, "\r\n"), []byte{'\r'})
+	if kind == "request" {
+		method, rest, space := bytes.Cut(line, []byte{' '})
+		if !validHTTPMethod(method, !space) {
+			return "INVALID_METHOD"
+		}
+		uri, version, space := bytes.Cut(bytes.TrimLeft(rest, " "), []byte{' '})
+		if len(uri) != 0 && !isValidHTTPRequestURI(uri) {
+			return "INVALID_PATH"
+		}
+		if !space {
+			return ""
+		}
+		line = bytes.TrimLeft(version, " ")
+	}
+	const prefix = "HTTP/"
+	if !bytes.HasPrefix([]byte(prefix), line[:min(len(line), len(prefix))]) {
+		return "INVALID_CONSTANT"
+	}
+	if len(line) <= len(prefix) {
+		return ""
+	}
+	version, rest, space := bytes.Cut(line[len(prefix):], []byte{' '})
+	major, minor, dot := bytes.Cut(version, []byte{'.'})
+	if len(major) == 0 || major[0] == '0' || len(major) > 3 || len(minor) > 3 {
+		return "INVALID_VERSION"
+	}
+	for _, part := range [][]byte{major, minor} {
+		for _, b := range part {
+			if b < '0' || b > '9' {
+				return "INVALID_VERSION"
+			}
+		}
+	}
+	if space && (!dot || len(minor) == 0 || kind == "request") {
+		return "INVALID_VERSION"
+	}
+	if space {
+		status, _, _ := bytes.Cut(bytes.TrimLeft(rest, " "), []byte{' '})
+		for i, b := range status {
+			if i >= 3 || b < '0' || b > '9' {
+				return "INVALID_STATUS"
+			}
+		}
+	}
+	return ""
+}
+
 func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 	if kind == "request" {
 		parts := bytes.Fields(line)
@@ -1013,6 +1076,9 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		if !ok {
 			if len(data) > httpMaxHeaderSize {
 				return newHTTPErrorValue("HEADER_OVERFLOW"), len(data), true
+			}
+			if code := httpStartPrefixError(kind, data); code != "" {
+				return newHTTPErrorValue(code), len(data), true
 			}
 			return types.None, 0, false
 		}
