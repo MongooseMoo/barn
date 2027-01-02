@@ -82,6 +82,16 @@ func IsSupportedProtocol(protocol Protocol) bool {
 
 // Validate checks the transport-independent constraints of a listener spec.
 func (spec Spec) Validate() error {
+	return spec.validate(true)
+}
+
+// ValidateRuntime permits listen() to defer the TLS key pair check until
+// the client handshake. Startup listeners still need both paths.
+func (spec Spec) ValidateRuntime() error {
+	return spec.validate(false)
+}
+
+func (spec Spec) validate(startup bool) error {
 	protocol := NormalizeProtocol(spec.Protocol)
 	if !IsSupportedProtocol(protocol) {
 		return fmt.Errorf("unsupported listener protocol %q", protocol)
@@ -115,7 +125,7 @@ func (spec Spec) Validate() error {
 	isTLS := protocol == ProtocolTLS || protocol == ProtocolSecureWebSocket
 	hasCertificate := spec.TLSCertificatePath != ""
 	hasKey := spec.TLSKeyPath != ""
-	if isTLS && (!hasCertificate || !hasKey) {
+	if isTLS && (startup || isWebSocket) && (!hasCertificate || !hasKey) {
 		return fmt.Errorf("%s listener requires certificate and key", protocol)
 	}
 	if !isTLS && (hasCertificate || hasKey) {
