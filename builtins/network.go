@@ -746,6 +746,8 @@ type httpHeaderParseResult struct {
 	bodyStart     int
 	contentLength int
 	chunked       bool
+	close         bool
+	keepAlive     bool
 	upgrade       bool
 	state         httpHeaderParseState
 }
@@ -852,6 +854,15 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 			p.result.contentLength = length
 		case "transfer-encoding":
 			p.result.chunked = strings.Contains(strings.ToLower(value), "chunked")
+		case "connection":
+			for token := range strings.SplitSeq(value, ",") {
+				switch strings.ToLower(strings.TrimSpace(token)) {
+				case "close":
+					p.result.close = true
+				case "keep-alive":
+					p.result.keepAlive = true
+				}
+			}
 		}
 	}
 }
@@ -946,6 +957,8 @@ func (p *httpChunkedParser) parse(data []byte) (bodyText string, consumed int, f
 // appends. Replacing or consuming the prefix invalidates its offsets and data.
 type httpMessageParser struct {
 	kind    string
+	eof     bool
+	http10  bool
 	fields  [][2]types.Value
 	headers httpHeaderParser
 	chunks  httpChunkedParser
@@ -1107,6 +1120,7 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 			return newHTTPErrorValue(errCode), next, true
 		}
 		p.fields = fields
+		p.http10 = kind == "response" && bytes.HasPrefix(line, []byte("HTTP/1.0 "))
 		p.headers.pos = next
 		p.headers.result.contentLength = -1
 	}
@@ -1147,14 +1161,21 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		}
 		body = chunkBody
 		consumed = next
-	} else if header.contentLength >= 0 {
-		if maxBodyBytes > 0 && header.contentLength > maxBodyBytes {
+	} else if header.contentLength >= 0 || p.readUntilClose(header) {
+		length := header.contentLength
+		if length < 0 {
+			length = len(data) - header.bodyStart
+			if !p.eof && (maxBodyBytes <= 0 || length <= maxBodyBytes) {
+				return types.None, 0, false
+			}
+		}
+		if maxBodyBytes > 0 && length > maxBodyBytes {
 			return newHTTPErrorValue("CB_body"), len(data), true
 		}
-		if len(data[header.bodyStart:]) < header.contentLength {
+		if len(data[header.bodyStart:]) < length {
 			return types.None, 0, false
 		}
-		consumed = header.bodyStart + header.contentLength
+		consumed = header.bodyStart + length
 		body = EncodeRawToBinary(data[header.bodyStart:consumed])
 		if maxBodyBytes > 0 && len(body) > maxBodyBytes {
 			return newHTTPErrorValue("CB_body"), consumed, true
@@ -1165,6 +1186,15 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		pairs = append(pairs, [2]types.Value{types.NewStr("body"), types.NewStr(body)})
 	}
 	return types.NewMap(pairs), consumed, true
+}
+
+// Toast treats an unframed response on a persistent connection as empty.
+func (p *httpMessageParser) readUntilClose(header httpHeaderParseResult) bool {
+	if p.kind != "response" || !header.close && (!p.http10 || header.keepAlive) {
+		return false
+	}
+	status := p.fields[0][1].Int()
+	return status >= 200 && status != 204 && status != 304
 }
 
 func takeHTTPMessage(state *httpHeldInput, kind string) (types.Value, bool) {
@@ -1420,10 +1450,17 @@ func (r *Session) CloseHeldHTTPInput(player types.ObjID) {
 	delete(stateSet.byPlayer, player)
 	stateSet.mu.Unlock()
 
-	// Toast resumes a read_http() waiter on a closed connection with E_INVARG
-	// (run_ready_tasks, src/tasks.cc:1656-1670); it does not kill it.
-	for _, waiter := range waiters {
+	// Only the front reader owns the partial message. EOF can finish a
+	// close-delimited response, but never a truncated request or framed body.
+	for i, waiter := range waiters {
 		if waiter.task != nil {
+			if i == 0 && waiter.kind == "response" {
+				state.parser.eof = true
+				if value, complete := takeHTTPMessageWithLimit(state, waiter.kind, r.httpMaxBodyBytes()); complete {
+					waiter.task.Resume(value)
+					continue
+				}
+			}
 			waiter.task.Resume(types.NewErr(types.E_INVARG))
 		}
 	}
