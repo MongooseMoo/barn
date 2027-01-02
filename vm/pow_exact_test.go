@@ -36,7 +36,7 @@ func TestDyadicPowerNeighbors(t *testing.T) {
 		fourth := n * n * n * n
 		for _, dir := range []float64{0, math.Inf(1)} {
 			x := math.Nextafter(fourth, dir)
-			if _, ok := exactRootPower(x, 0.25); ok {
+			if base, exp := reduceExactPower(x, 0.25); base != x || exp != 0.25 {
 				t.Errorf("accepted inexact fourth root of %g", x)
 			}
 		}

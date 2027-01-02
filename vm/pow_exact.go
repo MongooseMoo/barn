@@ -4,11 +4,12 @@ import "math"
 
 // A binary fraction is an integer divided by a power of two. Remove each
 // factor of two from the denominator only when the corresponding square
-// root is exact. Thus an exact power uses integer multiplication instead
-// of exp(log(x)*fraction), without snapping nearby values to integers.
-func exactRootPower(x, y float64) (float64, bool) {
-	if !(x > 0 && x <= math.MaxFloat64) || x == 1 || y == math.Trunc(y) || math.IsNaN(y) {
-		return 0, false
+// root is exact. Use the common integer-exponent path when all roots
+// are exact. Leave direct square roots and their reciprocals alone.
+func reduceExactPower(base, exponent float64) (float64, float64) {
+	x, y := base, exponent
+	if y == math.Trunc(y) || math.Abs(y) == 0.5 || math.IsNaN(y) || !(x > 0 && x <= math.MaxFloat64) || x == 1 {
+		return base, exponent
 	}
 	for {
 		// A rounded square can equal x even when its exact value differs.
@@ -21,12 +22,12 @@ func exactRootPower(x, y float64) (float64, bool) {
 		}
 		root := math.Sqrt(m)
 		if math.FMA(root, root, -m) != 0 {
-			return 0, false
+			return base, exponent
 		}
 		x = math.Ldexp(root, e/2)
 		y *= 2
 		if y == math.Trunc(y) {
-			return math.Pow(x, y), true
+			return x, y
 		}
 	}
 }

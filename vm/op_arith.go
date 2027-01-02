@@ -367,6 +367,9 @@ func (vm *VM) executePow() error {
 	if aIsInt && bIsFloat && !vm.promoting() {
 		return newMooError(types.E_TYPE, "invalid operands for ^")
 	}
+	if bIsFloat {
+		af, bf = reduceExactPower(af, bf)
+	}
 
 	if aIsInt && bIsInt {
 		// PROMOTE_NUMBERS: int ^ (negative int) returns a raw float pow
@@ -390,10 +393,7 @@ func (vm *VM) executePow() error {
 		return nil
 	}
 
-	result, exactRoot := exactRootPower(af, bf)
-	if !exactRoot {
-		result = math.Pow(af, bf)
-	}
+	result := math.Pow(af, bf)
 
 	if math.IsNaN(result) || math.IsInf(result, 0) {
 		return newMooError(types.E_FLOAT, "result is NaN or Inf")
