@@ -58,7 +58,13 @@ func compileStockPCRE(pattern string, options uint32) (string, *pcre2.Code, *pcr
 			continue
 		}
 		if class {
-			if c == ']' {
+			// A POSIX named class has its own terminator inside the
+			// surrounding bracket expression. Leave validation to PCRE.
+			if c == '[' && strings.HasPrefix(pattern[i:], "[:") {
+				if n := strings.IndexAny(pattern[i+2:], "[:]"); n >= 0 && strings.HasPrefix(pattern[i+2+n:], ":]") {
+					i += n + 3
+				}
+			} else if c == ']' {
 				class = false
 			}
 			continue
