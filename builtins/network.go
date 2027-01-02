@@ -627,12 +627,12 @@ func isHTTPTokenByte(b byte) bool {
 	}
 }
 
-func isValidHTTPToken(data []byte) bool {
+func isValidHTTPHeaderName(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
 	for _, b := range data {
-		if !isHTTPTokenByte(b) {
+		if b != ' ' && !isHTTPTokenByte(b) {
 			return false
 		}
 	}
@@ -649,6 +649,17 @@ func isValidHTTPRequestURI(data []byte) bool {
 		}
 	}
 	return true
+}
+
+// Request and header lines accept LF as well as CRLF. Chunk framing
+// retains its own strict CRLF requirements.
+func readHTTPLine(data []byte, start int) ([]byte, int, bool) {
+	end := bytes.IndexByte(data[start:], '\n')
+	if end < 0 {
+		return nil, 0, false
+	}
+	end += start
+	return bytes.TrimSuffix(data[start:end], []byte{'\r'}), end + 1, true
 }
 
 func readHTTPCRLFLine(data []byte, start int) ([]byte, int, bool) {
@@ -726,6 +737,7 @@ const (
 	httpHeadersIncomplete httpHeaderParseState = iota
 	httpHeadersComplete
 	httpHeadersInvalid
+	httpLengthInvalid
 	httpHeadersOverflow
 )
 
@@ -763,7 +775,7 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 		return p.result
 	}
 	for {
-		line, next, ok := readHTTPCRLFLine(data, p.pos)
+		line, next, ok := readHTTPLine(data, p.pos)
 		if !ok {
 			if len(data) > httpMaxHeaderSize {
 				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersOverflow}
@@ -816,7 +828,7 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 		}
 
 		colon := bytes.IndexByte(line, ':')
-		if colon <= 0 || !isValidHTTPToken(line[:colon]) {
+		if colon <= 0 || !isValidHTTPHeaderName(line[:colon]) {
 			return httpHeaderParseResult{bodyStart: p.pos, state: httpHeadersInvalid}
 		}
 
@@ -835,7 +847,7 @@ func (p *httpHeaderParser) parse(data []byte) httpHeaderParseResult {
 			length, ok := parseHTTPContentLength(p.result.contentLength, rawValue)
 			if !ok {
 				// Invalid length metadata leaves no reliable boundary in the buffer.
-				return httpHeaderParseResult{bodyStart: len(data), state: httpHeadersInvalid}
+				return httpHeaderParseResult{bodyStart: len(data), state: httpLengthInvalid}
 			}
 			p.result.contentLength = length
 		case "transfer-encoding":
@@ -1021,7 +1033,7 @@ func httpStartPrefixError(kind string, data []byte) string {
 func parseHTTPStartLine(kind string, line []byte) ([][2]types.Value, string) {
 	if kind == "request" {
 		parts := bytes.Fields(line)
-		if (len(parts) != 2 && len(parts) != 3) || !isValidHTTPToken(parts[0]) {
+		if (len(parts) != 2 && len(parts) != 3) || !validHTTPMethod(parts[0], false) {
 			return nil, "INVALID_METHOD"
 		}
 		if !isValidHTTPRequestURI(parts[1]) {
@@ -1072,7 +1084,12 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		*p = httpMessageParser{kind: kind}
 	}
 	if p.fields == nil {
-		line, next, ok := readHTTPCRLFLine(data, 0)
+		start := len(data) - len(bytes.TrimLeft(data, "\r\n"))
+		readLine := readHTTPCRLFLine
+		if kind == "request" {
+			readLine = readHTTPLine
+		}
+		line, next, ok := readLine(data, start)
 		if !ok {
 			if len(data) > httpMaxHeaderSize {
 				return newHTTPErrorValue("HEADER_OVERFLOW"), len(data), true
@@ -1102,6 +1119,8 @@ func (p *httpMessageParser) parseWithLimit(kind string, data []byte, maxBodyByte
 		return newHTTPErrorValue("HEADER_OVERFLOW"), header.bodyStart, true
 	case httpHeadersInvalid:
 		return newHTTPErrorValue("INVALID_HEADER_TOKEN"), header.bodyStart, true
+	case httpLengthInvalid:
+		return newHTTPErrorValue("INVALID_CONTENT_LENGTH"), header.bodyStart, true
 	}
 
 	consumed := header.bodyStart
