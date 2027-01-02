@@ -24,6 +24,10 @@ func TestStockRepeatGrammar(t *testing.T) {
 			t.Errorf("%q: %q", tc.pattern, hit)
 		}
 	}
+	const class = "[[:alpha:]{,2}]"
+	if source, _, err := compileStockPCRE(class, 0); err != nil || source != class {
+		t.Errorf("POSIX class changed: %q, %v", source, err)
+	}
 	_, err := cachedPCREPattern("a{,2}{1, 3}(", true)
 	if e, ok := err.(*pcreCompileError); !ok || e.offset != uint64(len("a{,2}{1, 3}(")) {
 		t.Errorf("original offset: %v", err)
