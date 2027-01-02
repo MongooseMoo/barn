@@ -15,10 +15,43 @@ import (
 // registers outside the failure stack.
 type mooRegisterProgram struct {
 	prog *syntax.Prog
-	// Positive entries identify captures. Negative entries read a
-	// completed register at a synthetic zero-width capture.
+	// Positive entries write captures. Negative entries are synthetic
+	// captures that read registers or test the surrounding text.
 	slots         []int
 	fold, reverse bool
+}
+
+// Go syntax cannot parse lookaround. Give the four assertions emitted
+// by the translator their own instructions without using a MOO register.
+var mooRegisterAssertions = strings.NewReplacer(
+	mooAssertBoundary, "(?P<boundary>)",
+	mooAssertInterior, "(?P<interior>)",
+	mooAssertStart, "(?P<start>)",
+	mooAssertEnd, "(?P<end>)",
+)
+
+const (
+	mooBoundarySlot = -10 - iota // -1 through -9 read backreferences
+	mooInteriorSlot
+	mooStartSlot
+	mooEndSlot
+)
+
+func mooWordAssertion(slot int, text string, pos int) bool {
+	word := func(c byte) bool { return c != '_' && syntax.IsWordChar(rune(c)) }
+	left := pos > 0 && word(text[pos-1])
+	right := pos < len(text) && word(text[pos])
+	switch slot {
+	case mooBoundarySlot:
+		return pos == 0 || pos == len(text) || left != right
+	case mooInteriorSlot:
+		return pos > 0 && pos < len(text) && left != right
+	case mooStartSlot:
+		return !left && right
+	case mooEndSlot:
+		return left && !right
+	}
+	return false
 }
 
 func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram {
@@ -48,8 +81,8 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 		out.WriteString(pattern[last:])
 		pattern = out.String()
 	}
-	tree, err := syntax.Parse(pattern, syntax.Perl)
-	if err != nil || !mooAlternativeWrites(tree) {
+	tree, err := syntax.Parse(mooRegisterAssertions.Replace(pattern), syntax.Perl)
+	if err != nil || !mooAlternativeWrites(tree, false) {
 		return nil
 	}
 	prog, err := syntax.Compile(tree.Simplify())
@@ -63,11 +96,20 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 		if i == 0 {
 			continue
 		}
-		if name != "" {
-			slots[i] = -int(name[3] - '0')
-		} else {
+		switch name {
+		case "":
 			n++
 			slots[i] = n
+		case "boundary":
+			slots[i] = mooBoundarySlot
+		case "interior":
+			slots[i] = mooInteriorSlot
+		case "start":
+			slots[i] = mooStartSlot
+		case "end":
+			slots[i] = mooEndSlot
+		default:
+			slots[i] = -int(name[3] - '0')
 		}
 	}
 	return &mooRegisterProgram{prog, slots, fold, reverse}
@@ -75,12 +117,12 @@ func compileMOORegisters(pattern string, fold, reverse bool) *mooRegisterProgram
 
 // An alternative can leave a register behind only if a non-final
 // branch contains an actual capture.
-func mooAlternativeWrites(tree *syntax.Regexp) bool {
+func mooAlternativeWrites(tree *syntax.Regexp, canFallBack bool) bool {
+	if canFallBack && tree.Op == syntax.OpCapture && tree.Name == "" {
+		return true
+	}
 	for i, sub := range tree.Sub {
-		if tree.Op == syntax.OpAlternate && i+1 < len(tree.Sub) && sub.MaxCap() > 0 {
-			return true
-		}
-		if mooAlternativeWrites(sub) {
+		if mooAlternativeWrites(sub, canFallBack || tree.Op == syntax.OpAlternate && i+1 < len(tree.Sub)) {
 			return true
 		}
 	}
@@ -139,6 +181,12 @@ func (p *mooRegisterProgram) find(text string) ([]int, error) {
 				if slot < 0 {
 					if inst.Arg%2 != 0 {
 						continue
+					}
+					if slot <= mooBoundarySlot {
+						if mooWordAssertion(slot, text, pos) {
+							continue
+						}
+						break
 					}
 					i := -2 * slot
 					if loc[i] >= 0 && loc[i+1] >= loc[i] {

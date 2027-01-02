@@ -19,6 +19,8 @@ func TestRegisterFallback(t *testing.T) {
 		{"aabaab", "%(%(a%|b%)%2%|b%)*", 1, 6, 6},
 		{"ab", "%(%(a%)c%|ab%)", 1, 2, 1},
 		{"aba", "%(%(a%)c%|ab%)%2", 1, 3, 1},
+		{"aba", "%<%(%(a%)c%|ab%)%2", 1, 3, 1},
+		{"ab", "%(%(a%)c%|ab%)%>", 1, 2, 1},
 		{"ab", "%(%(a%)c%|ab%)%2", 0, 0, 0},
 	} {
 		got := builtinMatch(ctx, []types.Value{types.NewStr(tc.subject), types.NewStr(tc.pattern)})
