@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/MongooseMoo/barn/types"
 )
@@ -320,6 +321,95 @@ func (tx *StoreTxn) walkVerb(key verbResolveKey) (*Verb, types.ObjID, []verbWalk
 		return found, definer, nil
 	}
 	return found, definer, sc.steps
+}
+
+// VerbSearch records what FindVerbInAncestry searches read, so that another
+// transaction can tell whether they would find the same verb in it.
+type VerbSearch struct {
+	steps   []verbSearchStep
+	definer types.ObjID
+	index   int // position in definer's verb list
+}
+
+// verbSearchStep is an object a search visited. A search depends on the
+// object's verb list and parents, and verbVersion moves when either changes.
+type verbSearchStep struct {
+	id      types.ObjID
+	version uint64 // absentObjectRead when there was no valid object
+}
+
+func (search *VerbSearch) visit(id types.ObjID, version uint64) {
+	if search == nil {
+		return
+	}
+	if search.steps == nil {
+		search.steps = make([]verbSearchStep, 0, 16)
+	}
+	search.steps = append(search.steps, verbSearchStep{id: id, version: version})
+}
+
+// Repeats reports whether search finds the same verb in tx. If it does, tx
+// depends on everything the search read, as if it had searched itself. If not,
+// tx depends on nothing new.
+func (tx *StoreTxn) Repeats(search *VerbSearch) bool {
+	for _, step := range search.steps {
+		version := absentObjectRead
+		if obj := tx.object(step.id); validLiveObject(obj) {
+			version = obj.verbVersion
+		}
+		if version != step.version {
+			return false
+		}
+	}
+	for _, step := range search.steps {
+		if obj := tx.object(step.id); step.version == absentObjectRead {
+			tx.markResolutionAbsence(step.id, obj)
+		} else {
+			tx.markVerbScan(step.id, obj)
+		}
+	}
+	tx.markVerbRead(search.definer, tx.object(search.definer).verbList[search.index])
+	return true
+}
+
+// FindVerbInAncestry returns the first verb match accepts, searching objID and
+// then its ancestors depth-first in parent-list order. It checks each object's
+// verbs in definition order. The transaction depends on every verb list and
+// parent list the search visits. A search that is not nil records the visits;
+// consecutive calls can share one until a verb is found.
+func (tx *StoreTxn) FindVerbInAncestry(objID types.ObjID, search *VerbSearch, match func(VerbView) bool) (VerbCandidate, bool) {
+	var visitedBuf, stackBuf [8]types.ObjID
+	visited := visitedBuf[:0]
+	stack := append(stackBuf[:0], objID)
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		current := stack[last]
+		stack = stack[:last]
+		if current < 0 || slices.Contains(visited, current) {
+			continue
+		}
+		visited = append(visited, current)
+
+		obj := tx.object(current)
+		if !validLiveObject(obj) {
+			tx.markResolutionAbsence(current, obj)
+			search.visit(current, absentObjectRead)
+			continue
+		}
+		tx.markVerbScan(current, obj)
+		search.visit(current, obj.verbVersion)
+		for index, verb := range obj.verbList {
+			if view := verb.View(); match(view) {
+				tx.markVerbRead(current, verb)
+				if search != nil {
+					search.definer, search.index = current, index
+				}
+				return VerbCandidate{Definer: current, Verb: view}, true
+			}
+		}
+		stack = pushVerbParents(stack, obj.parents)
+	}
+	return VerbCandidate{}, false
 }
 
 // FindVerbOnObject finds a verb by name on objID itself only, WITHOUT searching

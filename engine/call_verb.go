@@ -350,8 +350,32 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	// caller's sweep barrier.
 	trace.VerbCall(objID, verbName, len(args), player, player)
 
+	ctx := task.NewContext()
+	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
+	defer gate.drop()
+	if attempt > 0 && ownsGate {
+		// Taken before the snapshot, so nothing this attempt reads can be stale.
+		gateWait, err := gate.acquire(s.ctx, s.store, gateCauseRetryBudget, "", gateTicksAtLaunch)
+		if err != nil {
+			return types.Err(types.E_INTRPT), false
+		}
+		if scope != nil {
+			scope.Waited(gateWait)
+		}
+	}
+	startTxn := s.store.BeginRuntimeSnapshot(false)
+	ctx.StoreTxn = startTxn
+	if gate.held() {
+		gate.bind(startTxn)
+	}
+	defer func() {
+		ctx.StoreTxn.ReturnCreatedIDs()
+		ctx.StoreTxn = s.store.DirectTxn()
+		startTxn.ReturnSliceSnapshot()
+	}()
+
 	// Look up the verb to get its owner for programmer permissions
-	verb, defObjID, err := s.store.DirectTxn().FindCallableVerb(objID, verbName)
+	verb, defObjID, err := startTxn.FindCallableVerb(objID, verbName)
 	if err != nil {
 		// Verb not found
 		result := types.Result{
@@ -382,7 +406,7 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 
 	thisVal := types.NewObj(objID)
 	frameThisValue := types.None
-	if isAnonymous, errCode := s.store.DirectTxn().ObjectIsAnonymous(objID); errCode == types.E_NONE && isAnonymous {
+	if isAnonymous, errCode := startTxn.ObjectIsAnonymous(objID); errCode == types.E_NONE && isAnonymous {
 		anon := types.NewAnon(objID)
 		thisVal = anon
 		frameThisValue = anon
@@ -392,7 +416,6 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 		frameThisValue = receiver
 	}
 
-	ctx := task.NewContext()
 	ctx.Player = player
 	ctx.Programmer = verb.Owner // Programmer is verb owner, not player
 	ctx.ThisObj = objID
@@ -400,28 +423,6 @@ func (s *Runtime) callVerbAttempt(receiver types.Value, verbName string, args []
 	ctx.Verb = verbName
 	ctx.ServerInitiated = true // Mark as server-initiated
 	ctx.Store = s.store
-	gate := sliceGate{holds: &s.gateHolds, key: gateHolderKey{This: objID, Verb: verbName}}
-	defer gate.drop()
-	if attempt > 0 && ownsGate {
-		// Taken before the snapshot, so nothing this attempt reads can be stale.
-		gateWait, err := gate.acquire(s.ctx, s.store, gateCauseRetryBudget, "", gateTicksAtLaunch)
-		if err != nil {
-			return types.Err(types.E_INTRPT), false
-		}
-		if scope != nil {
-			scope.Waited(gateWait)
-		}
-	}
-	startTxn := s.store.BeginRuntimeSnapshot(false)
-	ctx.StoreTxn = startTxn
-	if gate.held() {
-		gate.bind(startTxn)
-	}
-	defer func() {
-		ctx.StoreTxn.ReturnCreatedIDs()
-		ctx.StoreTxn = s.store.DirectTxn()
-		startTxn.ReturnSliceSnapshot()
-	}()
 	ctx.StoreTxn.SetConflictLabel(objID, verbName)
 	ctx.Admission = scope
 	ctx.RuntimeOptions = s.options

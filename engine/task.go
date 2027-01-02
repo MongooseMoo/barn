@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/task"
 	"github.com/MongooseMoo/barn/types"
@@ -16,8 +17,11 @@ import (
 type Task struct {
 	task.State
 	launchVerb verbLaunchMetadata
-	machine    *vm.VM
-	catalog    *TaskManager
+	// resolveVerb finds the verb of a first run again in each attempt's own
+	// transaction (resolveLaunchVerb). Nil runs Program as it is.
+	resolveVerb func(*dbstore.StoreTxn) (command.VerbMatch, bool)
+	machine     *vm.VM
+	catalog     *TaskManager
 	// lease is the key of the task's execution lease once another task has its
 	// number (Runtime.giveUpTaskNumber); zero means the number. errorHook is the
 	// hook the failure of its last run called for. The holder of the lease owns

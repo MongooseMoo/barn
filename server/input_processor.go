@@ -1470,10 +1470,19 @@ func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine
 		return
 	}
 
+	// The task finds its verb again in its own transaction. When another task
+	// removed it in between, the line is matched against the new world.
+	for p.dispatchCommand(worker, conn, player, location, cmd, outputSuffix) {
+	}
+}
+
+// dispatchCommand runs the verb the command matches now. It reports whether
+// that verb was gone when its task began, in which case nothing ran.
+func (p *InputProcessor) dispatchCommand(worker *engine.CommandWorker, conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand, outputSuffix string) (gone bool) {
 	match := command.FindVerb(p.store, player, location, cmd)
 	if match == nil {
 		if p.executeAfterVerbMissIntrinsic(conn, player, cmd, outputSuffix) {
-			return
+			return false
 		}
 
 		usePlayerHuh := false
@@ -1482,22 +1491,25 @@ func (p *InputProcessor) processCommand(input command.InputEvent, worker *engine
 		}
 
 		if huhMatch := command.FindHuhVerb(p.store, player, location, usePlayerHuh); huhMatch != nil {
-			p.executeCommandMatch(worker, conn, player, cmd, huhMatch, outputSuffix)
-			return
+			return p.executeCommandMatch(worker, conn, player, cmd, huhMatch, outputSuffix)
 		}
 		conn.SetLastInputTaskID(0)
 		_ = conn.sendFinalResponse("I couldn't understand that.", outputSuffix, cmd.Diagnostic)
-		return
+		return false
 	}
 
-	p.executeCommandMatch(worker, conn, player, cmd, match, outputSuffix)
+	return p.executeCommandMatch(worker, conn, player, cmd, match, outputSuffix)
 }
 
-func (p *InputProcessor) executeCommandMatch(worker *engine.CommandWorker, conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) {
+func (p *InputProcessor) executeCommandMatch(worker *engine.CommandWorker, conn *Connection, player types.ObjID, cmd *command.ParsedCommand, match *command.VerbMatch, outputSuffix string) (gone bool) {
 	err := worker.ExecuteVerbTaskSyncWithStart(player, match, cmd, outputSuffix, p.commandTaskStarted(conn, cmd.Diagnostic))
+	if errors.Is(err, engine.ErrVerbGone) {
+		return true
+	}
 	if err != nil {
 		_ = conn.sendFinalResponse(err.Error(), outputSuffix, cmd.Diagnostic)
 	}
+	return false
 }
 
 func (p *InputProcessor) executeBeforeDoCommandIntrinsic(conn *Connection, player, location types.ObjID, cmd *command.ParsedCommand) bool {

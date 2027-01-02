@@ -12,6 +12,7 @@ import (
 
 	"github.com/MongooseMoo/barn/builtins"
 	"github.com/MongooseMoo/barn/bytecode"
+	"github.com/MongooseMoo/barn/command"
 	dbstore "github.com/MongooseMoo/barn/db/store"
 	"github.com/MongooseMoo/barn/internal/admission"
 	"github.com/MongooseMoo/barn/task"
@@ -276,6 +277,10 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	t.LoginHook = options.login
 	t.VerbName = verbName
 	t.launchVerb = launchMetadataFor(verb)
+	t.resolveVerb = func(tx *dbstore.StoreTxn) (command.VerbMatch, bool) {
+		verb, definer, err := tx.FindCallableVerb(objID, verbName)
+		return command.VerbMatch{Verb: verb, This: objID, VerbLoc: definer}, err == nil
+	}
 	t.VerbLoc = defObjID
 	t.This = objID
 	t.Caller = types.ObjNothing
@@ -301,6 +306,10 @@ func (s *Runtime) launchServerVerbTask(objID types.ObjID, verbName string, args 
 	// Return this slice's outcome; a worker may already have resumed a
 	// suspended hook and replaced its stored task result.
 	result, err := s.runTaskAdmittedWithContext(t, scope, ownsScope, nil, nil, options.worker.clock())
+	if errors.Is(err, ErrVerbGone) {
+		s.settleTaskResult(t, err)
+		return nil, types.Result{}, fmt.Errorf("find verb %s on #%d: %w", verbName, objID, ErrServerVerbNotFound)
+	}
 	if err == nil || options.login {
 		s.settleTaskResult(t, err)
 	}
