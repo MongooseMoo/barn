@@ -382,8 +382,13 @@ func (v Value) StrAppend(other Value) Value {
 	// changes direction, leave space at both ends to avoid recopying on
 	// every alternating prepend and append.
 	start, capacity := 0, needed
-	leftBuilt := a != nil && a.data != nil
-	rightBuilt := b != nil && b.data != nil
+	// A sibling that already extended this end proves the operand
+	// is a retained prefix or suffix. Give the new branch exact storage
+	// until it in turn grows, just as for a first concatenation.
+	leftBuilt := a != nil && a.data != nil &&
+		(a.watermark == nil || a.watermark.back.Load() == int64(a.start+n))
+	rightBuilt := b != nil && b.data != nil &&
+		(b.watermark == nil || b.watermark.front.Load() == int64(b.start))
 	if leftBuilt || rightBuilt {
 		prepend := rightBuilt && (!leftBuilt || n < len(right))
 		capacity = growStringCap(needed)
