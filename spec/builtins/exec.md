@@ -2,9 +2,8 @@
 
 ## Overview
 
-Functions for executing external processes. Requires exec to be enabled in server configuration.
-
-**IMPORTANT:** exec() is an asynchronous operation that suspends the current task until the external process completes.
+`exec()` runs a program from the server's executables directory. The calling task is suspended
+until the program exits. Starting the server with `--no-outbound` does not disable it.
 
 ---
 
@@ -12,37 +11,25 @@ Functions for executing external processes. Requires exec to be enabled in serve
 
 ### 1.1 exec
 
-**Signature:** `exec(command [, input [, environment]]) → LIST`
+**Signature:** `exec(LIST command [, STR input [, LIST environment]]) → LIST`
 
-**Description:** Executes external command asynchronously and returns output. The task is suspended until the process completes.
+**Description:** Starts a program, suspends the task, and returns the program's exit code and output once it has exited.
 
 **Parameters:**
-- `command`: LIST of strings - first element is program name, rest are arguments
-- `input`: Optional string to send to stdin
-- `environment`: Optional list of strings - environment variables in "KEY=VALUE" format
+- `command`: a list of strings: the program's path (see section 2), then its arguments. The program gets the strings as they are, with no `~XX` decoding and no shell expansion. Its `argv[0]` is the path as given, without the executables directory.
+- `input`: the program's standard input, as a binary string: `~XX` stands for a byte, so a newline is `~0A`. It cannot contain a NUL byte (`~00`). Without it standard input is empty.
+- `environment`: strings of the form `"KEY=VALUE"` (the form is not checked), passed as they are. See section 4.3.
 
-**Returns:** `{exit_code, stdout, stderr}` (when task resumes)
+**Returns:** `{exit_code, stdout, stderr}`. Both outputs are binary strings: a tab, a newline, `~` and every other byte outside printable ASCII appear as `~XX`.
 
-**Examples:**
+**Examples** (`test_io` copies its input to both outputs, `test_args` prints its arguments, `test_with_sleep` prints three lines):
 ```moo
-// Simple command
-result = exec({"ls", "-la"});
-{exit_code, stdout, stderr} = result;
-
-// With input
-result = exec({"cat"}, "Hello, World!");
-// stdout => "Hello, World!"
-
-// With environment variables
-result = exec({"printenv"}, "", {"MY_VAR=test", "DEBUG=1"});
+exec({"test_io"}, "Hello, world!")               // => {0, "Hello, world!", "Hello, world!"}
+exec({"test_args", "one", "two", "three"}, "")   // => {0, "one two three", ""}
+exec({"test_with_sleep"}, "")                    // => {0, "1~0A2~0A3~0A", ""}
 ```
 
-**Errors:**
-- E_INVARG: Invalid command, path, or arguments
-- E_PERM: Not a wizard (exec requires wizard permission)
-- E_TYPE: Command is not a list
-
-**CRITICAL:** The task suspends when exec() is called and resumes when the process completes. Use fork/task_id if you need non-blocking execution.
+**Errors:** see section 3.1.
 
 ---
 
@@ -50,47 +37,34 @@ result = exec({"printenv"}, "", {"MY_VAR=test", "DEBUG=1"});
 
 ### 2.1 Executables Directory
 
-All commands are executed from the server's `executables/` subdirectory. Commands cannot specify absolute paths or traverse outside this directory.
+The program's path is taken below the server's executables directory: `executables/` in the working directory (the compile-time constant `EXEC_SUBDIR`), or the one named by the command-line option `--exec-dir` (`-x`). `PATH` is not searched, so `exec({"ls"})` works only when `executables/ls` exists. The program runs in the server's working directory.
 
-**Example:**
 ```moo
-exec({"test_io"})  // Runs executables/test_io
+exec({"test_io"})             // runs executables/test_io
+exec({"subdir/mycommand"})    // runs executables/subdir/mycommand
 ```
 
 ### 2.2 Path Restrictions
 
-The following path forms are **forbidden** and raise E_INVARG:
+These paths are refused with `E_INVARG "Invalid path"`:
 
-- **Absolute paths:** `/bin/ls`, `\Windows\system32\cmd.exe`, `C:\Program Files\tool.exe`
-- **Parent directory traversal:** `../../../etc/passwd`, `..`
-- **Relative path markers:** `./script.sh`, `foo/../bar`
+- the empty string;
+- a path that starts with `/`;
+- a path that starts with `..`, including a name such as `"..x"`;
+- a path that contains `/.` or `./` anywhere, which also excludes `"dir/.hidden"` and `"name./x"`.
 
-**Valid examples:**
 ```moo
-exec({"mycommand"})           // OK: simple name
-exec({"subdir/mycommand"})    // OK: subdirectory (if allowed)
+exec({"/bin/ls"})             // E_INVARG: starts with "/"
+exec({"./mycommand"})         // E_INVARG: contains "./"
+exec({"../mycommand"})        // E_INVARG: starts with ".."
+exec({"foo/../../bar"})       // E_INVARG: contains "/."
 ```
 
-**Invalid examples:**
-```moo
-exec({"/bin/ls"})             // E_INVARG: absolute path
-exec({"./mycommand"})         // E_INVARG: ./ prefix
-exec({"../mycommand"})        // E_INVARG: parent directory
-exec({"foo/../../bar"})       // E_INVARG: path traversal
-```
+A backslash or a drive letter is part of an ordinary name, `".hidden"` is accepted, and symbolic links are followed, also to files outside the executables directory.
 
 ### 2.3 Permission Requirements
 
-- **Requires wizard permission** - exec() raises E_PERM for non-wizards
-- No exceptions - programmers and regular players cannot use exec()
-
-### 2.4 Additional Security
-
-Servers may implement additional restrictions:
-- Whitelist of allowed programs
-- Resource limits (CPU, memory, execution time)
-- Network access restrictions
-- Filesystem sandboxing
+`exec()` requires a wizard programmer and raises `E_PERM` for anyone else. The check comes after the checks of the arguments and before the file is looked up.
 
 ---
 
@@ -98,30 +72,27 @@ Servers may implement additional restrictions:
 
 ### 3.1 MOO Errors
 
+The checks are made in this order:
+
 | Error | Condition |
 |-------|-----------|
-| E_PERM | Not a wizard |
-| E_INVARG | Invalid command path, arguments, or input |
-| E_TYPE | Command is not a list |
-| E_ARGS | Wrong argument count |
-
-**E_INVARG conditions:**
-- Empty command list
-- Command path is empty string
-- Absolute path (starts with /, \, or drive letter)
-- Path contains parent directory (..)
-- Path contains ./ or path traversal
-- Command file doesn't exist in executables/ directory
-- Input contains invalid binary escape (e.g., ~ZZ)
-- List elements are not all strings
+| E_ARGS | Fewer than 1 or more than 3 arguments |
+| E_TYPE | `command` is not a list, `input` is not a string, or `environment` is not a list |
+| E_INVARG | An element of `command` is not a string, or `command` is empty |
+| E_INVARG `"Invalid path"` | The path is refused (section 2.2); the value is 0 |
+| E_INVARG | An element of `environment` is not a string, or `input` has an invalid `~XX` escape or contains `~00` |
+| E_PERM | The programmer is not a wizard |
+| E_INVARG `"Does not exist"` | There is no such file; the value is 0 |
+| E_INVARG `"Is not a file"` | The path names something other than a regular file, such as a directory; the value is 0 |
+| E_QUOTA | 256 processes are already held (section 5) |
+| E_EXEC | The pipes or the process could not be created, or `input` could not be written (section 4.2) |
 
 ### 3.2 Exit Codes
 
-The first element of the return list is the process exit code:
+The first element of the result is the program's exit status, 0 to 255.
 
-- **0:** Success
-- **Non-zero:** Command-specific error (1-255 typically)
-- **Platform-specific:** May include signal numbers on Unix
+- A program killed by a signal also gives 0: the signal is not reported.
+- A file that exists but cannot be executed is not a MOO error. The result is `{255, "", "execve: Permission denied~0A"}`, or `{255, "", "execve: Exec format error~0A"}` for a script without a `#!` line.
 
 ---
 
@@ -132,27 +103,30 @@ The first element of the return list is the process exit code:
 ```moo
 {code, out, err} = exec({"command", "arg1", "arg2"});
 if (code == 0)
-    process_output(out);
+    notify(player, out);
 else
-    log_error(err);
+    server_log(err);
 endif
 ```
+
+`decode_binary(out)` separates the text from the other bytes.
 
 ### 4.2 Sending Input
 
 ```moo
-// Send data to command via stdin
-input_data = "Hello, World!";
-{code, output, errors} = exec({"process_input"}, input_data);
+{code, output, errors} = exec({"process_input"}, "first line~0Asecond line~0A");
 ```
+
+The server writes the whole input to the program's pipe before it goes on, and never waits for the program to read. Input that does not fit in the pipe (65536 bytes on Linux) raises `E_EXEC`, even if the program reads all of its input. The program has been started by then and is left running with the part that was written.
 
 ### 4.3 Environment Variables
 
 ```moo
-// Set custom environment for the process
-env = {"PATH=/usr/bin:/bin", "DEBUG=1", "LANG=en_US.UTF-8"};
+env = {"DEBUG=1", "LANG=en_US.UTF-8"};
 {code, out, err} = exec({"myprogram"}, "", env);
 ```
+
+The program does not inherit the server's environment. It gets `PATH=/bin:/usr/bin` followed by the strings in `environment`. A `PATH` among those is a second entry after the first: C's `getenv()` finds the first, while `sh` and `bash` use the last.
 
 ### 4.4 Error Checking
 
@@ -167,72 +141,41 @@ return out;
 ### 4.5 Async Execution with Fork
 
 ```moo
-// Run exec in background task
 fork task_id (0)
     {code, out, err} = exec({"long_running_command"});
-    process_results(code, out, err);
+    #0.result = {code, out, err};
 endfork
-// Task continues immediately, exec runs in forked task
+// This task continues at once; the forked task waits for the program.
 ```
 
 ---
 
 ## 5. Resource Limits
 
-ToastStunt implements various resource limits for exec():
+At most 256 processes can be held at once; one more raises `E_QUOTA`. The number is the compile-time constant `EXEC_MAX_PROCESSES`; a `$server_options.exec_max_processes` property has no effect. The process of a killed task keeps its place until some program that `exec()` started exits. `exec()` does not check `queued_task_limit`.
 
-| Limit | Description |
-|-------|-------------|
-| Output size | Maximum stdout/stderr buffer size |
-| Concurrent processes | Maximum simultaneous exec() operations (EXEC_MAX_PROCESSES) |
-
-These limits are server-configurable and may vary by installation.
+The output may be longer than `max_string_concat`, and the program may run for longer than `fg_seconds` and `bg_seconds`.
 
 ---
 
 ## 6. Task Suspension Behavior
 
-When exec() is called:
+- The task is suspended even after `set_thread_mode(0)`. Other tasks run meanwhile, and several tasks can wait for programs at once.
+- The task resumes once the program itself has exited, with the output that has arrived by then. It does not wait for processes the program left behind, and their later output is lost.
+- `kill_task()` kills the waiting task, not the program, which keeps running until it exits by itself.
+- `resume()` raises `E_INVARG`.
+- `queued_tasks()` lists the task with the program's path, such as `"executables/sleep"`, in place of its start time.
+- A checkpoint saves the task as interrupted: after a restart from it, the call raises `E_INTRPT`.
 
-1. **Task suspends immediately** - The calling task enters a suspended state
-2. **Process starts** - External command begins execution
-3. **Server continues** - Other tasks continue running
-4. **Process completes** - When the external process exits, output is captured
-5. **Task resumes** - The suspended task resumes with the result list
-
-**Key points:**
-- The suspension is mandatory - exec() cannot return synchronously
-- There is no time limit: no timer is set, and the task stays suspended until the child exits or the task is killed, however long the child runs
-- Multiple tasks can have exec() calls running concurrently (up to server limit)
-- Task can be killed with kill_task() while process is running
-- resume() cannot force an exec task to resume early (raises E_INVARG)
-- queued_tasks() shows exec tasks in suspended state
-
-**Example:**
 ```moo
-// This suspends the current task
-player:tell("Starting command...");
+notify(player, "Starting command...");
 {code, out, err} = exec({"sleep", "5"});
-player:tell("Command finished!");  // Executes 5 seconds later
+notify(player, "Command finished!");  // 5 seconds later
 ```
 
 ---
 
-## 7. Implementation Notes
+## 7. Server Log and Signals
 
-### 7.1 Toast Implementation
-
-ToastStunt's exec() implementation (src/exec.cc):
-- Uses POSIX fork/exec on Unix, CreateProcess on Windows
-- Maintains process table (EXEC_MAX_PROCESSES slots)
-- Captures stdout/stderr via pipes
-- Handles SIGCHLD on Unix for process completion
-- Validates paths before execution
-- Prepends executables/ directory to command path
-
-### 7.2 Key Functions
-
-- `bf_exec()` - Main builtin function, validates and starts process
-- `exec_complete()` - Signal handler for child process completion
-- `deal_with_child_exit()` - Resumes suspended task with results
-- `exec_waiter_suspender()` - Task suspension mechanism
+- A process that starts is written to the server log as `EXEC: <path> (<pid>)` followed by each environment string in brackets.
+- The program starts with `SIGPIPE` and `SIGFPE` ignored and `SIGCHLD` blocked. A program that writes to a closed pipe therefore gets an error instead of being killed: `yes | head -c 100` in a shell script leaves `"yes: standard output: Broken pipe~0A"` in `stderr`.

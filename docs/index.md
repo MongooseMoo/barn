@@ -14,10 +14,15 @@ running a server and the command-line tools.
 - [Execution tracing](TRACING.md)
 - [Checkpoint recovery](checkpoint-recovery.md)
 - [Builtin capabilities and outbound policy](builtin-descriptors.md)
+- [Barn extensions](barn-extensions.md): WebSocket listeners, vector search and other things ToastStunt does not have
 - [WASM builtins](wasm-builtins.md): adding builtins as WebAssembly components
 - [Going back to ToastStunt](going-back-to-toast.md)
 - [Profile-guided builds](pgo.md)
 - [Bare-metal Barn](bare-metal.md): building for TamaGo and booting under QEMU
+
+## How Barn works
+
+- [Implementation map](go-design.md): which Go package does what, and where Barn differs from ToastStunt on purpose
 
 ## How Barn is checked
 

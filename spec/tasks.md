@@ -2,20 +2,8 @@
 
 ## Overview
 
-MOO uses cooperative multitasking with tick-based resource limits. Tasks are units of execution that can be suspended, resumed, and killed.
-
-## Authority
-
-When in doubt, match Toast behavior. The verified WSL source identity,
-executable, profile, wrapper, and managed command are recorded in
-`../../banteng/docs/reports/toast-oracle-identity-2026-07-14.md`; the managed
-workflow itself is owned by
-`plans/barn-toast-mongoose-convergence-workstreams.md`. In the verified Toast
-source, `src/server.cc` drives the server loop; `src/tasks.cc` owns runnable-task
-selection, task-ID allocation, task queues, persisted tasks, and task builtins;
-`src/include/options.h` defines the compiled foreground and background limits;
-and `src/execute.cc` applies the `$server_options` limit overrides. These paths
-are relative to `/root/src/toaststunt` at the source identity recorded above.
+Tasks run one at a time, under tick and time limits. A task can be suspended,
+resumed and killed.
 
 ---
 
@@ -23,20 +11,22 @@ are relative to `/root/src/toaststunt` at the source identity recorded above.
 
 ### 1.1 Foreground Tasks
 
-Created by player input or by the server's initiative, provided the task has
-never suspended:
-- Higher tick limit (compiled default 60,000)
-- Higher time limit (compiled default 5 seconds)
+A task started by a line of player input, or by the server calling a verb on
+its own, runs in the foreground until it first suspends:
+- Tick limit 60,000 by default
+- Time limit 5 seconds by default
 
 ### 1.2 Background Tasks
 
-Created by `fork` statements, or produced when any task resumes after
-suspension:
-- Lower tick limit (compiled default 30,000)
-- Lower time limit (compiled default 3 seconds)
+A forked task, and any task that has been resumed after a suspension, runs in
+the background:
+- Tick limit 30,000 by default
+- Time limit 3 seconds by default
 
 `$server_options.fg_ticks`, `.bg_ticks`, `.fg_seconds`, and `.bg_seconds`
-override the compiled defaults.
+replace these defaults. They are read each time a run starts or resumes, so a
+change needs no `load_server_options()`. A value that is not an INT is ignored.
+Ticks below 100 act as 100 and seconds below 1 act as 1.
 
 ---
 
@@ -44,14 +34,10 @@ override the compiled defaults.
 
 ### 2.1 States
 
-Toast does not expose a general task-state enum. It has input tasks on
-per-player queues, the currently executing task, a `waiting_tasks` queue for
-forked programs and timed or indefinite suspensions, per-player VMs blocked in
-`read()` or HTTP parsing, and registered external task queues for host work. A
-new server task runs with foreground limits. A fork waits until its start time.
-A suspended VM waits for its wake condition and, when resumed, runs with
-background limits. A task that returns or aborts is removed rather than
-retained in a completed or aborted queue state.
+A forked task waits until its start time. A suspended task waits until it is
+resumed (§6). A task that has returned or was aborted is gone:
+`queued_tasks()` does not list it, and `kill_task()`, `resume()` and
+`task_stack()` raise `E_INVARG` for its ID.
 
 ### 2.2 Lifecycle Diagram
 
@@ -64,12 +50,12 @@ player input or server initiative
        return/abort    suspend/read/host wait
                        |
                        v
-              waiting suspended VM
+                 suspended task
                        |
                        v
               resume with background limits
 
-fork statement -> waiting forked program -> run with background limits
+fork statement -> waiting forked task -> run with background limits
 ```
 
 ---
@@ -78,11 +64,43 @@ fork statement -> waiting forked program -> run with background limits
 
 ### 3.1 Foreground Task
 
-Created when a player command or server-initiated verb call begins:
+Each line of input from a connection is handled by a task of its own. The
+server also starts tasks itself (§10.3). Input lines are handled by kind:
 
-```
-Command parsing → Verb lookup → Task creation → Execution
-```
+- **Out-of-band:** a line starting with `#$#` runs
+  `do_out_of_band_command` on the connection's listener object, before or
+  after login. It never goes to a task waiting in `read()`. A line starting
+  with `#$"` has that prefix removed and is treated as ordinary input. With
+  the `disable-oob` connection option set, lines with either prefix are
+  ordinary input and keep the prefix.
+- **Ordinary input** goes to the task waiting in `read()` or `read_http()` on
+  that connection, if there is one. Otherwise a connection that has not logged
+  in runs the login path ([login.md](login.md)) and a logged-in one runs the
+  command path below.
+
+A line equal to the connection's flush command (default `.flush`,
+`$server_options.default_flush_command`) is not queued: it discards the
+connection's queued input.
+
+Command path:
+
+1. While the connection is in `.program` mode, the line is verb code, and `.`
+   ends it.
+2. Intrinsic commands (`.program`, for programmers only, `PREFIX`,
+   `OUTPUTPREFIX`, `SUFFIX` and `OUTPUTSUFFIX`), where the
+   `intrinsic-commands` option enables them, are handled without calling
+   `do_command`.
+3. `do_command` runs on the listener object. A true return value, a suspension,
+   an error or an abort ends the command.
+4. Otherwise the line is matched against verbs on the player, the player's
+   location, the direct object and the indirect object, in that order.
+5. With no match, `huh` is called on the player's location, or on the player
+   when `$server_options.player_huh` is a nonzero INT. With no `huh` the player is sent
+   `I couldn't understand that.`
+
+`do_command` and the verb or `huh` that follows it share one task ID and one
+task-local value. The connection's output prefix is sent before step 3 and its
+suffix after the first run of the command ends or suspends.
 
 ### 3.2 Fork Statement
 
@@ -97,108 +115,107 @@ endfork
 ```
 
 **Semantics:**
-1. Allocate a nonzero task ID.
-2. For a named fork, bind that ID in the parent's runtime environment.
-3. Copy the resulting runtime environment for the child.
-4. Queue the child for its calculated start time.
-5. Continue the parent without running the child at the fork opcode.
+1. A delay that is neither INT nor FLOAT raises `E_TYPE`, and a negative one
+   raises `E_INVARG`.
+2. Next, at the running programmer's queued-task limit (§5.3), the statement
+   raises `E_QUOTA`.
+3. The new task gets an ID, and a named fork assigns it to the fork variable.
+4. The child gets a copy of the parent's variables, including the fork
+   variable. Later assignments in one task do not change the variables of the
+   other. An anonymous object or WAIF held in a variable is the same one in
+   both tasks.
+5. The parent goes on after `endfork`, and the child runs at its start time.
 
-**Environment copy:** In Toast, `copy_rt_env()` applies `var_ref()` to every
-runtime slot. Observable value updates in one task do not assign a different
-value to the corresponding variable in the other task; values with reference
-identity retain the identity defined by their type. Reference counts and
-copy-on-write are implementation mechanisms, not an additional MOO contract.
+When step 1 or 2 fails, no task is created and the fork variable keeps its old
+value. In a verb without the `d` flag the error is not raised either: the
+parent continues after `endfork`.
 
-**Delay of 0:** Even with `delay = 0`, the forked task is queued and runs on the
-server loop after the current interpreter run returns control. The fork opcode
-does not yield to the child, so the child cannot run before the parent continues
-past that statement. This does not promise that the child is the very next task
-selected. Because the child starts only after the forking slice has ended, it
-observes every write the parent made after the `fork` statement in that slice,
-even when the forking verb's programmer differs from the connected player
-(`fork/fork_timing.yaml::fork_zero_delay_child_observes_rest_of_forking_slice`).
+The child runs the fork body as the same verb activation (`this`, `player`,
+`verb`, programmer, `d` flag), with an empty call stack, an empty task-local
+map and the default thread mode.
 
-**Start time:** The delay, integer or float, is added to the current time as a
-double (`double_to_start_tv`, tasks.cc), so very long delays are honoured
-rather than overflowing: a `fork (10000000000)` or `fork (1.0e10)` task is
-reported by `queued_tasks()` with a start time at least `time() + 9999999990`
-(`fork/fork_timing.yaml::fork_ten_billion_second_*`).
+**Delay of 0:** A `fork (0)` child waits until the parent's current run has
+ended. It therefore sees every write the parent made after the `fork` statement
+in that run, even when the forking verb's programmer differs from the connected
+player (`fork/fork_timing.yaml::fork_zero_delay_child_observes_rest_of_forking_slice`).
+It is not necessarily the next task to run (§11.1).
 
-**Task ID binding:** When using `fork task_id (delay)`, the task_id variable is
-bound synchronously when the fork statement executes, before the parent continues.
-The parent can use the ID immediately after the fork statement.
+**Start time:** The delay is added to the current time, and very long delays are
+honoured: a `fork (10000000000)` or `fork (1.0e10)` task is reported by
+`queued_tasks()` with a start time at least `time() + 9999999990`
+(`fork/fork_timing.yaml::fork_ten_billion_second_*`). A delay that takes the
+start time beyond the signed 64-bit range (about 9.2e18 seconds) gives a start
+time in the past, so the child is due at once.
 
 ### 3.3 Task ID
 
-Every running task has an opaque, nonzero integer ID:
+Every task has a nonzero integer ID:
 
 ```moo
 id = task_id();  // Get current task's ID
 ```
 
-Toast's `new_task_id()` (tasks.cc) draws a nonzero value from its PRNG
-(`RANDOM`, normally `lrand48`, `include/random.h`) into a C `int`, so IDs lie in
-1..2147483647. Task IDs are not a monotonic allocation sequence, and the
-allocator itself does not scan existing tasks for collisions. Saved task IDs
-are read back with `%d` into an `int` (`read_task_queue`).
+IDs are random numbers from 1 to 2147483647, not an increasing sequence. A new
+ID is not checked against the tasks that exist, so two tasks can have the same
+one. A task keeps its ID across suspension and a checkpoint restart.
+
+`kill_task()`, `resume()` and `task_stack()` use only the low 32 bits of their
+ID argument: `kill_task(id + 4294967296)` kills task `id`.
 
 ---
 
 ## 4. Tick System
 
-### 4.1 Purpose
+### 4.1 Running Out
 
-Prevent infinite loops and resource hogging:
-- Selected opcodes consume ticks
-- Task aborted when ticks exhausted
-- Configurable limits
+A task that uses up its ticks or its seconds is aborted (§7.2).
 
 ### 4.2 Tick Costs
 
-Tick cost is an opcode property, not a general cost table for source-level
-operations. In Toast, `COUNT_TICK(op)` charges one tick for every ordinary
-opcode through `OP_G_PUT`; later ordinary opcodes do not charge at dispatch.
-`COUNT_EOP_TICK(eop)` charges one tick for extended opcodes from `EOP_CATCH`
-onward. Both are tested against the budget before the opcode runs (extended
-opcodes since ToastStunt 2.8, fdfa9ae). Consequently, a singleton-list opcode costs one tick while empty-list
-construction and list-tail/append opcodes do not; variable reads cost no tick,
-assignments cost one, and the builtin-call opcode costs one. Storing a caught
-error into a named except variable (`except f (ANY)`) is an ordinary `OP_PUT`,
-so it charges and tests a tick like any assignment; a loop built only from that
-store and extended opcodes still ends with a ticks abort
-(`vm/named_except_tick_budget.yaml`). The complete
-ordering is defined in `src/include/opcode.h` and enforced by `src/execute.cc`.
+Ticks are charged for operations as they run:
 
-### 4.3 Limits
+| Operation | Ticks |
+|-----------|-------|
+| Assigning to a variable | 1 |
+| Testing the condition of an `if`, `elseif` or `while` | 1 |
+| `for` loop | 1 for each element, and 1 to end the loop |
+| `break`, `continue` | 1 |
+| Entering a `try` statement or a catch expression | 1 |
+| Storing the caught error in a named `except` variable | 1 |
+| `fork` | 1 |
+| Reading or assigning a property | 1 |
+| Calling a verb or a builtin | 1 |
+| Reading an element or a range | 1 |
+| Assigning to an element, such as `l[1][1] = 5` | 1 for each index, and 1 for the variable or property |
+| Assigning to a range | 1 |
+| Making a list with at least one element, including an argument list | 1, whatever its length |
+| Scattering assignment | 1, and 1 for each default value used |
+| Arithmetic, comparison, `in`, `&&`, <code>&#124;&#124;</code>, `!`, bitwise and conditional operators | 1 each |
+| Literals, reading a variable, `{}`, making a map, `else`, `return` | 0 |
 
-| Context | Default Ticks | Default Seconds |
-|---------|---------------|-----------------|
-| Foreground | 60,000 | 5 |
-| Background | 30,000 | 3 |
+A loop built only from `try` statements that store the error in a named
+variable still ends with a ticks abort (`vm/named_except_tick_budget.yaml`).
 
-### 4.4 Checking Limits
+The tick that takes the remaining count to zero aborts the task before its
+operation runs, so a limit of N allows N - 1 charged operations.
 
-```moo
-ticks = ticks_left();    // Remaining ticks
-secs = seconds_left();   // Remaining seconds
-```
+### 4.3 Seconds Limit
+
+The seconds limit counts the CPU time the server process uses in user mode, not
+time spent waiting. Builds on macOS, and on Linux systems whose system name
+contains `Microsoft`, count elapsed time instead.
+
+### 4.4 Oversized Results
+
+When a string, list or map result would exceed the configured maximum size, the
+task is aborted as out of seconds (§7.2). With
+`$server_options.max_concat_catchable` true, `E_QUOTA` is raised instead. A
+change to that option takes effect at `load_server_options()`.
 
 ### 4.5 Yielding
 
-```moo
-yin();
-yin(seconds);
-yin(seconds, min_ticks, min_seconds);
-```
-
-**Semantics:**
-- Defaults are `seconds = 0`, `min_ticks = 2000`, and `min_seconds = 2`.
-- Suspend for `seconds` when `ticks_left() < min_ticks` or
-  `seconds_left() < min_seconds`; otherwise return `0` immediately.
-- A supplied negative delay, nonpositive threshold, tick threshold at or above
-  the foreground tick limit, or seconds threshold at or above the foreground
-  seconds limit raises `E_INVARG`.
-- Resumption uses fresh background tick and seconds limits.
+`yin()` suspends the task only when it is low on ticks or seconds; see
+[builtins/tasks.md](builtins/tasks.md) §4.3.
 
 ---
 
@@ -206,46 +223,54 @@ yin(seconds, min_ticks, min_seconds);
 
 ### 5.1 Explicit Suspension
 
-```moo
-suspend();           // Suspend indefinitely
-suspend(seconds);    // Suspend for duration
-```
+`suspend()` is described in [builtins/tasks.md](builtins/tasks.md) §3.1.
 
-**Semantics:**
-- Toast captures the explicit VM, including activation stack, runtime
-  environments, program counters, task ID, and task-local value.
-- With no argument, the task waits indefinitely. With a nonnegative numeric
-  argument, it is queued for that many seconds in the future; a negative delay
-  raises `E_INVARG`.
-- A timed suspension becomes runnable when its wake time arrives. `resume()`
-  can make a suspended task runnable earlier.
-- The wake time is computed like a fork's start time (`double_to_start_tv`), so
+- A suspended task keeps its call stack, variables, task ID and task-local
+  value.
+- The wake time is computed like a fork's start time, so
   `suspend(10000000000)` is scheduled at least `time() + 9999999990`
   (`fork/fork_timing.yaml::suspend_ten_billion_seconds_*`).
-- `suspend(0)` queues the task in `waiting_tasks` behind every entry already due,
-  so a task that forks a zero-delay child and then calls `suspend(0)` resumes
-  only after the child's slice: it observes the child's writes, and a child that
-  ran to its own `suspend()` is listed by `queued_tasks()`
+- `suspend(0)` puts the task behind every task already due, so a task that
+  forks a zero-delay child and then calls `suspend(0)` resumes only after the
+  child's run: it observes the child's writes, and a child that ran to its own
+  `suspend()` is listed by `queued_tasks()`
   (`fork/fork_timing.yaml::suspend_zero_read_only_parent_observes_ready_child`,
   `::suspend_zero_queued_tasks_lists_child_suspended_first`).
 
 ### 5.2 I/O Suspension
 
-Only builtins that explicitly return a Toast suspension package suspend the
-VM. These include `read()` and HTTP request parsing while waiting for input,
-`exec()` while waiting for a child process, extension stdin, and host work run
-through the enabled background-thread path. “Network operation” by itself does
-not imply suspension.
+These builtins also suspend the task:
+
+- `read()` and `read_http()` while waiting for input;
+- `exec()` while waiting for a child process;
+- threaded builtins (`sort`, `all_members`, `curl`, `connection_name_lookup`,
+  `sqlite_query`, `sqlite_execute`, and others in some builds) when the calling
+  activation's thread mode is on; see [builtins/tasks.md](builtins/tasks.md)
+  §4.4.
+
+The task resumes with background limits. `open_network_connection()` does not
+suspend: it blocks the server while it connects.
 
 ### 5.3 Suspension Limits
 
-`check_user_task_limit()` applies the programmer's `queued_task_limit`
-property, falling back to `$server_options.queued_task_limit`. The count covers
-queued background tasks, including both forks and suspended tasks; it is not a
-separate suspended-task limit.
+A programmer's queued-task limit is:
 
-Once a foreground task suspends, Toast resumes it under the background tick and
-seconds limits. The original foreground limits do not survive suspension.
+- the programmer object's `queued_task_limit` property, if it is an INT of at
+  least 0;
+- otherwise `$server_options.queued_task_limit`, default `-1`.
+
+A negative limit means no limit, and 0 refuses every new queued task. Wizards
+are not exempt.
+
+The count is the programmer's queued background tasks: forks and suspended
+tasks, waiting or due. Tasks waiting in `read()`, `read_http()`, `exec()` or a
+background thread are not counted. There is no server-wide total:
+`$server_options.queued_task_limit` is the default for each programmer.
+
+`fork` checks the running programmer; `suspend()` and `yin()` check the
+programmer of the verb that calls them; a threaded builtin checks the
+programmer of the task's root activation. Each raises `E_QUOTA` at the limit.
+`resume()`, `read()`, `read_http()` and `exec()` do not check it.
 
 ---
 
@@ -253,43 +278,23 @@ seconds limits. The original foreground limits do not survive suspension.
 
 ### 6.1 Automatic Resume
 
-Suspended tasks resume when:
-- Delay period expires
-- I/O completes
-- Input received
+A suspended task resumes when:
+- The time given to `suspend()` or `yin()` has passed
+- The child process or background thread it waits for finishes
+- Input it waits for is received, or its connection closes
 
 ### 6.2 Manual Resume
 
-```moo
-resume(task_id);
-resume(task_id, value);
-```
-
-**Semantics** (Toast `do_resume`, tasks.cc):
-- `resume()` reaches exactly two kinds of task:
-  - a task waiting in `suspend()`, which it makes runnable now with `value`,
-    moving it at once to the background queue of the programmer it is
-    checked against (`enqueue_bg_task`). A resumer that then calls
-    `suspend(0)` therefore resumes only after the target's next slice
-    (`fork/fork_timing.yaml::suspend_zero_after_resume_observes_resumed_slice`).
-    A task stays "waiting in `suspend()`" until it actually runs again: one in
-    `suspend(0)`, or one whose timed suspension expired while another task
-    was running, can still be resumed and receives `value`
-    (`fork/fork_timing.yaml::resume_reaches_task_*`);
-  - a task already resumed and waiting in a runnable background queue, whose
-    pending value it replaces, leaving its place in the queue.
-- `value`, defaulting to `0`, becomes the result delivered at the suspension
-  point.
-- Permission: the caller must be a wizard or the programmer of the verb the
-  target is suspended in (the programmer of its top activation,
-  `progr_of_cur_verb`), which need not be the programmer that started the
-  task. For an already-resumed task it is the programmer whose background
-  queue holds it, which is that same programmer at the time of the resume.
-  Otherwise `E_PERM`.
-- Any other ID receives `E_INVARG`: no such task, the current task, a forked
-  task that has not yet started, a task waiting in `read()` or `read_http()`,
-  and a task
-  waiting on `exec()`.
+`resume()` ([builtins/tasks.md](builtins/tasks.md) §3.2) reaches two kinds of
+task:
+- A task waiting in `suspend()`, which it makes runnable at once. A resumer
+  that then calls `suspend(0)` resumes only after the target's next run
+  (`fork/fork_timing.yaml::suspend_zero_after_resume_observes_resumed_slice`).
+  A task still counts as waiting until it runs again: one in `suspend(0)`, or
+  one whose timed suspension expired while another task was running, can be
+  resumed and receives the value (`fork/fork_timing.yaml::resume_reaches_task_*`).
+- A task already resumed that has not run yet. The new value replaces the old
+  one, and the task keeps its place in the queue.
 
 ---
 
@@ -297,129 +302,52 @@ resume(task_id, value);
 
 ### 7.1 Kill Task
 
-```moo
-kill_task(task_id);
-```
-
-**Permissions** (Toast `kill_task`, tasks.cc): the caller must be a wizard or
-the programmer the located task is checked against, which depends on where it
+`kill_task()` ([builtins/tasks.md](builtins/tasks.md) §3.3) may be called by a
+wizard, by the task itself, or by one programmer that depends on where the task
 is:
 - a forked task that has not yet started: the programmer that executed the
   `fork`;
-- a task waiting in `suspend()`: the programmer of the verb it is suspended in
-  (its top activation, `progr_of_cur_verb`), which need not be the programmer
-  that started it;
-- a task waiting in a background queue (resumed or forked, about to run): the
-  programmer whose queue holds it;
+- a task waiting in `suspend()`: the programmer of the verb it is suspended in,
+  which need not be the programmer that started it;
+- a task resumed or forked and about to run: the same programmer as before it
+  was due;
 - a task blocked in `read()` or `read_http()`: the player of the connection
-  it reads from, not the programmer of the verb that called it.
+  it reads from, not the programmer of the verb that called it;
+- a task waiting on `exec()` or a background thread: the programmer of the verb
+  that made the call.
 
-Killing the current task aborts it with `ABORT_KILL`. A located task the
-caller may not kill yields `E_PERM`; an unknown task ID yields `E_INVARG`.
+Killing a task that waits on a background thread does not stop the thread's
+work: its handle stays in `threads()` until the work ends.
 
-### 7.2 Abort Reasons
+### 7.2 Aborts
 
-| Reason | Cause |
-|--------|-------|
-| ABORT_TICKS | Tick limit exceeded |
-| ABORT_SECONDS | Time limit exceeded |
-| ABORT_KILL | Explicit kill_task() |
+| Abort | Cause | Effect |
+|-------|-------|--------|
+| Ticks | Tick limit reached | `#0:handle_task_timeout` with `"ticks"` (§12.1) |
+| Seconds | Time limit reached | `#0:handle_task_timeout` with `"seconds"` (§12.1) |
+| Kill | `kill_task()` | No handler is called and nothing is printed |
 
-Unhandled MOO errors also terminate a task, but they are not an
-`abort_reason` enum value in Toast.
+An abort cannot be caught: no `except`, catch expression or `finally` block of
+the task runs.
 
 ---
 
 ## 8. Task Inspection
 
-### 8.1 Current Task
-
-```moo
-task_id()      // Current task ID
-task_perms()   // Current activation's programmer
-caller_perms() // Calling activation's programmer, or #-1 at the root
-```
-
-### 8.2 Queued Tasks
-
-```moo
-queued_tasks()
-queued_tasks(include_variables)
-queued_tasks(ignored, return_count)
-```
-
-With two arguments and a true `return_count`, this returns the number of tasks
-visible to the caller. Otherwise it returns a list. Wizards see all queues;
-other programmers see their own tasks. A true single argument appends a runtime
-variable map to each entry.
-
-Each ordinary entry has this layout:
-
-```moo
-{task_id, start_time, 0, 30000, programmer, verb_loc, verb_name,
- line, this, bytes, [variables]}
-```
-
-Fields 3 and 4 are obsolete clock fields retained for compatibility; field 4
-is the compiled `DEFAULT_BG_TICKS`, not the active server override. A task
-blocked in `read()` uses `-1` for `start_time`. External task queues may use a
-status string in that field.
-
-### 8.3 Task Stack
-
-```moo
-callers()
-callers(include_line_numbers)
-
-task_stack(task_id)
-task_stack(task_id, include_line_numbers)
-task_stack(task_id, include_line_numbers, include_variables)
-```
-
-`callers()` reports calling activations and excludes the current activation.
-`task_stack()` (execute.cc `bf_task_stack`, tasks.cc `find_suspended_task`)
-finds a task waiting in `suspend()` (including one already resumed and not yet
-run), in `read()` or `read_http()`, or in an external queue such as `exec()`
-or a background thread. It includes the task's current activation and requires
-the caller to be a wizard or the programmer of the verb the task is paused in
-(`progr_of_cur_verb`). Any other ID raises `E_INVARG`, including the current
-task and a forked task that has not yet started
-(`builtins/task_management.yaml`); another programmer receives `E_PERM`.
-
-Each frame has this layout:
-
-```moo
-{this, verb_name, programmer, verb_loc, player, [line_no]}
-```
-
-When `task_stack()` includes variables, the runtime-variable map follows the
-optional line number. A suspended builtin continuation may appear as a frame
-whose object and programmer fields are `#-1` and whose verb name is the builtin
-name.
+`task_id()`, `task_perms()`, `caller_perms()`, `callers()`, `task_stack()`,
+`queued_tasks()` and `queue_info()` are described in
+[builtins/tasks.md](builtins/tasks.md) §1 and §2.
 
 ---
 
 ## 9. Task-Local Storage
 
-### 9.1 Setting Values
+`set_task_local()` and `task_local()` are described in
+[builtins/tasks.md](builtins/tasks.md) §5.
 
-```moo
-set_task_local(value);
-```
-
-### 9.2 Getting Values
-
-```moo
-value = task_local();
-```
-
-### 9.3 Semantics
-
-- Both builtins require wizard permission and raise `E_PERM` otherwise.
-- The value is one arbitrary MOO value, not a keyed store.
-- A new foreground task and a forked child each start with an empty map.
-- The value survives suspension and resumption with the same task.
-- A forked child does not inherit its parent's task-local value.
+- A new foreground task and a forked child each start with an empty map; a
+  child does not inherit its parent's value.
+- The value survives suspension, resumption and a checkpoint restart.
 
 ---
 
@@ -431,54 +359,45 @@ Available in every verb:
 
 | Variable | Description |
 |----------|-------------|
-| `this` | Object verb is on |
-| `player` | Player who initiated |
-| `caller` | Calling object |
-| `verb` | Verb name |
+| `this` | Object the verb was called on |
+| `player` | Player who initiated the task |
+| `caller` | `this` of the calling verb, `#-1` in a server call, the player in a command |
+| `verb` | Name the verb was called by |
 | `args` | Argument list |
+| `argstr`, `dobj`, `dobjstr`, `prepstr`, `iobj`, `iobjstr` | Parsed command values, inherited by called verbs |
 
 ### 10.2 Permission Context
 
-```moo
-task_perms()         // Current activation's programmer
-caller_perms()       // Calling activation's programmer, or #-1 at the root
-set_task_perms(obj)  // Change the current activation's programmer
-```
-
-A non-wizard may set permissions only to the current programmer; a wizard may
-set them to another object. The check is against the running programmer, not
-the connected `player`. The change affects the top activation.
+`set_task_perms()` is described in [builtins/tasks.md](builtins/tasks.md) §1.4.
 
 A verb call or `pass()` refused with `E_MAXREC` at the activation-depth limit
-leaves the calling activation unchanged: `call_verb2` (execute.cc) tests
-`push_activation()` after verb lookup and before it sets the new activation's
-programmer or thread mode. A programmer-owned verb that catches that
-`E_MAXREC` from calling a wizard-owned verb keeps its own `task_perms()`,
+leaves the calling activation unchanged. A programmer-owned verb that catches
+that `E_MAXREC` from calling a wizard-owned verb keeps its own `task_perms()`,
 `caller_perms()`, thread mode, and lack of wizard authority
 (`vm/max_recursion_caller_context.yaml`).
 
 ### 10.3 Server-Initiated and Nested Callback Context
 
-A server callback that starts a new task (`#0:server_started`,
-`checkpoint_started`, `checkpoint_finished`, `do_start_script`,
-`handle_signal`, listener input and connection hooks, deferred recycling, and
-similar) runs through `run_server_task_setting_id` (tasks.cc), which allocates
-a fresh task ID and an empty task-local map. When no callable verb is found
-(absent, or present without the `x` flag) it simulates an empty verb returning
-`0`. `handle_uncaught_error`, `handle_task_timeout` and `handle_lagging_task`
-are instead run by `do_task` (execute.cc) through `do_server_verb_task` after
-the failing or lagging run ends, with `player` set to that run's
-root-activation player. Both paths build the root activation in
-`do_server_program_task` (execute.cc):
-- `this` is the supplied receiver; the programmer is the verb's owner;
-- `player`, `args` and `argstr` are what the dispatch supplies;
+The server calls these verbs in a new task, with a fresh task ID and an empty
+task-local map: `#0:server_started`, `checkpoint_started`,
+`checkpoint_finished`, `do_start_script`, `handle_signal`, the listener input
+and connection hooks, and deferred `recycle`. When no callable verb is found
+(absent, or present without the `x` flag) the server goes on as if the verb had
+returned `0`.
+
+`handle_uncaught_error`, `handle_task_timeout` and `handle_lagging_task` run
+when the failing or lagging run ends, as part of the same task: `task_id()` and
+`task_local()` are those of that run, and `player` is the player of its root
+activation.
+
+In the root activation of every one of these calls:
+- the programmer is the verb's owner;
 - `caller` is `#-1`, so `caller_perms()` is `#-1` and `callers()` is `{}`;
 - `dobj` and `iobj` are `#-1`; `dobjstr`, `iobjstr` and `prepstr` are `""`;
-  `verb` is the supplied name;
+  `verb` is the name in the table below;
 - the task runs with foreground limits and default thread mode.
 
-What the dispatches supply (each row is pinned by the suites cited below, which
-assert every field above):
+The other variables are:
 
 | Callback | `this` | `player` | `args` | `argstr` |
 |---|---|---|---|---|
@@ -489,7 +408,9 @@ assert every field above):
 | `handle_uncaught_error` | `#0` | originating player | `{code, message, value, stack, traceback}` | `""` |
 | `handle_task_timeout` | `#0` | originating player | `{"ticks" or "seconds", stack, traceback}` | `""` |
 | `handle_lagging_task` | `#0` | originating player | `{stack or partial frame, elapsed FLOAT}` | `""` |
-| `do_login_command`, `do_command`, `do_out_of_band_command`, `do_blank_command` | listener object | the connection (negative ID) before login, else the user | input words | the whole input line |
+| `do_login_command`, `do_blank_command` | listener object | the connection (negative ID) | input words | the whole input line |
+| `do_command` | listener object | the user | input words | the whole input line |
+| `do_out_of_band_command` | listener object | the connection (negative ID) before login, else the user | input words | the whole input line |
 | `user_connected`, `user_created`, `user_reconnected`, `user_disconnected`, `user_client_disconnected` | listener object | affected user, or connection ID before login | `{that player}` | `""` |
 | deferred `recycle` of an anonymous object, WAIF `:recycle` | the object | `#-1` | `{}` | `""` |
 
@@ -501,12 +422,14 @@ Sources: `server/server_started_callback_context.yaml`,
 `server/error_callback_context.yaml`, `server/error_handler_outcomes.yaml`,
 `server/lag_callback_context.yaml`, `server/input_callback_context.yaml`,
 `server/connection_callback_context.yaml`,
-`server/deferred_callback_context.yaml`. Further pinned details:
+`server/deferred_callback_context.yaml`.
+
 - `do_start_script` receives a `--start-line` argument as a one-element list
-  and a `--start-script` file as one element per line (blank lines kept); with
-  several options it is called once per option in command-line order, and every
-  call precedes `server_started`. With no callable `do_start_script` the
-  argument is not executed as code.
+  and a `--start-script` file as one element per line (blank lines kept); a
+  repeated option keeps only its last value, so there are at most two calls. The
+  file goes first if a `--start-script` comes before any `--start-line`,
+  otherwise the line does. Every call precedes `server_started`. With no
+  callable `do_start_script` the argument is not executed as code.
 - `server_started` runs once per boot whatever it returns, raises, or
   suspends. `checkpoint_started` and `checkpoint_finished` outcomes do not stop
   the checkpoint. After a failed open, write or publication,
@@ -518,10 +441,16 @@ Sources: `server/server_started_callback_context.yaml`,
   suspension suppresses the traceback; a false return, or an absent or
   non-executable handler, prints the original traceback to the player; a
   handler that raises prints its own traceback and then the original one.
-- `handle_lagging_task` fires only when `$server_options.task_lag_threshold` is
-  at least `0.1` and a run's elapsed time reaches it. For a run that completed,
-  its first argument is a six-element frame `{#-1, verb names, #-1,
-  verb location, #-1, #-1}` (execute.cc `do_task` builds `lag_info`); for one that aborted or suspended it is the stack list.
+- `handle_lagging_task` fires only when `$server_options.task_lag_threshold`
+  (a FLOAT, default 5.0; a value of another type reads as the default) is
+  at least `0.1` and a run's elapsed wall time reaches it. For a run that
+  completed, its first argument is a six-element frame `{#-1, verb names, #-1,
+  verb location, #-1, #-1}`; for one that aborted or suspended it is the stack
+  list.
+- A true `$server_options.include_rt_vars`, once `load_server_options()` has
+  been called, adds each frame's variable map as a last element to the stacks
+  passed to `handle_uncaught_error`, `handle_task_timeout` and, for a run that
+  aborted or suspended, `handle_lagging_task`.
 - A listener's `do_command` that returns false lets native command parsing run;
   a true return, an error, or a suspension (even one that later returns false)
   stops it. Native dispatch, and `huh` when no verb matches (on the player or
@@ -538,8 +467,7 @@ Sources: `server/server_started_callback_context.yaml`,
 
 A callback a builtin makes inside the running task (`:initialize`, `:accept`,
 `:exitfunc`, `:enterfunc`, `:recycle` from `recycle()`, WAIF `:_index` and
-`:_set_index`, `#0:bf_*` protected-builtin wrappers) is an ordinary nested
-verb call (`call_verb2`, execute.cc):
+`:_set_index`, `#0:bf_*` protected-builtin wrappers) is a nested verb call:
 - its programmer is the callback verb's owner, and `caller_perms()` is the
   calling verb's programmer;
 - `caller` is the calling activation's `this`;
@@ -556,7 +484,8 @@ For a callback made from inside `create()`, `recreate()`, `move()` or
 `recycle()`, `callers()[1]` is a builtin frame `{#-1, builtin name, #-1, #-1,
 player}` and `callers()[2]` is the calling verb's frame. A `#0:bf_*` wrapper
 and the WAIF index hooks see the calling verb's frame directly as
-`callers()[1]`. Pinned specifics:
+`callers()[1]`.
+
 - `:initialize` gets `create()`'s initializer list (`{}` from `recreate()`); an
   absent or non-executable `:initialize` is skipped; an error it raises
   propagates out of `create()`.
@@ -578,6 +507,7 @@ Sources: `builtins/builtin_callback_context.yaml`,
 `builtins/recycle_exit_callback_context.yaml`,
 `builtins/protected_callback_context.yaml`,
 `builtins/waif_index_callback_context.yaml`, `builtins/waif_index_dispatch.yaml`.
+
 For a requested checkpoint, `checkpoint_started` runs after the
 `dump_database()` caller's run has finished
 (`server/dump_database_hook_order.yaml`).
@@ -588,42 +518,43 @@ For a requested checkpoint, `checkpoint_started` runs after the
 
 ### 11.1 Task Queue
 
-Toast keeps forked and timed-suspended tasks in `waiting_tasks`, ordered by
-start time; equal start times retain insertion order. At the start of
-`run_ready_tasks()`, all due entries are moved in that order to FIFO background
-queues keyed by programmer.
+Forked and suspended tasks become due in order of start time; tasks with equal
+start times become due in the order they were queued. Due tasks wait in a queue
+for their programmer, first in, first out. A logged-in player's input uses the
+queue of the same object, and an unlogged connection's input a queue of its own.
 
-Runnable programmer queues are ordered by accumulated usage. Within the chosen
-queue, runnable input is selected before background work unless input is held;
-background work is FIFO. This is not one global earliest-time FIFO queue.
+The next task comes from the queue with the lowest accumulated usage. After
+each task, `time()` at its end minus `time()` at its start is added to its
+queue's usage, and the queue goes behind the others of equal usage, so queues
+whose tasks are short take turns. A queue that becomes active again starts at the usage of the lowest
+active queue (0 if none).
+
+Within the chosen queue, input is taken before background work. With the
+`hold-input` option set and no task reading, only out-of-band input is taken.
 
 ### 11.2 Execution Model
 
-The main loop in `src/server.cc` calls `run_ready_tasks()` once per iteration.
-That call chooses at most one runnable input, forked, or suspended task from the
-lowest-usage active programmer queue and runs it until it returns, suspends, or
-aborts. Forks created during that interpreter run are queued; they do not run
-inside the parent opcode.
+A task runs until it returns, suspends, or aborts; no other task runs
+meanwhile. When a connection's queued
+input exceeds 65536 bytes the server stops reading from it until less than half
+of that is queued.
 
-### 11.3 Time Slicing
+### 11.3 Tasks Across a Checkpoint Restart
 
-No preemption:
-- A task runs until it returns, suspends, or aborts.
-- Tick-counting opcodes enforce tick and elapsed-time limits; exhaustion aborts
-  rather than preempting and later resuming the same execution slice.
-- Long-running code can use `yin()` to suspend conditionally and resume later
-  with background limits.
+A checkpoint saves every queued fork and every suspended task. After loading such
+a checkpoint, each task is still queued with its task ID and variables, and runs
+its remaining code when due. Start times are saved rounded to the nearest second,
+so a task due 8.3 seconds after a whole second runs at 8.0 seconds and one due at
+8.7 seconds runs at 9.0.
 
-### 11.4 Tasks Across a Checkpoint Restart
-
-`write_task_queue()` (tasks.cc) saves every queued fork and every suspended
-task, whether still in `waiting_tasks` or already in a background queue.
-A fork is saved as its activation, its runtime environment and the unparsed
-code of its fork body (`write_forked_task`, `dbio_write_forked_program`); a
-suspended task as its pending resume value and whole VM (`write_suspended_task`,
-`write_vm`). Start times are rounded to whole seconds. After loading such a
-checkpoint, each task is still queued with its task ID, has not run early, and
-runs its remaining code when due. Managed conformance tests pin these shapes:
+A task waiting in `read()`, `read_http()`, `exec()` or a background thread is
+saved too, except that a task in `read()` or `read_http()` on a connection whose
+queue has unprocessed input or due background tasks is not saved. After the
+restart it is due at once and the call it was waiting in raises `E_INTRPT`
+(`audit/task_scheduling_toast_oracle.yaml::audit_blocked_read_resumes_with_interrupted_after_restart`,
+`::audit_waiting_exec_resumes_with_interrupted_after_restart`). A restored fork
+always runs with debug on, whatever the `d` flag of its verb
+(`server/fork_debug_flag.yaml`).
 
 - A fork with an empty body (`fork t (3600) endfork`) stays queued across two
   successive checkpoint restarts, and does not stop the second checkpoint from
@@ -632,9 +563,8 @@ runs its remaining code when due. Managed conformance tests pin these shapes:
   a nested `fork`) runs its whole body after restart
   (`server/fork_trailing_block_checkpoint_restart.yaml`).
 - In a named fork, the child's copy of the fork variable holds the child's own
-  task ID, not the parent's binding before the fork (`enqueue_forked_task2`
-  stores the ID in the activation's environment before `copy_rt_env`), and
-  that value survives a restart (`server/fork_variable_checkpoint_restart.yaml`).
+  task ID, not the parent's binding before the fork, and that value survives a
+  restart (`server/fork_variable_checkpoint_restart.yaml`).
 - A fork body that is a `try` with computed except codes (`except (E_PERM,
   @codes)`) restores, and the codes still catch
   (`server/fork_try_computed_codes_checkpoint_restart.yaml`).
@@ -652,9 +582,8 @@ runs its remaining code when due. Managed conformance tests pin these shapes:
 - A task suspended with no timeout is still queued and unresumed after restart
   (`server/restart_task_semantics.yaml::indefinitely_suspended_task_across_checkpoint_restart`).
 - A restored fork that is already overdue at load runs only after
-  `#0:server_started` returns (`server.cc` runs `server_started` before
-  `main_loop()`;
-  `server/restart_task_semantics.yaml::restored_overdue_fork_runs_after_server_started_returns`).
+  `#0:server_started` returns
+  (`server/restart_task_semantics.yaml::restored_overdue_fork_runs_after_server_started_returns`).
 
 ---
 
@@ -662,98 +591,24 @@ runs its remaining code when due. Managed conformance tests pin these shapes:
 
 ### 12.1 Unhandled Errors
 
-If error propagates to top level:
-- The interpreter records `handle_uncaught_error` handler data and aborts the
-  task outcome.
-- With database tracebacks enabled, Toast invokes `#0:handle_uncaught_error`
-  when present. If that handler reports the event handled or suspends, default
-  notification stops; otherwise traceback lines are sent to the root
-  activation's `player`.
-- Tick and seconds aborts similarly record `handle_task_timeout` data before
-  the abort unwind.
+When no handler in the task catches an error, the task ends after running its
+`finally` blocks, and `#0:handle_uncaught_error` is called or the traceback is
+sent to the player (§10.3).
+
+A run stopped by the tick or seconds limit calls `#0:handle_task_timeout` in the
+same way, without running `finally` blocks. Neither handler is called for an
+error or timeout inside a handler itself; its traceback goes straight to the
+player.
+
+When the run also reaches the lag threshold (§10.3), `#0:handle_lagging_task`
+runs first. If that verb is callable and does not itself end in an uncaught
+error or timeout, the original run's handler is not called and its traceback is
+not sent. If it does, the handler for its own kind of failure is called with the
+original run's arguments: when a run raises `E_PERM` and the lag handler then runs
+out of ticks, `#0:handle_task_timeout` is called with `E_PERM` as its first
+argument.
 
 ### 12.2 Error in Fork
 
-Background task errors don't affect parent:
-- The parent has already continued after queueing the fork.
-- The child aborts independently and uses the same handler/traceback path as
-  other task entry points.
-
----
-
-## 13. Current Barn implementation map (non-normative)
-
-Barn represents a MOO task as explicit heap data: `task.State` in `task/task.go`,
-embedded in `engine.Task` (`engine/task.go`), which holds the saved VM. The task
-catalog builtins consult is `engine/task_manager.go`. A task is not a Go
-goroutine.
-
-Fork source is compiled by `compiler/` (`lower_control.go`). `vm/control.go`
-captures the fork body and locals and returns `FlowFork`;
-`engine/task_factory.go` (`CreateForkedTask`) allocates and queues the child;
-and `engine/task_runtime.go` binds the child ID and resumes the parent in
-`drainForks()` before returning from the parent's run.
-`engine/scheduler.go` keeps ready tasks in one ready-time heap with
-enqueue-sequence ties and dispatches retry-compatible batches to a pool of
-workers, so several task slices can run at once. Tasks of one order
-(`engine/task_order.go`) run one at a time. Each slice runs in an MVCC
-transaction (`db/store`); a commit that read stale data aborts and the slice
-is retried. `newTaskID()` (`engine/runtime.go`) counts up from the highest
-loaded ID, wraps to 1 after 2147483647 (Toast's C `int` range), and skips IDs
-the catalog still holds.
-
-Task builtins are registered in `builtins/registry.go`. Queue inspection,
-kill, suspend, resume, permissions, callers, task stacks, `yin()`,
-`finished_tasks()` and `set_thread_mode()` are in `builtins/tasks.go`;
-task-local state, task ID, and remaining-limit accessors are in
-`builtins/system.go`; compiled and `$server_options` limit values are in
-`builtins/limits.go`. Thread mode is saved and restored per activation in
-`vm/op_verb.go`. Task control (`kill_task`, `resume`) stages task rows checked
-against the owner Toast checks (`engine/task_rows.go`).
-
-Queued, suspended and interrupted task records are parsed in
-`db/format/reader_task.go`, restored in `engine/task_load.go`, and written by
-`db/format/writer_task.go`. `Runtime.TaskSnapshots()` (`engine/task_factory.go`)
-exports each suspended VM in Toast's frame form (`compiler/native_export.go`);
-a frame that form cannot hold stays in Barn's own frame form, which Barn
-restores but Toast cannot load, and the export logs a warning naming the task.
-
-Go goroutines are launched in the server/connection layer, the scheduler's
-workers, and selected host builtins. Their completions re-enter explicit task
-state.
-
-### 13.1 Known current Barn differences from Toast
-
-- Barn's task IDs come from a counter, not Toast's PRNG `new_task_id()`.
-- Barn uses one global ready-time heap with enqueue-sequence ties and runs
-  several slices concurrently under MVCC. Toast first promotes a time-ordered
-  waiting list into per-programmer FIFO background queues, then runs one task
-  at a time from the lowest-usage active programmer queue, giving its input
-  precedence over background work.
-- Barn keeps Toast's order only among tasks that share an order
-  (`task/order.go`, `engine/task_order.go`) and a programmer. These run one
-  after another, in the order they became ready, ties in the order queued:
-  - what one slice readies: its forks of equal delay, and the tasks it wakes
-    with `resume()`, which go ahead of its forks;
-  - tasks of one order that suspend for equally long, so tasks taking turns
-    with `suspend(0)` keep their places from round to round;
-  - what the commands, `do_command` hooks and evals of one player leave behind.
-
-  A task whose earlier mate is suspended, killed or finished does not wait for
-  it. Other tasks may run side by side where Toast would run them one after
-  another: tasks readied by unrelated tasks of one programmer, tasks of
-  different programmers, and tasks that come due together after unequal delays.
-  Tasks loaded from a checkpoint have no order until they ready another task.
-- Because slices run concurrently, `queued_tasks()` also lists forked or
-  resumed tasks that are running in another slice (never the caller), with the
-  start time and line Toast would show (`engine/task_manager.go`
-  `GetQueuedTasks`). In Toast only the caller can be running.
-- `yin()` in a non-forked task's root VM that has run at least 10000 ticks in
-  its current slice yields for 0 seconds even when Toast's thresholds are not
-  reached (`builtins/tasks.go` `builtinYin`), so the slice commits. The task
-  then continues under fresh background limits where Toast would have returned
-  `0` without suspending.
-
-The normative behavior in Sections 1-12 comes from the verified Toast source
-and managed conformance rows. Barn's current code describes implementation
-status and must not override observable Toast behavior.
+An error in a forked task does not affect the task that forked it. It uses the
+same handlers and traceback as an error in any other task.
