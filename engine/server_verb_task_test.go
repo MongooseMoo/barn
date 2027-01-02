@@ -99,7 +99,9 @@ func TestEmptyVerbsCompleteAsTasks(t *testing.T) {
 	})
 }
 
-func TestServerHookKeepsSelectedCodeInstallation(t *testing.T) {
+// A hook replaced before its task begins runs the new code, and its frame
+// describes that code and the verb it was selected from.
+func TestServerHookFrameDescribesTheCodeItRuns(t *testing.T) {
 	store := dbstore.NewStore()
 	addServerVerbTestObject(t, store, 0, dbstore.FlagWizard)
 	args := dbstore.VerbArgs{This: "this", Prep: "none", That: "this"}
@@ -107,7 +109,7 @@ func TestServerHookKeepsSelectedCodeInstallation(t *testing.T) {
 	names := []string{"hook", "selected"}
 	store.AddVerb(0, dbstore.NewVerb(names, 0, dbstore.VerbRead|dbstore.VerbExecute|dbstore.VerbDebug, args, nil))
 	txn := store.DirectTxn()
-	if code := txn.SetVerbCode(0, "selected", []string{"suspend();"}); code != types.E_NONE {
+	if code := txn.SetVerbCode(0, "selected", []string{"return 0;"}); code != types.E_NONE {
 		t.Fatalf("install original hook: %v", code)
 	}
 	selected, _, err := txn.FindCallableVerb(0, "hook")
@@ -120,7 +122,7 @@ func TestServerHookKeepsSelectedCodeInstallation(t *testing.T) {
 	var started *Task
 	_, err = rt.RunServerVerbTaskWithArgstr(0, "hook", nil, 0, "", func(id int64) {
 		started = rt.taskManager.GetTask(id)
-		if code := txn.SetVerbCode(0, "selected", []string{"return 0;"}); code != types.E_NONE {
+		if code := txn.SetVerbCode(0, "selected", []string{"suspend();"}); code != types.E_NONE {
 			t.Errorf("replace selected hook before launch: %v", code)
 		}
 	})
@@ -129,11 +131,11 @@ func TestServerHookKeepsSelectedCodeInstallation(t *testing.T) {
 	}
 	machine := started.VM()
 	if machine == nil || !machine.IsYielded() {
-		t.Fatal("the original hook must suspend")
+		t.Fatal("the replacement hook must suspend")
 	}
 	frame := machine.CurrentFrame()
-	if frame == nil || !frame.VerbDebug || !slices.Equal(frame.StoredVerbNames, names) || frame.CodeInstall != selected.Install || !frame.CodeInstall.Replaced() {
-		t.Fatalf("suspended frame did not preserve the selected hook's metadata: %+v", frame)
+	if frame == nil || !frame.VerbDebug || !slices.Equal(frame.StoredVerbNames, names) || frame.CodeInstall == selected.Install || !selected.Install.Replaced() || frame.CodeInstall.Replaced() {
+		t.Fatalf("suspended frame does not describe the code it runs: %+v", frame)
 	}
 }
 

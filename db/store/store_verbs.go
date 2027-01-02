@@ -99,42 +99,6 @@ func (s *Store) HasVerbNameInAncestry(objID types.ObjID, name string) bool {
 	return false
 }
 
-// FindVerbInAncestry returns the first verb match accepts, searching objID and
-// then its ancestors depth-first in parent-list order. It checks each object's
-// verbs in definition order. match runs under the store's read lock and must not
-// call the store.
-func (s *Store) FindVerbInAncestry(objID types.ObjID, match func(VerbView) bool) (VerbCandidate, bool) {
-	defer s.mu.lockReader().RUnlock()
-
-	var visitedBuf, stackBuf [8]types.ObjID
-	visited := visitedBuf[:0]
-	stack := append(stackBuf[:0], objID)
-	for len(stack) > 0 {
-		last := len(stack) - 1
-		currentID := stack[last]
-		stack = stack[:last]
-		if currentID < 0 || slices.Contains(visited, currentID) {
-			continue
-		}
-		visited = append(visited, currentID)
-
-		obj := s.parentObjectLocked(currentID)
-		if currentID == objID {
-			obj = s.liveObjectLocked(currentID)
-		}
-		if !validLiveObject(obj) {
-			continue
-		}
-		for _, verb := range obj.verbList {
-			if view := verb.View(); match(view) {
-				return VerbCandidate{Definer: currentID, Verb: view}, true
-			}
-		}
-		stack = pushVerbParents(stack, obj.parents)
-	}
-	return VerbCandidate{}, false
-}
-
 func (s *Store) findVerbOnObjectLocked(objID types.ObjID, verbName string) (*Verb, error) {
 	obj := s.liveObjectLocked(objID)
 	if obj == nil {

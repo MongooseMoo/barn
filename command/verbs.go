@@ -13,6 +13,10 @@ type VerbMatch struct {
 	Verb    dbstore.VerbView
 	This    types.ObjID // Object the verb is called on ('this' in MOO)
 	VerbLoc types.ObjID // Object where verb is defined (for traceback)
+	// Resolve repeats the search in a transaction. The task calls it at the
+	// start of every attempt, so it runs the verb its own transaction sees. It
+	// returns false when the verb is gone. A nil Resolve keeps this match.
+	Resolve func(*dbstore.StoreTxn) (VerbMatch, bool)
 }
 
 // verbNameMatches compares an alias with the already lowercased command.
@@ -141,51 +145,68 @@ func HasVerbNameMatch(store *dbstore.Store, player types.ObjID, location types.O
 
 // findDispatchVerb finds the first command verb candidate whose arg specs
 // match this parsed command.
-func findDispatchVerb(store *dbstore.Store, objID types.ObjID, cmd *ParsedCommand) *VerbMatch {
-	candidate, found := store.FindVerbInAncestry(objID, func(verb dbstore.VerbView) bool {
+func findDispatchVerb(tx *dbstore.StoreTxn, search *dbstore.VerbSearch, objID types.ObjID, cmd *ParsedCommand) (VerbMatch, bool) {
+	candidate, found := tx.FindVerbInAncestry(objID, search, func(verb dbstore.VerbView) bool {
 		return verbMatches(verb, cmd, objID)
 	})
-	if !found {
-		return nil
-	}
-	return &VerbMatch{
-		Verb:    candidate.Verb,
-		This:    objID,
-		VerbLoc: candidate.Definer,
-	}
+	return VerbMatch{Verb: candidate.Verb, This: objID, VerbLoc: candidate.Definer}, found
 }
 
 // FindVerb finds a verb matching the command
 // Search order: player -> location -> dobj -> iobj
 func FindVerb(store *dbstore.Store, player types.ObjID, location types.ObjID, cmd *ParsedCommand) *VerbMatch {
-	normalized := *cmd
-	normalized.Verb = strings.ToLower(cmd.Verb)
-	cmd = &normalized
+	if lower := strings.ToLower(cmd.Verb); lower != cmd.Verb {
+		normalized := *cmd
+		normalized.Verb = lower
+		cmd = &normalized
+	}
+	// The live match only says whether there is a verb to run. The task repeats
+	// the search in its own transaction, which decides what runs.
+	live := &liveMatch{}
+	match, found := findCommandVerb(store.DirectTxn(), &live.search, player, location, cmd)
+	if !found {
+		return nil
+	}
+	live.VerbMatch = match
+	live.Resolve = func(tx *dbstore.StoreTxn) (VerbMatch, bool) {
+		if tx.Repeats(&live.search) {
+			return live.VerbMatch, true
+		}
+		return findCommandVerb(tx, nil, player, location, cmd)
+	}
+	return &live.VerbMatch
+}
+
+// liveMatch is a match with the search that found it, in one allocation.
+type liveMatch struct {
+	VerbMatch
+	search dbstore.VerbSearch
+}
+
+func findCommandVerb(tx *dbstore.StoreTxn, search *dbstore.VerbSearch, player, location types.ObjID, cmd *ParsedCommand) (VerbMatch, bool) {
 	// 1. Search player
-	if match := findDispatchVerb(store, player, cmd); match != nil {
-		return match
+	if match, found := findDispatchVerb(tx, search, player, cmd); found {
+		return match, true
 	}
 
 	// 2. Search location
-	if match := findDispatchVerb(store, location, cmd); match != nil {
-		return match
+	if match, found := findDispatchVerb(tx, search, location, cmd); found {
+		return match, true
 	}
 
 	// 3. Search direct object
 	if cmd.Dobj != types.ObjNothing {
-		if match := findDispatchVerb(store, cmd.Dobj, cmd); match != nil {
-			return match
+		if match, found := findDispatchVerb(tx, search, cmd.Dobj, cmd); found {
+			return match, true
 		}
 	}
 
 	// 4. Search indirect object
 	if cmd.Iobj != types.ObjNothing {
-		if match := findDispatchVerb(store, cmd.Iobj, cmd); match != nil {
-			return match
-		}
+		return findDispatchVerb(tx, search, cmd.Iobj, cmd)
 	}
 
-	return nil
+	return VerbMatch{}, false
 }
 
 func FindHuhVerb(store *dbstore.Store, player types.ObjID, location types.ObjID, usePlayerHuh bool) *VerbMatch {
@@ -193,13 +214,14 @@ func FindHuhVerb(store *dbstore.Store, player types.ObjID, location types.ObjID,
 	if usePlayerHuh {
 		target = player
 	}
-	verb, verbLoc, err := store.DirectTxn().FindCallableVerb(target, "huh")
-	if err != nil {
+	resolve := func(tx *dbstore.StoreTxn) (VerbMatch, bool) {
+		verb, verbLoc, err := tx.FindCallableVerb(target, "huh")
+		return VerbMatch{Verb: verb, This: target, VerbLoc: verbLoc}, err == nil
+	}
+	match, found := resolve(store.DirectTxn())
+	if !found {
 		return nil
 	}
-	return &VerbMatch{
-		Verb:    verb,
-		This:    target,
-		VerbLoc: verbLoc,
-	}
+	match.Resolve = resolve
+	return &match
 }

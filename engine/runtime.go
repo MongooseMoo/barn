@@ -810,6 +810,12 @@ func (s *Runtime) runTaskBatch(readyTasks []*Task) {
 }
 
 func (s *Runtime) settleTaskResult(t *Task, err error) {
+	if errors.Is(err, ErrVerbGone) {
+		// Nothing ran. The caller looks for another verb and sends the suffix.
+		t.TakeCommandOutputSuffix()
+		t.CloseDoneIfSettled()
+		return
+	}
 	if err != nil {
 		slog.Error("task error",
 			slog.Int64("task_id", t.ID),

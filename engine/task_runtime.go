@@ -431,6 +431,10 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		}
 	} else {
 		// First run - execute the program compiled at the source boundary.
+		if err := s.resolveLaunchVerb(t, ctx.StoreTxn); err != nil {
+			t.SetState(task.TaskKilled)
+			return bcVM, result, err
+		}
 		prog := t.Program
 		if prog == nil {
 			t.SetState(task.TaskKilled)
@@ -527,6 +531,42 @@ func (s *Runtime) launchSlice(t *Task, ctx *task.Context, bcVM *vm.VM, slice *ta
 		}
 	}
 	return bcVM, result, nil
+}
+
+// ErrVerbGone reports that the verb chosen for a task does not exist, or does
+// not compile, in the task's own transaction. The task ran nothing.
+var ErrVerbGone = errors.New("the verb is gone")
+
+// resolveLaunchVerb makes t run the verb tx sees. The verb was chosen before
+// the task waited for admission and began tx, and a lost attempt reruns on a
+// later snapshot, so another commit may have changed it since. Finding it
+// again in tx also makes the commit validate the lookup.
+func (s *Runtime) resolveLaunchVerb(t *Task, tx *dbstore.StoreTxn) error {
+	if t.resolveVerb == nil {
+		return nil
+	}
+	match, found := t.resolveVerb(tx)
+	if !found {
+		return ErrVerbGone
+	}
+	program, diagnostics := s.registry.Compiler().CompileMOOWithKey(match.Verb.Code, match.Verb.CodeKey)
+	if len(diagnostics) > 0 {
+		// The caller's next lookup finds the same code and reports why.
+		return ErrVerbGone
+	}
+	t.Mu.Lock()
+	t.Program = program
+	t.Programmer = match.Verb.Owner
+	t.This = match.This
+	t.VerbLoc = match.VerbLoc
+	t.Mu.Unlock()
+	t.launchVerb = launchMetadataFor(match.Verb)
+	if start := t.replayStart; start != nil {
+		start.Programmer, start.This, start.VerbLoc = match.Verb.Owner, match.This, match.VerbLoc
+		start.Source, start.Names, start.Debug = match.Verb.Code, match.Verb.Names, t.launchVerb.debug
+		start.Wizard = tx.IsWizard(match.Verb.Owner)
+	}
+	return nil
 }
 
 // handOffSuspended recycles the garbage only this task could hold
@@ -969,6 +1009,7 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 
 	t.VerbName = cmd.Verb
 	t.launchVerb = launchMetadataFor(match.Verb)
+	t.resolveVerb = match.Resolve
 	t.VerbLoc = match.VerbLoc
 	t.This = match.This
 	t.Caller = player
@@ -1005,6 +1046,10 @@ func (s *Runtime) executeVerbTaskSync(player types.ObjID, match *command.VerbMat
 
 	_, err := s.runTaskAdmittedWithContext(t, scope, true, nil, nil, worker.clock())
 	s.settleTaskResult(t, err)
+	if worker != nil && errors.Is(err, ErrVerbGone) {
+		// The verb chosen next continues the same do_command task.
+		worker.declined, hook = hook, declinedHook{}
+	}
 	if handoff != nil && err == nil {
 		select {
 		case <-handoff:
